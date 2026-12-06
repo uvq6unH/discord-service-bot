@@ -217,11 +217,20 @@ export async function handleLolMatch({ source, args, isInteraction, stateStore, 
   if (isInteraction) await source.deferReply();
 
   try {
-    const matchIndex = isInteraction
-      ? (source.options.getInteger('index') ?? 1) - 1
-      : 0;
+    let matchIndex = 0;
+    let summonerArgs = args;
+    if (isInteraction) {
+      matchIndex = (source.options.getInteger('index') ?? 1) - 1;
+    } else if (args && args.trim()) {
+      const tokens = args.trim().split(/\s+/);
+      const last = tokens[tokens.length - 1];
+      if (/^\d+$/.test(last)) {
+        matchIndex = Math.max(0, Number.parseInt(tokens.pop(), 10) - 1);
+        summonerArgs = tokens.join(' ');
+      }
+    }
 
-    const { account, region } = await resolveSummoner(source, args, isInteraction, stateStore, guildId, apiKey);
+    const { account, region } = await resolveSummoner(source, summonerArgs, isInteraction, stateStore, guildId, apiKey);
     const patch = await getLatestPatch();
     const matchIds = await getMatchHistory(account.puuid, region, apiKey, Math.max(matchIndex + 1, 1));
 
@@ -465,9 +474,18 @@ export async function handleLolChamp({ source, args, isInteraction, config, repl
       .setImage(attachment ? `attachment://${attachmentName}` : splashUrl)
       .setColor(C.champ)
       .addFields(
-        { name: '📌 Loại / Tags', value: detail.tags.join(', '), inline: true },
+        { name: '📌 Loại / Tags', value: detail.tags.join(', ') || '—', inline: true },
         { name: '📊 Độ Khó', value: '⭐'.repeat(detail.info?.difficulty ?? 1), inline: true },
-        { name: '🔖 Patch', value: patch, inline: true }
+        { name: '🔖 Patch', value: patch, inline: true },
+        { name: '📈 Chỉ số cơ bản', value: stats.slice(0, 1024), inline: false },
+        { name: '✨ Nội tại', value: passiveLine.slice(0, 1024), inline: false },
+        { name: '⚔️ Kỹ năng', value: (spells || '—').slice(0, 1024), inline: false },
+        { name: '💡 Mẹo chơi', value: tips.slice(0, 1024), inline: false },
+        ...extraFields.slice(0, 18).map((f) => ({
+          name: String(f.name || 'Thông tin').slice(0, 256),
+          value: String(f.value || '—').slice(0, 1024),
+          inline: Boolean(f.inline),
+        }))
       )
       .setFooter({ text: `Dùng /lsd để tra lịch sử người chơi • Data Dragon ${patch}` });
 

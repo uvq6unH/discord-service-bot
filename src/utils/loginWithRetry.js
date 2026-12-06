@@ -1,7 +1,7 @@
 /**
  * utils/loginWithRetry.js — Shared Discord login helper với exponential backoff.
  *
- * Dùng chung cho cả index.js (monolith) và index.bot.js (split mode).
+ * Dùng cho index.bot.js (split mode).
  * Phân loại lỗi transient bằng error code thay vì string match để tránh
  * false-positive (e.g. error messages chứa "connect" không liên quan).
  *

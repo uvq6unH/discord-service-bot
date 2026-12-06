@@ -4,12 +4,16 @@ import { translations } from '../i18n/translations.js';
 const LanguageContext = createContext(null);
 
 export function LanguageProvider({ children }) {
-  const [language, setLanguageState] = useState(localStorage.getItem('lang') || 'en');
+  const [language, setLanguageState] = useState(
+    (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' ? localStorage.getItem('lang') : null) || 'en'
+  );
 
   const setLanguage = (lang) => {
     if (lang === 'en' || lang === 'vi') {
       setLanguageState(lang);
-      localStorage.setItem('lang', lang);
+      if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+        localStorage.setItem('lang', lang);
+      }
     }
   };
 

@@ -9,6 +9,24 @@ import fs from 'node:fs';
 // Keyed by channelId:userId.
 export const activeQuizSessions = new Map();
 
+/** Escape special regex characters */
+export function escapeRegex(str) {
+  return String(str ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanupTempFile(filePath) {
+  if (!filePath) return;
+  fs.promises.unlink(filePath).catch(() => null);
+}
+
+function cleanupSessionTempFiles(session) {
+  if (!session) return;
+  cleanupTempFile(session.connectionsGame?.gridPath);
+  cleanupTempFile(session.buildGame?.bannerPath);
+  if (session.connectionsGame) session.connectionsGame.gridPath = null;
+  if (session.buildGame) session.buildGame.bannerPath = null;
+}
+
 /** Helper to build session key */
 function sKey(channelId, userId) {
   return `${channelId}:${userId}`;
@@ -331,9 +349,9 @@ export async function startQuiz(ctx, mode, options = {}) {
     let desc = (ability.desc || '').replace(/<[^>]+>/g, ''); // strip HTML tags
     
     // Redact champion name, alias, and spell name case-insensitively
-    const nameRegex = new RegExp(target.name, 'gi');
-    const aliasRegex = new RegExp(target.alias, 'gi');
-    const spellNameRegex = new RegExp(ability.name, 'gi');
+    const nameRegex = new RegExp(escapeRegex(target.name), 'gi');
+    const aliasRegex = new RegExp(escapeRegex(target.alias), 'gi');
+    const spellNameRegex = new RegExp(escapeRegex(ability.name), 'gi');
 
     desc = desc.replace(nameRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`')
                .replace(aliasRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`')
@@ -530,12 +548,16 @@ export async function handleQuizButton(interaction) {
       game.shuffledChamps = game.shuffledChamps.filter(c => !selectedIds.includes(c.id));
       game.selectedIds = []; // clear selection
       
-      // Regenerate the grid image with the remaining champions
-      if (game.shuffledChamps.length > 0) {
-        game.gridPath = await generateGridImage(game.shuffledChamps, channelId + '_' + session.creatorId);
-      } else {
-        game.gridPath = null;
-      }
+    const oldGridPath = game.gridPath;
+    // Regenerate the grid image with the remaining champions
+    if (game.shuffledChamps.length > 0) {
+      game.gridPath = await generateGridImage(game.shuffledChamps, channelId + '_' + session.creatorId);
+    } else {
+      game.gridPath = null;
+    }
+    if (oldGridPath && oldGridPath !== game.gridPath) {
+      cleanupTempFile(oldGridPath);
+    }
       
       if (game.completedGroups.length === 4) {
         session.status = 'won';
@@ -842,8 +864,8 @@ export async function getQuizHint(session) {
   if (step === 3) {
     // Redact champion name/alias in lore/blurb
     let blurb = detail.blurb || detail.lore || '';
-    const nameRegex = new RegExp(session.target.name, 'gi');
-    const aliasRegex = new RegExp(session.target.alias, 'gi');
+    const nameRegex = new RegExp(escapeRegex(session.target.name), 'gi');
+    const aliasRegex = new RegExp(escapeRegex(session.target.alias), 'gi');
     
     blurb = blurb.replace(/<[^>]+>/g, ''); // strip html tags
     blurb = blurb.replace(nameRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`').replace(aliasRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`');
@@ -880,7 +902,7 @@ export async function showLeaderboard(ctx) {
     .setDescription('Top 10 cao thủ thông thái có điểm tích lũy Daily Quiz cao nhất server:');
 
   if (!leaderboard || leaderboard.length === 0) {
-    embed.addFields({ name: 'Trống', value: 'Chưa có ai ghi điểm trên bảng xếp hạng. Hãy tham gia `/lolquiz daily` ngay!' });
+    embed.addFields({ name: 'Trống', value: 'Chưa có ai ghi điểm trên bảng xếp hạng. Hãy tham gia `/lolquiz` (Daily Challenge) ngay!' });
   } else {
     const lines = leaderboard.map((entry, idx) => {
       let medal = '';
@@ -1361,10 +1383,12 @@ function scheduleExpiry(key) {
     const session = activeQuizSessions.get(key);
     if (session && session.status === 'active') {
       activeQuizSessions.delete(key);
+      cleanupSessionTempFiles(session);
       console.log(`[lolQuiz] Quiz session ${key} expired due to inactivity.`);
     }
     timeouts.delete(key);
   }, 5 * 60 * 1000); // 5 minutes expiry
+  t.unref?.();
   timeouts.set(key, t);
 }
 

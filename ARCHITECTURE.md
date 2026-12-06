@@ -23,18 +23,12 @@
 
 ## 1. System Overview
 
-Multi-feature Discord bot with two deploy modes:
+Multi-feature Discord bot running on **Split Mode (2 independent processes)**:
 
-**Mode A — Monolith (1 process):**
-```
-src/index.js → bot + dashboard in the same process
-```
-
-**Mode B — Split (2 processes):**
 ```
 src/index.bot.js    → Discord client process
 src/index.server.js → Express dashboard process
-Communication: Upstash Redis (shared state, config, sessions, event queues)
+Communication: Upstash Redis (shared state, config, sessions, event_queue IPC)
 ```
 
 ```
@@ -56,7 +50,7 @@ Communication: Upstash Redis (shared state, config, sessions, event queues)
 - **Granular Redis keys:** Each subsystem uses its own namespaced key (e.g. `guild:{id}:economy:{userId}`) to avoid contention on concurrent writes.
 - **Distributed locking:** `withRedisLock()` in Redis mode, `asyncMutex` in single-process mode. Safe to scale horizontally.
 - **Per-guild isolation:** All config and runtime state is keyed by `guildId`.
-- **`botClient` optional in dashboard:** `createServer()` accepts `botClient = null`. Guild data routes read from Redis `guild_cache`; the 503 only fires on a cold cache miss with no bot present.
+- **Decoupled Dashboard server:** `createServer({ configStore, stateStore, redis })` never imports or holds a Discord Client (`botClient`). Guild metadata and members are read from Redis `guild_cache` (returning `503` on cold cache miss), and Discord actions (`sync_commands`, counters, self-role panels, presence, esports test alerts) are dispatched via Redis `event_queue`.
 
 ---
 
@@ -68,17 +62,7 @@ Discord API ◄─────────────────────�
      │ REST (API calls)
      ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│ src/index.js  ← MONOLITH ENTRY (Mode A)                             │
-│  • validateEnvironment()          (bot + server vars)               │
-│  • createUpstashFromEnv()  → redis                                  │
-│  • new ConfigStore() + new StateStore()                             │
-│  • createBot(configStore, stateStore, redis)                        │
-│  • createServer({ botClient, configStore, stateStore, redis })      │
-│  • loginWithRetry() → app.listen() → startKeepalive()               │
-└─────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────┐
-│ src/index.bot.js  ← BOT ENTRY (Mode B)                              │
+│ src/index.bot.js  ← BOT ENTRY (Split Mode)                          │
 │  • validateBotEnvironment()                                         │
 │  • createUpstashFromEnv() → sharedRedis                             │
 │  • new ConfigStore() + new StateStore()                             │
@@ -88,45 +72,39 @@ Discord API ◄─────────────────────�
 └─────────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────────┐
-│ src/index.server.js  ← DASHBOARD ENTRY (Mode B)                     │
+│ src/index.server.js  ← DASHBOARD ENTRY (Split Mode)                 │
 │  • validateServerEnvironment()                                      │
 │  • createUpstashFromEnv() → sharedRedis                             │
 │  • new ConfigStore() + new StateStore()                             │
-│  • createServer({ botClient: null, ... })                           │
+│  • createServer({ configStore, stateStore, redis })                 │
 │    → /api/guild-data, /api/members  read guild_cache from Redis     │
-│    → /api/slash-sync               pushes to slash_sync_queue       │
+│    → /api/slash-sync, counters, presence push to event_queue        │
 │  • app.listen(PORT)                                                 │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 3. Deploy Modes
+## 3. Split-Mode Runtime
 
-### Why two modes?
+### Why Split Mode?
 
-| Concern | Mode A (Monolith) | Mode B (Split) |
-|---------|-------------------|----------------|
-| Render Free plan | ✅ 1 web service | ❌ Worker not supported |
-| Music memory leak isolated from dashboard | ❌ Same process | ✅ Separate processes |
-| Restart bot without dropping dashboard | ❌ | ✅ |
-| Deployment simplicity | ✅ | More complex |
-| Dashboard sees live guild data | ✅ Direct | ✅ Via Redis guild_cache |
+- Music/gateway memory spikes or restarts stay isolated from the web dashboard.
+- Dashboard deploys or restarts never disconnect the Discord gateway or voice players.
+- Both services communicate exclusively through Upstash Redis (`guild_cache`, `heartbeat:*`, `stats:*`, `config:*`, `event_queue`).
 
-### Mode B — botClient = null in dashboard process
+### Route Behaviour (Split Mode)
 
-All three previously-problematic routes are fully resolved via Redis:
-
-| Route | Mode B behaviour |
-|-------|------------------|
+| Route | Split-Mode behaviour |
+|-------|----------------------|
 | `GET /api/guild-data` | ✅ reads `guild_cache:{guildId}`; **503** only on cold cache miss |
 | `GET /api/members` | ✅ reads `guild_cache:{guildId}:members`; **503** only on cold cache miss |
-| `POST /api/slash-sync` | ✅ pushes job to `slash_sync_queue` Redis list; bot picks up within 5 s |
-| `GET /api/guilds` | ✅ (OAuth) |
+| `POST /api/slash-sync` | ✅ pushes `sync_commands` job to `event_queue` on Redis |
+| `GET /api/guilds` | ✅ (OAuth + Redis `guild_cache` + `guild_lifecycle`) |
 | `GET /api/config` | ✅ (Redis via ConfigStore) |
-| `PUT /api/config` | ✅ (Redis; slash-sync skipped if botClient null) |
+| `PUT /api/config` | ✅ (Redis + pushes counter/command jobs to `event_queue`) |
 | `GET /api/state` | ✅ (StateStore directly via Redis) |
-| `GET /api/status` | ✅ (reads heartbeat:bot + heartbeat:dashboard + stats counters) |
+| `GET /api/status` | ✅ (reads `heartbeat:bot` + `heartbeat:dashboard` + stats counters) |
 
 ### Inter-process communication (Mode B)
 
@@ -142,32 +120,6 @@ Dashboard reads  ← guild_cache, heartbeat:*, stats:*, config:*
 
 ## 4. Boot Flow
 
-### Monolith (`src/index.js`)
-
-```
-1. sodium.ready              (voice encryption pre-requisite)
-2. validateEnvironment()     (bot + server vars)
-3. createUpstashFromEnv()    → redis
-4. new ConfigStore()         → guild configs (Redis-backed)
-5. new StateStore()          → runtime state (Redis-backed)
-6. createBot(...)            → Discord Client (not yet logged in)
-7. createServer({ botClient, ... }) → Express app (not yet listening)
-8. loginWithRetry()          → client.login(token)
-   └─ up to 10 attempts, exponential backoff 5 s → 30 s, transient errors only
-9. app.listen(PORT)          → HTTP server open
-10. startKeepalive(port)     → pings /health every 5 minutes
-
-After ClientReady:
-  ├─ initLavalink()
-  ├─ purgeStaleGameSessions()
-  ├─ syncGuildCommands() per guild
-  ├─ writeGuildCache() for all guilds → guild_cache:* (Redis)
-  ├─ setInterval(writeGuildCache, 10 min)
-  ├─ setInterval(pollSlashSyncQueue, 5 s)
-  ├─ setInterval(heartbeatWriter, 30 s)  → heartbeat:bot (TTL 90 s)
-  └─ setInterval(reminderWorker, 60 s)
-```
-
 ### Bot process (`src/index.bot.js`)
 
 ```
@@ -178,7 +130,17 @@ After ClientReady:
 5. http.createServer().listen(PORT)    ← binds BEFORE login (Render port detection)
    └─ /health responds 200 immediately; bot tag populated after login
 6. loginWithRetry()
-   └─ same retry logic as monolith
+   └─ up to 10 attempts, exponential backoff 5 s → 30 s, transient errors only
+
+After ClientReady:
+  ├─ initLavalink()
+  ├─ purgeStaleGameSessions()
+  ├─ syncGuildCommands() per guild
+  ├─ writeGuildCache() for all guilds → guild_cache:* (Redis)
+  ├─ setInterval(writeGuildCache, 10 min)
+  ├─ event_queue worker (rpush/lpop + event_queue:signal)
+  ├─ setInterval(heartbeatWriter, 300 s) → heartbeat:bot (TTL 600 s)
+  └─ setInterval(reminderWorker, 60 s)
 ```
 
 > **Why HTTP before login?** Render's zero-downtime deploy scans for an open port immediately after process start. Binding after `client.login()` (~4–5 s) causes Render to miss the port, triggering a SIGTERM.
@@ -188,7 +150,7 @@ After ClientReady:
 ```
 1. validateServerEnvironment()   (OAuth vars, SESSION_SECRET ≥ 32 chars, Redis in prod)
 2. createUpstashFromEnv() + ConfigStore + StateStore
-3. createServer({ botClient: null, ... })
+3. createServer({ configStore, stateStore, redis: sharedRedis })
 4. app.listen(PORT)              ← default 10000
 ```
 
@@ -200,8 +162,7 @@ After ClientReady:
 
 | File | Purpose | HTTP | Keepalive |
 |------|---------|------|-----------|
-| `src/index.js` | Monolith (1 process) | ✅ Express | ✅ |
-| `src/index.bot.js` | Bot-only (split mode) | ✅ minimal health server | ✅ |
+| `src/index.bot.js` | Bot-only (split mode) | ✅ minimal health server | ✅ (UptimeRobot `/health`) |
 | `src/index.server.js` | Dashboard-only (split mode) | ✅ Express | ❌ |
 
 #### `src/env.js` — Environment Validator
@@ -210,7 +171,6 @@ After ClientReady:
 |--------|---------|-----------|
 | `validateBotEnvironment()` | `index.bot.js` | `DISCORD_TOKEN`, Redis (prod) |
 | `validateServerEnvironment()` | `index.server.js` | OAuth vars, `SESSION_SECRET` ≥ 32 chars, Redis (prod) |
-| `validateEnvironment()` | `index.js` | Both sets combined |
 
 ---
 
@@ -218,11 +178,11 @@ After ClientReady:
 
 #### `src/server.js` — Express Application
 
-`createServer({ configStore, stateStore, botClient, redis })`
+`createServer({ configStore, stateStore, redis })`
 
-- `botClient` may be `null` (split-mode dashboard) or a live Discord Client (monolith).
-- State-reading routes use injected `stateStore`, never `botClient.stateStore`.
-- Routes requiring live bot data are guarded by Redis cache fallback first, then 503.
+- Pure web/API server without Discord Client dependency.
+- State-reading routes use injected `stateStore` via Redis.
+- Live guild data is served from Redis `guild_cache`, returning `503` on cold cache miss.
 
 **Middleware stack (in order):**
 ```
@@ -244,8 +204,8 @@ helmet (CSP + security headers)
 | GET | `/api/status` | ❌ (reads heartbeat + stats counters from Redis) |
 | GET | `/api/guilds` | ❌ (OAuth) |
 | GET | `/api/config` | ❌ (ConfigStore / Redis) |
-| PUT | `/api/config` | ❌ (slash-sync skipped if botClient null) |
-| POST | `/api/slash-sync` | ⚡ queued to Redis; instant if botClient present |
+| PUT | `/api/config` | ❌ (queues `sync_commands` / counter jobs to Redis) |
+| POST | `/api/slash-sync` | ⚡ queued to Redis `event_queue` |
 | GET | `/api/state` | ❌ (StateStore / Redis) |
 | GET | `/api/guild-data` | ⚡ Redis `guild_cache` fallback; 503 on cold miss only |
 | GET | `/api/members` | ⚡ Redis `guild_cache:members` fallback; 503 on cold miss only |
@@ -257,8 +217,8 @@ helmet (CSP + security headers)
 
 #### `src/auth.js` — Discord OAuth2
 
-- `requireGuildAccess` uses optional chaining on `botClient?.guilds?.cache` — null-safe.
-- Permission fallback order: Discord OAuth token → bot guild cache (if present) → 403.
+- `requireGuildAccess` verifies OAuth token permissions via `guildService`.
+- Bot-admin resolution checks `ADMIN_USER_IDS` and Redis `bot:app_owner_ids` (published by bot heartbeat).
 
 ---
 
@@ -271,7 +231,7 @@ helmet (CSP + security headers)
 - On `ClientReady`: writes `guild_cache:{guildId}` (meta) and `guild_cache:{guildId}:members` for every guild; starts 10-min refresh interval.
 - On `GuildCreate` / `GuildUpdate`: immediately refreshes both keys.
 - Slash sync queue: polls `slash_sync_queue` via `lpop` every 5 s (only when `redis` present).
-- Heartbeat: writes `heartbeat:bot` every 30 s with `{ ts, uptimeS, guilds, ready }`. TTL = 90 s.
+- Heartbeat: writes `heartbeat:bot` every 300 s with `{ ts, uptimeS, ping, guilds, ready, ... }`. TTL = 600 s.
 - Stats counters: increments `stats:slash_sync_processed`, `stats:guild_cache_refresh`, `stats:discord_errors` (fire-and-forget, non-fatal).
 
 `startKeepalive(port)` — separate export, called only from `index.js` and `index.bot.js` after HTTP binds.
@@ -316,10 +276,11 @@ Chains through an ordered list of domain handlers:
 
 ```
 handleHelp → handleGeneral → handleModeration → handleLevels
-  → handleEconomy → handlePanels → handleRiot
+  → handleEconomy → handlePanels → handleRiot → handleEsports
+  → handleTranslate → handleDuolingo → handleVoiceControl → handleCountersCommand
 ```
 
-First handler to return a non-`undefined` value wins. Falls through to the configured `command.response` template.
+First handler to return a non-`undefined` value wins. Music commands (`hb play`, etc.) route through `src/bot/commands/handlers/music.js`. Otherwise falls through to the configured `command.response` template.
 
 #### `src/bot/commands/runtime.js` — Command Context
 
@@ -332,12 +293,18 @@ Permission check (`memberCanUseCommand`) runs before any handler. Auto-defer fir
 | File | Commands handled |
 |------|------------------|
 | `help.js` | `/help` |
-| `general.js` | `/ping`, `/config`, `/server`, `/user`, `/avatar`, `/say`, `/remindme` |
-| `moderation.js` | `/warn`, `/warnings`, `/clearwarnings`, `/kick`, `/ban`, `/purge`, `/ticket` |
-| `levels.js` | `/level`, `/leaderboard` |
-| `economy.js` | `/balance`, `/daily`, `/transfer`, `/blackjack`, `/coinflip`, `/slots` |
-| `panels.js` | `/panel` |
-| `riot.js` | `/lol-link`, `/lol-profile`, `/lol-match`, `/tft-link`, `/tft-profile`, `/lolquiz` |
+| `general.js` | `/ping`, `/config`, `/server`, `/user`, `/avatar`, `/say`, `/announce` |
+| `moderation.js` | `/warn`, `/warnings`, `/clearwarns`, `/kick`, `/ban`, `/timeout`, `/purge` |
+| `levels.js` | `/rank`, `/leaderboard` |
+| `economy.js` | `/balance`, `/daily`, `/economyleaderboard`, `/blackjack`, `/poker`, `/coinflip`, `/dice`, `/slots`, `/ecoadd`, `/ecoset`, `/ecoremove` |
+| `panels.js` | `/ticketpanel`, `/rolepanel` |
+| `riot.js` | `/lsd`, `/lol`, `/lolmatch`, `/lolchamp`, `/lolitem`, `/lolrunes`, `/lolpatch`, `/lollink`, `/lolunlink`, `/lolquiz`, `/tftlsd`, `/tft`, `/tftmatch`, `/tftlink`, `/tftunlink` |
+| `esports.js` | `/esports` (and league shortcuts) |
+| `translate.js` | `/translate` |
+| `duolingo.js` | `/duolingo` |
+| `tempVcSetup.js` | `/voice`, `/setup` |
+| `counters.js` | `/counters` |
+| `music.js` | Music prefix commands (`hb play`, `skip`, `stop`, `pause`, `resume`, `loop`, `queue`, `np`, `volume`, `remove`, `musicautoplay`) |
 
 ---
 
@@ -537,18 +504,7 @@ rl:write:{ip}:{userId}                   → counter (EX 60 s)
 
 ## 8. Deployment
 
-### Render.com — Mode A (Monolith, Free plan)
-
-One **Web** service:
-```
-Build:  pnpm install --no-frozen-lockfile && pnpm build:ui
-Start:  node src/index.js
-Health: /health
-```
-
-All env vars required (bot + dashboard + Redis).
-
-### Render.com — Mode B (Split, Starter plan)
+### Render.com — Split Mode (Starter plan)
 
 See `render.yaml`. No persistent disk — all state flows through Redis.
 
@@ -564,31 +520,30 @@ services:
 
 > **Important:** Do not set `CONFIG_PATH` or `STATE_PATH` on Render. Both services must point to the same Upstash Redis instance as the single source of truth.
 
-### PM2 (VPS)
+### Docker / Local Split Processes
 
 ```bash
-pm2 start pm2.config.cjs   # Starts both bot + dashboard as separate processes
-# or
-node src/index.js           # Monolith
+pnpm start:bot              # Bot worker
+pnpm start:server           # Dashboard server
 ```
 
 ### Environment Variables
 
-| Var | Monolith | Bot | Dashboard |
-|-----|----------|-----|-----------|
-| `DISCORD_TOKEN` | ✅ | ✅ | — |
-| `DISCORD_CLIENT_ID` | ✅ | — | ✅ |
-| `DISCORD_CLIENT_SECRET` | ✅ | — | ✅ |
-| `DISCORD_REDIRECT_URI` | ✅ | — | ✅ |
-| `SESSION_SECRET` | ✅ | — | ✅ |
-| `UPSTASH_REDIS_REST_URL` | ✅ | ✅ | ✅ |
-| `UPSTASH_REDIS_REST_TOKEN` | ✅ | ✅ | ✅ |
-| `RIOT_API_KEY` | ✅ | ✅ | — |
-| `TFT_API_KEY` | ✅ | ✅ | — |
-| `LAVALINK_HOST/PORT/PASSWORD/SECURE` | ✅ | ✅ | — |
-| `KEEPALIVE_CHANNEL_ID` | ✅ | ✅ | — |
-| `PORT` | ✅ | ✅ | ✅ |
-| `NODE_ENV` | ✅ | ✅ | ✅ |
+| Var | Bot | Dashboard |
+|-----|-----|-----------|
+| `DISCORD_TOKEN` | ✅ | — |
+| `DISCORD_CLIENT_ID` | ✅ | ✅ |
+| `DISCORD_CLIENT_SECRET` | — | ✅ |
+| `DISCORD_REDIRECT_URI` | — | ✅ |
+| `SESSION_SECRET` | — | ✅ |
+| `UPSTASH_REDIS_REST_URL` | ✅ | ✅ |
+| `UPSTASH_REDIS_REST_TOKEN` | ✅ | ✅ |
+| `RIOT_API_KEY` | ✅ | — |
+| `TFT_API_KEY` | ✅ | — |
+| `LAVALINK_HOST/PORT/PASSWORD/SECURE` | ✅ | — |
+| `KEEPALIVE_CHANNEL_ID` | — | ✅ |
+| `PORT` | ✅ | ✅ |
+| `NODE_ENV` | ✅ | ✅ |
 
 ---
 
@@ -614,29 +569,19 @@ User clicks "Hit":
     → deleteGameSession() → DEL guild:{guildId}:game:blackjack:{msgId}
 ```
 
-### Config Save from Dashboard
+### Config Save & Event Queue (Split Mode)
 
 ```
 Admin changes a setting → clicks Save
   → GuildContext.saveConfig()
   → api.saveConfig(guildId, config)            → PUT /api/config
   → configStore.updateGuildConfig(guildId, ...) → SET config:guild:{guildId}
-  → botClient?.syncGuildCommands(guildId, ...)  (skipped if botClient = null)
+  → pushEventQueue('sync_commands', guildId)   → Redis event_queue
   → res.json({ ...config, slashSync })
-```
 
-### Slash Sync (Split Mode)
-
-```
-Dashboard PUT /api/config (Mode B — botClient = null)
-  → configStore.updateGuildConfig() → Redis
-  → POST /api/slash-sync (or inlined)
-    → redis.rpush('slash_sync_queue', JSON.stringify({ guildId, requestedAt }))
-
-Bot (every 5 s):
-  → redis.lpop('slash_sync_queue')
-  → syncGuildCommands(guildId, config)
-  → redis.incr('stats:slash_sync_processed')
+Bot Worker:
+  → redis.lpop('event_queue')
+  → syncGuildCommands(guildId, config) / counter sync / presence / self-role panel
 ```
 
 ### Guild Data Flow (Split Mode)
@@ -663,20 +608,12 @@ Dashboard GET /api/members:
 ## 10. Dependency Map
 
 ```
-src/index.js  (monolith)
-  ├── src/env.js                (validateEnvironment)
-  ├── src/upstash.js
-  ├── src/configStore.js
-  ├── src/stateStore.js
-  ├── src/bot.js                (createBot + startKeepalive)
-  └── src/server.js
-
 src/index.bot.js
   ├── src/env.js                (validateBotEnvironment)
   ├── src/upstash.js
   ├── src/configStore.js
   ├── src/stateStore.js
-  └── src/bot.js                (createBot + startKeepalive)
+  └── src/bot.js                (createBot)
 
 src/index.server.js
   ├── src/env.js                (validateServerEnvironment)

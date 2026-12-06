@@ -2,12 +2,12 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 
 export default function IMEInput({
   value = '',
-  onChange,
-  onBlur,
-  onFocus,
-  placeholder,
+  onChange = undefined,
+  onBlur = undefined,
+  onFocus = undefined,
+  placeholder = undefined,
   className = 'form-input',
-  style,
+  style = undefined,
   type = 'text',
   multiline = false,
   rows = 3,

@@ -57,11 +57,11 @@ async function resolveSummoner(source, args, isInteraction, stateStore, guildId,
 
 // ── Helper: extract TFT participant data from match/v5 participant ─────────────
 // match/v5 stores TFT data in participant fields when queueId is TFT
-function getTftParticipantData(participant) {
+export function getTftParticipantData(participant) {
   // TFT fields may be nested under participant directly (match/v5 TFT format)
   // or in a metadata object depending on game version
   return {
-    placement:  participant.placement  ?? participant.augments?.length ? participant.placement : null,
+    placement:  participant.placement  ?? null,
     traits:     participant.traits     ?? [],
     units:      participant.units      ?? [],
     augments:   participant.augments   ?? [],
@@ -242,8 +242,19 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
   if (isInteraction) await source.deferReply();
 
   try {
-    const matchIndex = isInteraction ? (source.options.getInteger('index') ?? 1) - 1 : 0;
-    const { account, region } = await resolveSummoner(source, args, isInteraction, stateStore, guildId, apiKey);
+    let matchIndex = 0;
+    let summonerArgs = args;
+    if (isInteraction) {
+      matchIndex = (source.options.getInteger('index') ?? 1) - 1;
+    } else if (args && args.trim()) {
+      const tokens = args.trim().split(/\s+/);
+      const last = tokens[tokens.length - 1];
+      if (/^\d+$/.test(last)) {
+        matchIndex = Math.max(0, Number.parseInt(tokens.pop(), 10) - 1);
+        summonerArgs = tokens.join(' ');
+      }
+    }
+    const { account, region } = await resolveSummoner(source, summonerArgs, isInteraction, stateStore, guildId, apiKey);
 
     const matchIds = await getTftMatchHistory(account.puuid, region, apiKey, Math.max(matchIndex + 1, 1));
     if (!matchIds[matchIndex]) return editOrReply(source, isInteraction, { content: `❌ Không tìm thấy trận TFT thứ ${matchIndex + 1}.` });

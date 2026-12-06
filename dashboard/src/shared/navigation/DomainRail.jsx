@@ -40,12 +40,14 @@ const Icons = {
 
 import { NAVIGATION_SCHEMA } from './navigation.config.ts';
 import { useLanguage } from '../context/LanguageContext.jsx';
+import { useAuth } from '../../app/providers/AuthProvider.jsx';
 
 export default function DomainRail({ selectedGuild }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const { t } = useLanguage();
+  const { isBotAdmin } = useAuth() ?? {};
 
   // Find active domain by checking if location path matches any item's path
   const activeDomain = NAVIGATION_SCHEMA.find(domain =>
@@ -60,9 +62,10 @@ export default function DomainRail({ selectedGuild }) {
 
   const handleDomainChange = (domain) => {
     setDropdownOpen(false);
-    // Navigate to the first item of the selected domain
-    if (domain.items.length > 0) {
-      navigate(domain.items[0].to);
+    // Navigate to the first accessible item of the selected domain
+    const visibleItems = domain.items.filter(item => !item.botAdminOnly || isBotAdmin);
+    if (visibleItems.length > 0) {
+      navigate(visibleItems[0].to);
     }
   };
 
@@ -179,7 +182,9 @@ export default function DomainRail({ selectedGuild }) {
         <div>
           <div className="domain-rail__section-title">{t("ACTIVE WORKSPACE")}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
-            {activeDomain.items.map(item => (
+            {activeDomain.items
+              .filter(item => !item.botAdminOnly || isBotAdmin)
+              .map(item => (
               <NavLink
                 key={item.to}
                 to={item.to}

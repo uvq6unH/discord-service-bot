@@ -47,7 +47,16 @@ function safeReturnTo(value) {
   }
 }
 
-export function createAuthRouter(botClient, redis = null, guildService = null) {
+export function parseAdminUserIds(envValue = process.env.ADMIN_USER_IDS) {
+  return new Set(
+    String(envValue ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+export function createAuthRouter(redis = null, guildService = null, options = {}) {
   const clientId = process.env.DISCORD_CLIENT_ID;
   const clientSecret = process.env.DISCORD_CLIENT_SECRET;
   const redirectUri = process.env.DISCORD_REDIRECT_URI;
@@ -55,6 +64,59 @@ export function createAuthRouter(botClient, redis = null, guildService = null) {
 
   const allowDevAuth = process.env.ALLOW_DEV_AUTH === 'true';
   const hostedRuntime = Boolean(process.env.RENDER) || Boolean(process.env.RAILWAY_ENVIRONMENT);
+
+  let cachedOwnerIds = null;
+  let cachedOwnerAt = 0;
+
+  async function getRedisOwnerIds() {
+    if (!redis || typeof redis.get !== 'function') return [];
+    const now = Date.now();
+    if (cachedOwnerIds !== null && now - cachedOwnerAt < 60_000) {
+      return cachedOwnerIds;
+    }
+    try {
+      const raw = await redis.get('bot:app_owner_ids');
+      let parsed = [];
+      if (raw) {
+        const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (Array.isArray(data)) {
+          parsed = data.map((id) => String(id).trim()).filter(Boolean);
+        }
+      }
+      cachedOwnerIds = parsed;
+      cachedOwnerAt = now;
+      return parsed;
+    } catch {
+      return cachedOwnerIds ?? [];
+    }
+  }
+
+  async function isBotAdmin(userId, userObj = null) {
+    if (!userId) return false;
+    const uid = String(userId);
+    if (parseAdminUserIds().has(uid)) return true;
+    const redisOwnerIds = await getRedisOwnerIds();
+    if (redisOwnerIds.includes(uid)) return true;
+    if (allowDevAuth && !isProduction && !hostedRuntime && userObj?.dev === true) {
+      return true;
+    }
+    return false;
+  }
+
+  async function requireBotAdmin(req, res, next) {
+    if (!req.session?.user) {
+      return res.status(401).json({ error: 'Unauthorized', loginUrl: '/auth/login' });
+    }
+    const admin = await isBotAdmin(req.session.user.id, req.session.user);
+    if (!admin) {
+      return res.status(403).json({ error: 'Forbidden: Bot administrator access required.' });
+    }
+    return next();
+  }
+
+  const csrfValidate = typeof options?.csrfValidate === 'function'
+    ? options.csrfValidate
+    : (_req, _res, next) => next();
 
   if (!clientId || !clientSecret || !redirectUri) {
     if (isProduction || hostedRuntime) {
@@ -70,7 +132,7 @@ export function createAuthRouter(botClient, redis = null, guildService = null) {
     console.warn('[auth] ALLOW_DEV_AUTH=true — dashboard is UNPROTECTED (local dev only).');
     const devRouter = Router();
     const devUser = {
-      id: process.env.DEV_USER_ID || botClient.user?.id || 'dev-user',
+      id: process.env.DEV_USER_ID || 'dev-user',
       username: process.env.DEV_USERNAME || 'Dev User',
       avatar: null,
       dev: true,
@@ -83,10 +145,12 @@ export function createAuthRouter(botClient, redis = null, guildService = null) {
 
     devRouter.use(ensureDevSession);
     devRouter.get('/auth/login', (_req, res) => res.redirect('/'));
-    devRouter.get('/auth/logout', (_req, res) => res.redirect('/'));
-    devRouter.get('/auth/me', (req, res) => {
+    devRouter.post('/auth/logout', csrfValidate, (_req, res) => res.json({ success: true, redirectTo: '/' }));
+    devRouter.get('/auth/logout', (_req, res) => res.status(405).json({ error: 'Method Not Allowed. Use POST /auth/logout.' }));
+    devRouter.get('/auth/me', async (req, res) => {
       const { id, username, avatar, dev } = req.session.user;
-      res.json({ loggedIn: true, id, username, avatar, dev });
+      const admin = await isBotAdmin(id, req.session.user);
+      res.json({ loggedIn: true, id, username, avatar, dev, isBotAdmin: admin });
     });
 
     return {
@@ -95,6 +159,8 @@ export function createAuthRouter(botClient, redis = null, guildService = null) {
       requireAuth: ensureDevSession,
       requirePage: ensureDevSession,
       requireGuildAccess: ensureDevSession,
+      isBotAdmin,
+      requireBotAdmin,
     };
   }
 
@@ -557,8 +623,15 @@ function timingSafeEqualStr(a, b) {
     }
   });
 
+  const diagRateLimit = typeof options?.writeRateLimit === 'function'
+    ? options.writeRateLimit
+    : (_req, _res, next) => next();
+
   // GET /auth/diag — host connectivity and Discord API rate-limit probe
-  router.get('/auth/diag', async (_req, res) => {
+  router.get('/auth/diag', requireAuth, requireBotAdmin, diagRateLimit, async (_req, res) => {
+    if (isProduction && process.env.ENABLE_AUTH_DIAG !== 'true') {
+      return res.status(404).json({ error: 'Not found' });
+    }
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -591,6 +664,18 @@ function timingSafeEqualStr(a, b) {
       }
 
       const last429 = redis ? await redis.get('debug:last_auth_429').catch(() => null) : null;
+      let parsedLast429 = null;
+      if (last429) {
+        if (typeof last429 === 'string') {
+          try {
+            parsedLast429 = JSON.parse(last429);
+          } catch {
+            parsedLast429 = last429;
+          }
+        } else {
+          parsedLast429 = last429;
+        }
+      }
 
       res.json({
         ok: true,
@@ -604,28 +689,38 @@ function timingSafeEqualStr(a, b) {
           'x-ratelimit-reset-after': discordRes.headers.get('x-ratelimit-reset-after'),
         },
         discordBody: parsedBody,
-        lastRecorded429: last429 ? (typeof last429 === 'string' ? JSON.parse(last429) : last429) : null,
+        lastRecorded429: parsedLast429,
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });
     }
   });
 
-  // GET /auth/logout
-  router.get('/auth/logout', (req, res) => {
+  // POST /auth/logout (CSRF-protected)
+  router.post('/auth/logout', csrfValidate, (req, res) => {
+    if (!req.session) {
+      return res.json({ success: true, redirectTo: '/login' });
+    }
     req.session.destroy(() => {
-      res.redirect('/login');
+      res.clearCookie?.('dsession');
+      res.json({ success: true, redirectTo: '/login' });
     });
   });
 
+  // GET /auth/logout rejected to prevent logout CSRF
+  router.get('/auth/logout', (_req, res) => {
+    res.status(405).json({ error: 'Method Not Allowed. Use POST /auth/logout.' });
+  });
+
   // GET /auth/me
-  router.get('/auth/me', (req, res) => {
+  router.get('/auth/me', async (req, res) => {
     console.log('[auth/me] user:', req.session?.user?.username ?? 'none', '| cookies:', req.headers.cookie ? 'present' : 'MISSING');
     if (!req.session?.user) {
       return res.status(401).json({ loggedIn: false });
     }
     const { id, username, avatar } = req.session.user;
-    res.json({ loggedIn: true, id, username, avatar });
+    const admin = await isBotAdmin(id, req.session.user);
+    res.json({ loggedIn: true, id, username, avatar, isBotAdmin: admin });
   });
 
   // ── Middleware ──────────────────────────────────────────────────────────────
@@ -726,16 +821,6 @@ function timingSafeEqualStr(a, b) {
 
       const userGuilds = resState.guilds || [];
       if (!hasManagePermission(userGuilds, guildId)) {
-        const botGuild = botClient?.guilds?.cache?.get(guildId);
-        if (botGuild) {
-          try {
-            const member = await botGuild.members.fetch(userId).catch(() => null);
-            if (member && (botGuild.ownerId === userId || member.permissions.has('ManageGuild') || member.permissions.has('Administrator'))) {
-              console.log('[auth] secondary fallback guild access granted for', userId, 'in', guildId);
-              return next();
-            }
-          } catch { /* ignore */ }
-        }
         return res.status(403).json({ error: 'Bạn cần quyền Quản lý Máy chủ để cấu hình bot.' });
       }
 
@@ -750,5 +835,5 @@ function timingSafeEqualStr(a, b) {
     app.use(router);
   }
 
-  return { router, attachTo, requireAuth, requirePage, requireGuildAccess };
+  return { router, attachTo, requireAuth, requirePage, requireGuildAccess, isBotAdmin, requireBotAdmin };
 }

@@ -15,7 +15,7 @@ Hệ thống được thiết kế theo kiến trúc **mô-đun hóa 2 tiến tr
 - **Tích hợp Riot Games (League & TFT)**: Liên kết tài khoản bằng Riot ID (`puuid`), kiểm tra lịch sử đấu, thông tin người chơi, và game đố vui LoLdle.
 - **Hệ thống nhạc cao cấp (Music & Lavalink v4)**:
   - Nghe nhạc chất lượng cao với Lavalink v4.
-  - Tự động kết nối **Multi-Node Pool** (tự động chuyển sang Node dự phòng khi Node chính gặp sự cố).
+  - Kết nối tới node Lavalink cấu hình qua `LAVALINK_HOST` / `LAVALINK_PORT`.
   - Giao diện Embed nhạc tùy biến hiển thị thanh tiến trình phát nhạc và **danh sách hàng chờ queue** phía dưới.
   - Nút bấm điều khiển tương tác trực tiếp (Pause/Resume, Skip, Stop, Shuffle, Vol+).
 - **Bảng điều khiển trực quan (Dashboard SPA & PWA)**:
@@ -29,23 +29,20 @@ Hệ thống được thiết kế theo kiến trúc **mô-đun hóa 2 tiến tr
 - **Core Engine**: Node.js 20+ (ESM), Discord.js v14
 - **Database / Cache**: Upstash Redis (REST client tự thiết kế qua `fetch`, không phụ thuộc TCP socket)
 - **Dashboard Backend**: Express.js v5, Helmet (CSP whitelists), Session Store qua Redis
-- **Dashboard Frontend**: React 18 (SPA), Vite, Vanilla CSS với Design System tokenized (Telemetry Theme), Framer Motion, PWA Manifest
-- **Audio Engine**: Lavalink Client v2 / Lavalink v4 Node Pool
+- **Dashboard Frontend**: React 18 (SPA), Vite, Vanilla CSS với Design System tokenized (Telemetry Theme), PWA Manifest
+- **Audio Engine**: Lavalink Client v2 / Lavalink v4
 - **Testing & CI/CD**: Vitest, GitHub Actions Workflow (`.github/workflows/ci.yml`)
 
 ---
 
 ## 📐 Kiến trúc hệ thống
 
-Dự án hỗ trợ hai chế độ chạy linh hoạt:
+Dự án chạy theo kiến trúc **Split Mode (2 processes độc lập)**, đề xuất cho cả local dev và Production (Render.com, Cloud VPS):
 
-1. **Mode A — Monolith (1 process)**: Thích hợp cho môi trường local dev.
-   - Chạy cả Bot và Dashboard API trong cùng 1 process (`src/index.js`).
-2. **Mode B — Split (2 processes)**: Đề xuất cho Production (Render.com, Cloud VPS).
-   - **Bot service** (`src/index.bot.js`): Phụ trách Gateway Discord, Slash commands, XP handler, và Audio pipeline.
-   - **Dashboard service** (`src/index.server.js`): Đóng vai trò Web Server phục vụ REST API và React SPA Frontend.
-   - **Giao tiếp bất đồng bộ qua Redis**: Mọi cấu hình, session, guild cache và hàng đợi sự kiện liên tiến trình thời gian thực (`event_queue` / `BLPOP` Fast-drain) được truyền tải mượt qua Upstash Redis.
-   - **Keep-alive**: Sử dụng UptimeRobot để duy trì 24/7 (loại bỏ hoàn toàn PM2 và script self-ping).
+- **Bot service** (`src/index.bot.js`): Phụ trách Gateway Discord, Slash commands, XP handler, Audio pipeline (Lavalink) và background workers.
+- **Dashboard service** (`src/index.server.js`): Đóng vai trò Web Server phục vụ REST API, OAuth2 và React SPA Frontend.
+- **Giao tiếp bất đồng bộ qua Redis**: Mọi cấu hình, session, guild cache và hàng đợi sự kiện liên tiến trình (`event_queue` với `rpush`/`lpop` + `event_queue:signal`) được truyền tải qua Upstash Redis.
+- **Keep-alive**: Sử dụng UptimeRobot để duy trì 24/7 (loại bỏ hoàn toàn PM2 và script self-ping).
 
 ---
 
@@ -62,7 +59,7 @@ Dự án hỗ trợ hai chế độ chạy linh hoạt:
 
 ### 2. Cài đặt Dependencies
 ```bash
-pnpm install --no-frozen-lockfile
+pnpm install --frozen-lockfile
 ```
 
 ### 3. Build giao diện Dashboard
@@ -70,14 +67,7 @@ pnpm install --no-frozen-lockfile
 pnpm build:ui
 ```
 
-### 4. Khởi chạy dự án
-
-#### Chạy Monolith (Chung 1 process - Khuyên dùng khi dev nhanh):
-```bash
-pnpm dev
-```
-
-#### Chạy Split Mode (Tách biệt bot và server):
+### 4. Khởi chạy dự án (Split Mode)
 - **Terminal 1 (Bot service)**:
   ```bash
   pnpm dev:bot

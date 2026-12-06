@@ -1,8 +1,9 @@
 import React from 'react';
 
-export default function Panel({ title, actions, accent = true, children, style, className = '' }) {
+export default function Panel({ id = undefined, title = undefined, actions = undefined, accent = true, children = null, style = undefined, className = '' }) {
   return (
-    <section 
+    <section
+      id={id}
       className={`panel ${accent ? 'panel--accent' : ''} ${className}`}
       style={style}
     >

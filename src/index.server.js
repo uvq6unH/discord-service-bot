@@ -25,7 +25,7 @@ try {
   process.exit(1);
 }
 
-const port      = Number(process.env.DASHBOARD_PORT ?? process.env.PORT ?? 10001);
+const port      = Number(process.env.PORT ?? 10001);
 const configPath = process.env.CONFIG_PATH ?? './data/configs.json';
 const statePath  = process.env.STATE_PATH  ?? './data/state.json';
 
@@ -45,8 +45,7 @@ process.on('SIGTERM', () => { console.log('[server] SIGTERM — exiting.'); proc
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
-// Dashboard không cần botClient — truyền null.
-// server.js đã handle botClient === null: các route cần bot sẽ trả lỗi 503.
+// Dashboard chạy độc lập hoàn toàn (Split Mode) — giao tiếp bot qua Redis & event_queue.
 const sharedRedis = createUpstashFromEnv();
 const configStore = new ConfigStore(configPath, sharedRedis);
 const stateStore  = new StateStore(statePath, { redis: sharedRedis });
@@ -54,7 +53,6 @@ const stateStore  = new StateStore(statePath, { redis: sharedRedis });
 const app = createServer({
   configStore,
   stateStore,
-  botClient: null,   // Không có bot trong process này
   redis: sharedRedis,
 });
 

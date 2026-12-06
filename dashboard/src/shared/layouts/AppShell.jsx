@@ -16,12 +16,15 @@ export default function AppShell({
   refreshingGuilds,
   saveConfig,
   saveStatus,
+  saveError,
   dirty,
   children
 }) {
   const location = useLocation();
   const { language, setLanguage, t } = useLanguage();
-  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'dark');
+  const [theme, setTheme] = useState(
+    (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' ? localStorage.getItem('theme') : null) || 'dark'
+  );
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -36,7 +39,9 @@ export default function AppShell({
   const toggleTheme = () => {
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
     setTheme(nextTheme);
-    localStorage.setItem('theme', nextTheme);
+    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+      localStorage.setItem('theme', nextTheme);
+    }
   };
 
   // Find active domain to apply dynamic class styling accent
@@ -181,11 +186,15 @@ export default function AppShell({
           <span style={{
             fontFamily: 'var(--font-mono)',
             fontSize: '11px',
-            color: saveStatus === 'saved' ? 'var(--green)' : 'var(--text-2)'
+            color: saveStatus === 'saved'
+              ? 'var(--green)'
+              : saveStatus === 'error'
+                ? 'var(--red)'
+                : 'var(--text-2)'
           }}>
             {saveStatus === 'saving' && t('>>> COMMITTING TELEMETRY CHANGES...')}
             {saveStatus === 'saved'  && t('✔ TELEMETRY COMMITTED SUCCESSFULLY.')}
-            {saveStatus === 'error'  && t('✖ ERROR COMMITTING CONFIG.')}
+            {saveStatus === 'error'  && (saveError ? `✖ ${saveError}` : t('✖ ERROR COMMITTING CONFIG.'))}
             {saveStatus === 'idle' && dirty && t('>>> UNCOMMITTED TELEMETRY DETECTED.')}
           </span>
           {saveStatus !== 'saved' && (

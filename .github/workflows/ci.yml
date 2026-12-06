@@ -24,10 +24,13 @@ jobs:
           version: 9
 
       - name: Install Dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Syntax & Environment Guard Check
         run: pnpm check
+
+      - name: Dashboard Typecheck & Production Build
+        run: pnpm -C dashboard typecheck && pnpm build:ui
 
       - name: Run Unit Tests
         run: pnpm test

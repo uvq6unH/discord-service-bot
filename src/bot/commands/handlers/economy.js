@@ -224,7 +224,7 @@ export async function handleEconomy(ctx) {
             `Bet: ${formatCurrency(config, currency, bet)}`,
             `Pick: ${game.target}`,
             `Roll: ${game.roll}`,
-            `Payout: ${game.outcome === 'win' ? '6x' : '0x'}`,
+            `Payout: ${game.outcome === 'win' ? `${game.multiplier}x` : '0x'}`,
             `Balance: ${formatCurrency(config, currency, nextBalance[currency] ?? balance[currency])}`
           ].join('\n'))
           .setColor(game.outcome === 'win' ? 0x3ba55d : 0xed4245)

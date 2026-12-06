@@ -99,6 +99,9 @@ export async function handleVoiceControl(ctx) {
   // ── /setup ─────────────────────────────────────────────────────────────────
   const cmdName = command.name?.toLowerCase();
   const cmdType = command.type?.toLowerCase();
+  const argList = Array.isArray(args)
+    ? args.map((a) => String(a).trim()).filter(Boolean)
+    : String(args || '').trim().split(/\s+/).filter(Boolean);
 
   if (cmdName === 'setup' || cmdType === 'setup') {
     if (!actorMember?.permissions?.has(PermissionFlagsBits.Administrator)) {
@@ -109,8 +112,8 @@ export async function handleVoiceControl(ctx) {
     let sub = undefined;
     if (isInteraction && source?.options) {
       sub = source.options.getSubcommand(false);
-    } else if (args?.length) {
-      sub = args[0]?.toLowerCase();
+    } else if (argList.length) {
+      sub = argList[0]?.toLowerCase();
     }
 
     const store = configStore || ctx.client?.configStore;
@@ -162,9 +165,9 @@ export async function handleVoiceControl(ctx) {
     if (isInteraction && source?.options) {
       action = source.options.getString('action');
       value = source.options.getString('value');
-    } else if (args?.length) {
-      action = args[0]?.toLowerCase();
-      value = args.slice(1).join(' ');
+    } else if (argList.length) {
+      action = argList[0]?.toLowerCase();
+      value = argList.slice(1).join(' ');
     }
 
     const vc = actorMember?.voice?.channel;

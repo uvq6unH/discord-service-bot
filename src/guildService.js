@@ -153,7 +153,9 @@ export function createGuildService(redis) {
     const key = `auth:guilds:${userId}`;
     if (redis) {
       try {
-        const raw = await redis._request(['HGETALL', key]);
+        const raw = typeof redis.hgetall === 'function'
+          ? await redis.hgetall(key)
+          : await redis._request(['HGETALL', key]);
         const res = parseHash(raw);
         if (res) {
           return {
@@ -347,7 +349,7 @@ export function createGuildService(redis) {
     _rateLimitMem.delete(userId);
     if (redis) {
       try {
-        await redis.del(`user_guilds:${userId}`);
+        await redis.del(`auth:guilds:${userId}`);
       } catch (err) {
         console.warn(`[guildService] Invalidate cache failed for ${userId}:`, err.message);
       }

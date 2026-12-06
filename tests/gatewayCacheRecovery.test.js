@@ -209,6 +209,41 @@ describe('Gateway Cache Recovery & Dynamic Rate Limiting', () => {
       expect(mockRedis.srem).toHaveBeenCalledWith(REDIS_PENDING_RECONCILE_KEY, 'guild_crashed_restart');
       expect(redisPersistedSet.has('guild_crashed_restart')).toBe(false);
     });
+
+    it('ignores null entries in Discord.js fetched channels/roles collections', async () => {
+      const mockRedis = {
+        set: vi.fn().mockResolvedValue('OK'),
+        srem: vi.fn().mockResolvedValue(1),
+      };
+      const mockGuild = {
+        id: 'guild_with_null_channel',
+        name: 'Null Entry Guild',
+        iconURL: vi.fn(() => null),
+        memberCount: 10,
+        ownerId: 'owner_null',
+        channels: {
+          fetch: vi.fn(async () => new Map([
+            ['ch1', null],
+            ['ch2', { id: 'ch2', name: 'general', type: 0 }],
+          ])),
+        },
+        roles: {
+          fetch: vi.fn(async () => new Map([
+            ['r1', null],
+            ['r2', { id: 'r2', name: 'Member', rawPosition: 1, color: 0 }],
+          ])),
+        },
+      };
+
+      const res = await writeGuildMetaCache(mockGuild, mockRedis, 0);
+      expect(res.ok).toBe(true);
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        'guild_cache:guild_with_null_channel',
+        expect.stringContaining('"general"'),
+        'EX',
+        900
+      );
+    });
   });
 
   describe('Dynamic Channel Rename Rate-Limit Extraction', () => {

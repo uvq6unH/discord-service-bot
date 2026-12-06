@@ -4,6 +4,8 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App.jsx';
 import Login from './domains/core/pages/Login.jsx';
+import TermsPage from './shared/pages/TermsPage.jsx';
+import PrivacyPage from './shared/pages/PrivacyPage.jsx';
 import { AuthProvider } from './app/providers/AuthProvider.jsx';
 import { GuildProvider } from './app/providers/GuildProvider.jsx';
 import { LanguageProvider } from './shared/context/LanguageContext.jsx';
@@ -28,6 +30,8 @@ createRoot(document.getElementById('root')).render(
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<Login />} />
+              <Route path="/terms" element={<TermsPage />} />
+              <Route path="/privacy" element={<PrivacyPage />} />
               <Route path="/*" element={
                 <AuthProvider>
                   <GuildProvider>

@@ -6,7 +6,7 @@ import { Bot, Network } from 'lucide-react';
 function ScreenLoader({ message, sub }) {
   return (
     <div style={{
-      height: 'calc(100vh - 56px)', // subtract header
+      height: 'calc(100vh - var(--header-h, 72px))', // subtract header
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
@@ -46,7 +46,7 @@ export default function GuildGuard({ children }) {
   if (!selectedGuild) {
     return (
       <div style={{
-        height: 'calc(100vh - 56px)',
+        height: 'calc(100vh - var(--header-h, 72px))',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',

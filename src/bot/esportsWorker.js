@@ -1,9 +1,44 @@
 import { EmbedBuilder } from 'discord.js';
 import { getDailyMatchesForLeagues, getEsportsSchedule, getRecentCompletedMatchesForLeagues } from '../esportsApi.js';
 
+const MAX_MEMORY_DEDUP = 1000;
 const _postedDailyCache = new Set();
 const _postedPre15Cache = new Set();
 const _postedResultCache = new Set();
+
+function addBoundedCache(cacheSet, key) {
+  if (cacheSet.size >= MAX_MEMORY_DEDUP) {
+    const oldest = cacheSet.values().next().value;
+    if (oldest !== undefined) cacheSet.delete(oldest);
+  }
+  cacheSet.add(key);
+}
+
+async function claimDedupKey(cacheSet, redis, key, ttlSeconds) {
+  if (cacheSet.has(key)) return false;
+  if (redis) {
+    try {
+      if (typeof redis.set === 'function') {
+        const res = await redis.set(key, '1', 'NX', 'EX', ttlSeconds);
+        if (res !== 'OK') {
+          addBoundedCache(cacheSet, key);
+          return false;
+        }
+        addBoundedCache(cacheSet, key);
+        return true;
+      }
+      if (typeof redis.get === 'function') {
+        const existing = await redis.get(key);
+        if (existing) {
+          addBoundedCache(cacheSet, key);
+          return false;
+        }
+      }
+    } catch { /* fallback to memory cache */ }
+  }
+  addBoundedCache(cacheSet, key);
+  return true;
+}
 
 export function startEsportsWorker(client, configStore, redis) {
   console.log('[esportsWorker] Starting Automated Esports Daily Broadcast, Live Alerts & Match Results Worker...');
@@ -18,8 +53,7 @@ export function startEsportsWorker(client, configStore, redis) {
   }, 5 * 60 * 1000).unref();
 }
 
-async function processEsportsWorkerCycle(client, configStore, redis) {
-  const now = new Date();
+export async function processEsportsWorkerCycle(client, configStore, redis, now = new Date()) {
 
   // Get current HH:MM in Asia/Ho_Chi_Minh (UTC+7)
   const timeFormatter = new Intl.DateTimeFormat('en-GB', {
@@ -57,13 +91,11 @@ async function processEsportsWorkerCycle(client, configStore, redis) {
 
       // ── Job 1: Daily Schedule Broadcast ───────────────────────────────────
       const configuredDailyTime = config.esportsDailyTime || '08:00';
-      if (currentHHMM === configuredDailyTime) {
+      if (currentHHMM >= configuredDailyTime) {
         const dailyKey = `guild:${guild.id}:esports_daily:${todayYMD}`;
-        const alreadyPosted = _postedDailyCache.has(dailyKey);
+        const claimedDaily = await claimDedupKey(_postedDailyCache, redis, dailyKey, 90_000);
 
-        if (!alreadyPosted) {
-          _postedDailyCache.add(dailyKey);
-
+        if (claimedDaily) {
           const dailyData = await getDailyMatchesForLeagues(targetLeagues, todayYMD);
           if (dailyData && dailyData.length > 0) {
             const embeds = dailyData.map((group, idx) => {
@@ -103,7 +135,11 @@ async function processEsportsWorkerCycle(client, configStore, redis) {
               return card;
             });
 
-            await channel.send({ content: `📅 **[LỊCH THI ĐẤU HÀNG NGÀY - ${todayYMD}]**`, embeds }).catch((err) => console.error('[esportsWorker] Send daily error:', err.message));
+            for (let i = 0; i < embeds.length; i += 10) {
+              const chunk = embeds.slice(i, i + 10);
+              const content = i === 0 ? `📅 **[LỊCH THI ĐẤU HÀNG NGÀY - ${todayYMD}]**` : undefined;
+              await channel.send({ ...(content ? { content } : {}), embeds: chunk }).catch((err) => console.error('[esportsWorker] Send daily error:', err.message));
+            }
           } else {
             const noMatchEmbed = new EmbedBuilder()
               .setTitle('📅 Lịch thi đấu hôm nay')
@@ -126,7 +162,7 @@ async function processEsportsWorkerCycle(client, configStore, redis) {
             if (!match.startTime || match.state === 'completed') continue;
 
             const matchTime = new Date(match.startTime).getTime();
-            const diffMinutes = (matchTime - Date.now()) / (60 * 1000);
+            const diffMinutes = (matchTime - now.getTime()) / (60 * 1000);
 
             let stage = null;
             let stageLabel = '';
@@ -155,11 +191,9 @@ async function processEsportsWorkerCycle(client, configStore, redis) {
 
             const preKey = `guild:${guild.id}:esports_alert:${stage}:${matchId}`;
 
-            const alreadyAlerted = _postedPre15Cache.has(preKey);
+            const claimedPre = await claimDedupKey(_postedPre15Cache, redis, preKey, 7200);
 
-            if (!alreadyAlerted) {
-              _postedPre15Cache.add(preKey);
-
+            if (claimedPre) {
               const unixSec = Math.floor(matchTime / 1000);
 
               const alertEmbed = new EmbedBuilder()
@@ -198,10 +232,9 @@ async function processEsportsWorkerCycle(client, configStore, redis) {
           const matchId = match.id || `${match.leagueKey}_${cleanTeam1}_${cleanTeam2}_${matchTimeMin}`;
 
           const resultKey = `guild:${guild.id}:esports_result:${matchId}`;
-          const alreadyPostedResult = _postedResultCache.has(resultKey);
+          const claimedResult = await claimDedupKey(_postedResultCache, redis, resultKey, 259_200);
 
-          if (!alreadyPostedResult) {
-            _postedResultCache.add(resultKey);
+          if (claimedResult) {
 
             const unixSec = Math.floor(new Date(match.startTime).getTime() / 1000);
             const scoreStr = (match.score1 !== null && match.score2 !== null) ? `[ **${match.score1}** ] 🆚 [ **${match.score2}** ]` : '🆚';

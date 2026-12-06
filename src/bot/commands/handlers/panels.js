@@ -107,6 +107,11 @@ export async function handlePanels(ctx) {
 
       try {
         const msg = await channel.send({ embeds: [embed] });
+        if (panel.id && msg?.id && (ctx.configStore || ctx.client?.configStore)) {
+          const store = ctx.configStore || ctx.client.configStore;
+          const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
+          await store.updateGuildConfig(channel.guild.id, { selfRolePanels: updatedPanels }).catch(() => null);
+        }
         for (const r of (panel.roles ?? [])) {
           if (r.emoji && r.emoji.trim()) {
             await msg.react(r.emoji.trim()).catch(err => console.warn(`[rolepanel] Failed to react ${r.emoji}:`, err.message));

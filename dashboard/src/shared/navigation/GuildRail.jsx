@@ -1,12 +1,14 @@
 import React from 'react';
 import { Bot, LogOut, Plus } from 'lucide-react';
+import { api } from '../../app/services/api/index.js';
 
 export default function GuildRail({ guilds, selectedGuild, user, selectGuild, onInviteRequest, onRefreshGuilds, refreshingGuilds }) {
   const present = guilds.filter(g => g.botPresent);
   const notPresent = guilds.filter(g => !g.botPresent);
 
-  const handleLogout = () => {
-    window.location.href = '/auth/logout';
+  const handleLogout = async () => {
+    await api.logout().catch(() => null);
+    window.location.href = '/login';
   };
 
   return (

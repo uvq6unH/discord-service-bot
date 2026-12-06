@@ -1,37 +1,61 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import { apiFetch } from '../../../api.js';
-import { Play, Pause, Trash2, Terminal } from 'lucide-react';
+import { Play, Pause, Trash2, Terminal, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useAuth } from '../../../app/providers/AuthProvider.jsx';
 
 export default function LiveConsole() {
   const { t } = useLanguage();
+  const { isBotAdmin } = useAuth() ?? {};
   const [logs, setLogs] = useState([]);
   const [paused, setPaused] = useState(false);
   const [filterType, setFilterType] = useState('ALL');
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [streamError, setStreamError] = useState(null);
   const scrollRef = useRef(null);
 
   useEffect(() => {
-    if (paused) return;
+    if (paused || !isBotAdmin || accessDenied) return;
 
     let isMounted = true;
+    let denied = false;
     let eventSource = null;
     let pollInterval = null;
 
     const startPolling = () => {
       const fetchLogs = async () => {
+        if (denied || !isMounted) return;
         try {
           const res = await apiFetch('/api/system/logs', {}, { allowNotOk: true });
-          if (res.ok) {
-            const data = await res.json();
-            if (isMounted && Array.isArray(data.logs)) {
+          if (res.status === 403) {
+            denied = true;
+            if (isMounted) setAccessDenied(true);
+            if (pollInterval) {
+              clearInterval(pollInterval);
+              pollInterval = null;
+            }
+            return;
+          }
+          if (!res.ok) {
+            if (isMounted) setStreamError(`HTTP ${res.status}`);
+            return;
+          }
+          const data = await res.json();
+          if (isMounted) {
+            setStreamError(null);
+            if (Array.isArray(data.logs)) {
               setLogs(data.logs);
             }
           }
-        } catch {}
+        } catch (err) {
+          if (isMounted) setStreamError(err?.message || 'Log stream unreachable');
+        }
       };
       fetchLogs();
-      pollInterval = setInterval(fetchLogs, 3000);
+      if (!denied) {
+        pollInterval = setInterval(fetchLogs, 3000);
+      }
     };
 
     if (typeof EventSource !== 'undefined') {
@@ -41,6 +65,7 @@ export default function LiveConsole() {
           if (!isMounted) return;
           try {
             const data = JSON.parse(event.data);
+            setStreamError(null);
             if (data.type === 'init' && Array.isArray(data.logs)) {
               setLogs(data.logs);
             } else if (data.type === 'log' && data.log) {
@@ -53,7 +78,7 @@ export default function LiveConsole() {
             eventSource.close();
             eventSource = null;
           }
-          if (isMounted && !pollInterval) startPolling();
+          if (isMounted && !pollInterval && !denied) startPolling();
         };
       } catch {
         startPolling();
@@ -67,7 +92,7 @@ export default function LiveConsole() {
       if (eventSource) eventSource.close();
       if (pollInterval) clearInterval(pollInterval);
     };
-  }, [paused]);
+  }, [paused, isBotAdmin, accessDenied]);
 
   useEffect(() => {
     if (!paused && scrollRef.current) {
@@ -147,30 +172,49 @@ export default function LiveConsole() {
           gap: '4px'
         }}
       >
-        {filteredLogs.length === 0 ? (
+        {!isBotAdmin || accessDenied ? (
+          <div style={{ color: 'var(--red)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+            <ShieldAlert size={20} />
+            <div style={{ fontWeight: 'bold' }}>{t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")}</div>
+            <div style={{ color: 'var(--text-3)', fontSize: '11px' }}>{t("Live engine logs are restricted to designated bot administrators.")}</div>
+          </div>
+        ) : streamError && filteredLogs.length === 0 ? (
+          <div style={{ color: 'var(--red)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+            <AlertTriangle size={20} />
+            <div style={{ fontWeight: 'bold' }}>{t("LOG STREAM ERROR")}</div>
+            <div style={{ color: 'var(--text-3)', fontSize: '11px' }}>{streamError}</div>
+          </div>
+        ) : filteredLogs.length === 0 ? (
           <div style={{ color: 'var(--text-3)', textAlign: 'center', paddingTop: '80px' }}>
             <Terminal size={18} style={{ opacity: 0.5, marginBottom: '6px' }} />
-            <div>NO LIVE TELEMETRY LOGS IN BUFFER</div>
+            <div>{t("NO LIVE TELEMETRY LOGS IN BUFFER")}</div>
           </div>
         ) : (
-          filteredLogs.map((log, idx) => (
-            <div key={log.id || idx} style={{ display: 'flex', gap: '8px', lineHeight: '1.4', wordBreak: 'break-all' }}>
-              <span style={{ color: 'var(--text-3)', flexShrink: 0 }}>
-                {log.ts ? new Date(log.ts).toLocaleTimeString('vi-VN') : '—'}
-              </span>
-              <span style={{ color: getTypeColor(log.type), fontWeight: 'bold', flexShrink: 0, width: '48px' }}>
-                [{log.type || 'INFO'}]
-              </span>
-              <span style={{ color: 'var(--text-1)', flex: 1 }}>
-                {log.message}
-              </span>
-              {log.metadata && (
-                <span style={{ color: 'var(--text-3)', fontSize: '10px' }}>
-                  ({log.metadata})
+          <>
+            {streamError && (
+              <div style={{ color: 'var(--red)', fontSize: '10px', paddingBottom: '4px', borderBottom: '1px solid var(--border)' }}>
+                {t("LOG STREAM ERROR")}: {streamError}
+              </div>
+            )}
+            {filteredLogs.map((log, idx) => (
+              <div key={log.id || idx} style={{ display: 'flex', gap: '8px', lineHeight: '1.4', wordBreak: 'break-all' }}>
+                <span style={{ color: 'var(--text-3)', flexShrink: 0 }}>
+                  {log.ts ? new Date(log.ts).toLocaleTimeString('vi-VN') : '—'}
                 </span>
-              )}
-            </div>
-          ))
+                <span style={{ color: getTypeColor(log.type), fontWeight: 'bold', flexShrink: 0, width: '48px' }}>
+                  [{log.type || 'INFO'}]
+                </span>
+                <span style={{ color: 'var(--text-1)', flex: 1 }}>
+                  {log.message}
+                </span>
+                {log.metadata && (
+                  <span style={{ color: 'var(--text-3)', fontSize: '10px' }}>
+                    ({log.metadata})
+                  </span>
+                )}
+              </div>
+            ))}
+          </>
         )}
       </div>
     </Panel>

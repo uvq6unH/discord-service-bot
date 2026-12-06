@@ -211,12 +211,16 @@ export class StateStore {
   async _loadFile() {
     await mkdir(path.dirname(this.filePath), { recursive: true });
     try {
-      this.cache = await readJsonFile(this.filePath);
+      const loaded = await readJsonFile(this.filePath);
+      this.cache = (loaded && typeof loaded === 'object') ? loaded : { guilds: {} };
+      this.cache.guilds ??= {};
+      this.cache.quizDaily ??= {};
+      this.cache.telemetryGlobal ??= {};
     } catch (error) {
       if (error.code !== 'ENOENT') {
         console.warn(`[StateStore] Could not read state file. Starting fresh. ${error.message}`);
       }
-      this.cache = { guilds: {} };
+      this.cache = { guilds: {}, quizDaily: {}, telemetryGlobal: {} };
       await this._writeToDisk();
     }
   }
@@ -251,6 +255,11 @@ export class StateStore {
     g.gameSessions.poker     ??= {};
     g.lolAccounts ??= {};
     g.tftAccounts ??= {};
+    g.quizPoints  ??= {};
+    g.duolingo    ??= { stats: {}, history: {} };
+    g.duolingo.stats   ??= {};
+    g.duolingo.history ??= {};
+    g.telemetry   ??= {};
     return g;
   }
 
@@ -280,6 +289,12 @@ export class StateStore {
     const lockKey = `lock:ticket:${guildId}`;
     if (this._useRedis) return withRedisLock(this._redis, lockKey, 15, fn);
     return this._ticketMutex(guildId, fn);
+  }
+
+  async _withUserLock(scope, guildId, userId, fn) {
+    const lockKey = `lock:${scope}:${guildId}:${userId}`;
+    if (this._useRedis) return withRedisLock(this._redis, lockKey, 15, fn);
+    return this._lolMutex(lockKey, fn);
   }
 
   // ════════════════════════════════════════════════════════════════════════════
@@ -395,7 +410,7 @@ export class StateStore {
     for (const type of ['blackjack', 'poker']) {
       let keys;
       try {
-        keys = await this._redis.keys(`guild:*:game:${type}:*`);
+        keys = await this._redis.keys(`{guild:*}:game:${type}:*`);
       } catch (err) {
         console.warn(`[StateStore] purge: KEYS failed for ${type}:`, err.message);
         continue;
@@ -411,11 +426,11 @@ export class StateStore {
           }
           const age = session.createdAt ? now - session.createdAt : maxAgeMs + 1;
           if (age >= maxAgeMs) {
-            // Parse guildId + messageId dari key: guild:{guildId}:game:{type}:{msgId}
-            const parts = key.split(':');
-            if (parts.length >= 5) {
-              const guildId   = parts[1];
-              const messageId = parts[4];
+            // Parse guildId + messageId from key: {guild:{guildId}}:game:{type}:{msgId} (or legacy guild:{guildId}:...)
+            const match = key.match(/^(?:\{guild:([^}]+)\}|guild:([^:]+)):game:[^:]+:(.+)$/);
+            if (match) {
+              const guildId   = match[1] || match[2];
+              const messageId = match[3];
               await this._refundGameSession(guildId, type, messageId, session);
             }
             await this._rDel(key);
@@ -615,7 +630,14 @@ export class StateStore {
 
   static DEBIT_LUA = `
 local raw = redis.call('GET', KEYS[1])
-local user = raw and cjson.decode(raw) or { silver = 0, gold = 0, diamond = 0 }
+local user = { silver = 0, gold = 0, diamond = 0 }
+if raw and raw ~= '' then
+    local ok, parsed = pcall(cjson.decode, raw)
+    if not ok or type(parsed) ~= 'table' then
+        return cjson.encode({ ok = false, error = 'CORRUPTED_USER_DATA' })
+    end
+    user = parsed
+end
 local currency = ARGV[1]
 local debit = tonumber(ARGV[2])
 local current = tonumber(user[currency] or 0)
@@ -634,7 +656,14 @@ return cjson.encode({ ok = true, user = user })
 
   static ADJUST_LUA = `
 local raw = redis.call('GET', KEYS[1])
-local user = raw and cjson.decode(raw) or { silver = 0, gold = 0, diamond = 0 }
+local user = { silver = 0, gold = 0, diamond = 0 }
+if raw and raw ~= '' then
+    local ok, parsed = pcall(cjson.decode, raw)
+    if not ok or type(parsed) ~= 'table' then
+        return nil
+    end
+    user = parsed
+end
 local currency = ARGV[1]
 local amount = tonumber(ARGV[2])
 local current = tonumber(user[currency] or 0)
@@ -724,11 +753,15 @@ return updated
     return this._withEconomyLock(guildId, userId, async () => {
       if (this._useRedis) {
         await this._registerGuild(guildId);
+        const memberIndexKey = this._k.economyMembers(guildId);
         const user = await this._redisGetEconUser(guildId, userId);
         const current = user[currency] ?? 0;
         if (current < debit) return { ok: false, balance: { ...user } };
         user[currency] = Math.max(0, Math.floor(current - debit));
-        await this._rSet(this._k.economy(guildId, userId), user);
+        await this._redis.pipeline([
+          ['SADD', memberIndexKey, userId],
+          ['SET', this._k.economy(guildId, userId), JSON.stringify(user)],
+        ]);
         return { ok: true, balance: { ...user } };
       }
       const guild = await this._fileGetGuild(guildId);
@@ -891,7 +924,14 @@ return cjson.encode({ ok = true, fromBalance = userFrom, toBalance = userTo })
 
   static SET_LUA = `
 local raw = redis.call('GET', KEYS[1])
-local user = raw and cjson.decode(raw) or { silver = 0, gold = 0, diamond = 0 }
+local user = { silver = 0, gold = 0, diamond = 0 }
+if raw and raw ~= '' then
+    local ok, parsed = pcall(cjson.decode, raw)
+    if not ok or type(parsed) ~= 'table' then
+        return nil
+    end
+    user = parsed
+end
 local currency = ARGV[1]
 local amount = tonumber(ARGV[2])
 user[currency] = math.max(0, math.floor(amount))
@@ -903,7 +943,14 @@ return updated
 
   static CLAIM_DAILY_LUA = `
 local raw = redis.call('GET', KEYS[1])
-local user = raw and cjson.decode(raw) or { silver = 0, gold = 0, diamond = 0 }
+local user = { silver = 0, gold = 0, diamond = 0 }
+if raw and raw ~= '' then
+    local ok, parsed = pcall(cjson.decode, raw)
+    if not ok or type(parsed) ~= 'table' then
+        return cjson.encode({ claimed = false, error = 'CORRUPTED_USER_DATA' })
+    end
+    user = parsed
+end
 local todayKey = tonumber(ARGV[1])
 local now = tonumber(ARGV[2])
 local silver = tonumber(ARGV[3]) or 0
@@ -956,6 +1003,17 @@ return cjson.encode({ claimed = true, user = user })
     }
 
     return this._withEconomyLock(guildId, userId, async () => {
+      if (this._useRedis) {
+        await this._registerGuild(guildId);
+        const memberIndexKey = this._k.economyMembers(guildId);
+        const user = await this._redisGetEconUser(guildId, userId);
+        user[currency] = val;
+        await this._redis.pipeline([
+          ['SADD', memberIndexKey, userId],
+          ['SET', this._k.economy(guildId, userId), JSON.stringify(user)],
+        ]);
+        return { ...user };
+      }
       const guild = await this._fileGetGuild(guildId);
       guild.economy.users[userId] ??= DEFAULT_ECONOMY_USER();
       const user = guild.economy.users[userId];
@@ -1000,6 +1058,24 @@ return cjson.encode({ claimed = true, user = user })
     }
 
     return this._withEconomyLock(guildId, userId, async () => {
+      if (this._useRedis) {
+        await this._registerGuild(guildId);
+        const memberIndexKey = this._k.economyMembers(guildId);
+        const user = await this._redisGetEconUser(guildId, userId);
+        if (user.lastDailyDay === todayKey) {
+          return { claimed: false, nextAt, balance: { ...user } };
+        }
+        user.silver     += rewards.silver  ?? 0;
+        user.gold       += rewards.gold    ?? 0;
+        user.diamond    += rewards.diamond ?? 0;
+        user.lastDailyAt  = now;
+        user.lastDailyDay = todayKey;
+        await this._redis.pipeline([
+          ['SADD', memberIndexKey, userId],
+          ['SET', this._k.economy(guildId, userId), JSON.stringify(user)],
+        ]);
+        return { claimed: true, nextAt, balance: { ...user } };
+      }
       const guild = await this._fileGetGuild(guildId);
       guild.economy.users[userId] ??= DEFAULT_ECONOMY_USER();
       const user = guild.economy.users[userId];
@@ -1124,7 +1200,7 @@ return cjson.encode({ claimed = true, user = user })
       const exponent = xpExponent > 0 ? xpExponent : 2.0;
 
       if (this._useRedis) {
-        const memberIndexKey = `guild:${guildId}:levels:_members`;
+        const memberIndexKey = this._k.levelsMembers(guildId);
         const key  = this._k.levels(guildId, userId);
         let current = (await this._rGet(key)) ?? DEFAULT_LEVELS_USER();
         if (now - current.lastMessageAt < 60_000) {
@@ -1181,7 +1257,7 @@ return cjson.encode({ claimed = true, user = user })
         .map(([userId, data]) => ({ userId, ...data }));
     } else {
       // Tương tự economy — dùng member index
-      const memberIndexKey = `guild:${guildId}:levels:_members`;
+      const memberIndexKey = this._k.levelsMembers(guildId);
       const memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
 
       entries = await Promise.all(
@@ -1312,8 +1388,9 @@ return cjson.encode({ claimed = true, user = user })
     if (this._useRedis) {
       return (await this._redis.get(key)) === 'true';
     }
-    const state = await readJsonFile(this._filePath) || {};
-    return state[`quiz_daily_${userId}_${mode}_${dayKey}`] === true;
+    await this.ready;
+    this.cache.quizDaily ??= {};
+    return this.cache.quizDaily[`${userId}:${mode}:${dayKey}`] === true;
   }
 
   async setPlayedDailyQuiz(userId, mode, dayKey) {
@@ -1322,9 +1399,10 @@ return cjson.encode({ claimed = true, user = user })
       await this._redis.set(key, 'true', 'EX', 36 * 60 * 60); // 36 hours TTL
       return;
     }
-    const state = await readJsonFile(this._filePath) || {};
-    state[`quiz_daily_${userId}_${mode}_${dayKey}`] = true;
-    fs.writeFileSync(this._filePath, JSON.stringify(state, null, 2), 'utf8');
+    await this.ready;
+    this.cache.quizDaily ??= {};
+    this.cache.quizDaily[`${userId}:${mode}:${dayKey}`] = true;
+    await this._save();
   }
 
   // ── Quiz Leaderboard & Scoring ───────────────────────────────────────────────
@@ -1334,45 +1412,40 @@ return cjson.encode({ claimed = true, user = user })
       const val = await this._redis.get(key);
       return val ? parseInt(val, 10) : 0;
     }
-    const state = await readJsonFile(this._filePath) || {};
-    return state[`quiz_points_${guildId}_${userId}`] || 0;
+    const guild = await this._fileGetGuild(guildId);
+    return guild.quizPoints[userId] || 0;
   }
 
   async adjustQuizPoints(guildId, userId, amount) {
-    const key = `quiz:points:${guildId}:${userId}`;
-    const memberIndexKey = `guild:${guildId}:quiz:_members`;
-    if (this._useRedis) {
-      const current = await this.getQuizPoints(guildId, userId);
+    return this._withUserLock('quiz', guildId, userId, async () => {
+      const key = `quiz:points:${guildId}:${userId}`;
+      const memberIndexKey = `guild:${guildId}:quiz:_members`;
+      if (this._useRedis) {
+        const current = await this.getQuizPoints(guildId, userId);
+        const newVal = Math.max(0, current + amount);
+        await this._redis.pipeline([
+          ['SADD', 'guild:index', guildId],
+          ['SADD', memberIndexKey, userId],
+          ['SET', key, String(newVal)]
+        ]);
+        return newVal;
+      }
+      const guild = await this._fileGetGuild(guildId);
+      const current = guild.quizPoints[userId] || 0;
       const newVal = Math.max(0, current + amount);
-      await this._redis.pipeline([
-        ['SADD', 'guild:index', guildId],
-        ['SADD', memberIndexKey, userId],
-        ['SET', key, String(newVal)]
-      ]);
+      guild.quizPoints[userId] = newVal;
+      await this._save();
       return newVal;
-    }
-    const state = await readJsonFile(this._filePath) || {};
-    const current = state[`quiz_points_${guildId}_${userId}`] || 0;
-    const newVal = Math.max(0, current + amount);
-    state[`quiz_points_${guildId}_${userId}`] = newVal;
-    state[`guild_quiz_members_${guildId}`] ??= [];
-    if (!state[`guild_quiz_members_${guildId}`].includes(userId)) {
-      state[`guild_quiz_members_${guildId}`].push(userId);
-    }
-    fs.writeFileSync(this._filePath, JSON.stringify(state, null, 2), 'utf8');
-    return newVal;
+    });
   }
 
   async getQuizLeaderboard(guildId, limit = 10) {
     if (!this._useRedis) {
-      const state = await readJsonFile(this._filePath) || {};
-      const memberIds = state[`guild_quiz_members_${guildId}`] || [];
-      const entries = [];
-      for (const userId of memberIds) {
-        const points = state[`quiz_points_${guildId}_${userId}`] || 0;
-        entries.push({ userId, points });
-      }
-      return entries.sort((a, b) => b.points - a.points).slice(0, limit);
+      const guild = await this._fileGetGuild(guildId);
+      return Object.entries(guild.quizPoints)
+        .map(([userId, points]) => ({ userId, points: points || 0 }))
+        .sort((a, b) => b.points - a.points)
+        .slice(0, limit);
     }
 
     const memberIndexKey = `guild:${guildId}:quiz:_members`;
@@ -1394,8 +1467,9 @@ return cjson.encode({ claimed = true, user = user })
       const val = await this._redis.get(key);
       stats = val ? JSON.parse(val) : { xp: 0, streak: 0, lastActiveDate: null };
     } else {
-      const state = await readJsonFile(this._filePath) || {};
-      stats = state[`duolingo_stats_${guildId}_${userId}`] || { xp: 0, streak: 0, lastActiveDate: null };
+      const guild = await this._fileGetGuild(guildId);
+      const stored = guild.duolingo.stats[userId];
+      stats = stored ? { ...stored } : { xp: 0, streak: 0, lastActiveDate: null };
     }
 
     // Normalize streak: if the user missed yesterday and today, streak resets to 0
@@ -1425,20 +1499,17 @@ return cjson.encode({ claimed = true, user = user })
       ]);
       return stats;
     }
-    const state = await readJsonFile(this._filePath) || {};
-    state[`duolingo_stats_${guildId}_${userId}`] = stats;
-    state[`guild_duolingo_members_${guildId}`] ??= [];
-    if (!state[`guild_duolingo_members_${guildId}`].includes(userId)) {
-      state[`guild_duolingo_members_${guildId}`].push(userId);
-    }
-    fs.writeFileSync(this._filePath, JSON.stringify(state, null, 2), 'utf8');
-    return stats;
+    const guild = await this._fileGetGuild(guildId);
+    const copy = { ...stats };
+    guild.duolingo.stats[userId] = copy;
+    await this._save();
+    return { ...copy };
   }
 
   async getDuolingoLeaderboard(guildId, limit = 10, utcOffsetMinutes = 0) {
     if (!this._useRedis) {
-      const state = await readJsonFile(this._filePath) || {};
-      const memberIds = state[`guild_duolingo_members_${guildId}`] || [];
+      const guild = await this._fileGetGuild(guildId);
+      const memberIds = Object.keys(guild.duolingo.stats);
       const entries = [];
       for (const userId of memberIds) {
         const stats = await this.getDuolingoStats(guildId, userId, utcOffsetMinutes);
@@ -1465,24 +1536,26 @@ return cjson.encode({ claimed = true, user = user })
       const val = await this._redis.get(key);
       return val ? JSON.parse(val) : [];
     }
-    const state = await readJsonFile(this._filePath) || {};
-    return state[`duolingo_history_${guildId}_${userId}`] || [];
+    const guild = await this._fileGetGuild(guildId);
+    return [...(guild.duolingo.history[userId] || [])];
   }
 
   async pushDuolingoHistory(guildId, userId, entry) {
-    const key = `duolingo:history:${guildId}:${userId}`;
-    const history = await this.getDuolingoHistory(guildId, userId);
-    history.unshift(entry);
-    const limited = history.slice(0, 10); // cap at last 10 lessons
+    return this._withUserLock('duolingo_hist', guildId, userId, async () => {
+      const key = `duolingo:history:${guildId}:${userId}`;
+      const history = await this.getDuolingoHistory(guildId, userId);
+      history.unshift(entry);
+      const limited = history.slice(0, 10); // cap at last 10 lessons
 
-    if (this._useRedis) {
-      await this._redis.set(key, JSON.stringify(limited));
-      return limited;
-    }
-    const state = await readJsonFile(this._filePath) || {};
-    state[`duolingo_history_${guildId}_${userId}`] = limited;
-    fs.writeFileSync(this._filePath, JSON.stringify(state, null, 2), 'utf8');
-    return limited;
+      if (this._useRedis) {
+        await this._redis.set(key, JSON.stringify(limited));
+        return limited;
+      }
+      const guild = await this._fileGetGuild(guildId);
+      guild.duolingo.history[userId] = limited;
+      await this._save();
+      return [...limited];
+    });
   }
 
   // ── Duolingo questions database ────────────────────────────────────────────────
@@ -1515,9 +1588,9 @@ return cjson.encode({ claimed = true, user = user })
   async recordTelemetryEvent(guildId, userId, commandName, category = 'general') {
     if (!guildId) return;
     const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD
-    const monthStr = now.toISOString().slice(0, 7); // YYYY-MM
-    const hourStr = `${String(now.getHours()).padStart(2, '0')}:00`;
+    const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
+    const monthStr = now.toISOString().slice(0, 7); // YYYY-MM (UTC)
+    const hourStr = `${String(now.getUTCHours()).padStart(2, '0')}:00`;
 
     const cat = String(category || '').toLowerCase();
     const cmd = String(commandName || '').toLowerCase();
@@ -1529,23 +1602,36 @@ return cjson.encode({ claimed = true, user = user })
 
     if (this._useRedis) {
       try {
+        const DAILY_TTL_S = 95 * 86_400;    // 95 days (> max 90d analytics window)
+        const MONTHLY_TTL_S = 400 * 86_400; // ~13 months
+        const dailyKey = `telemetry:guild:${guildId}:daily:${dateStr}`;
+        const globalDailyKey = `telemetry:global:daily:${dateStr}`;
+        const globalMonthlyKey = `telemetry:global:monthly:${monthStr}`;
+        const activeHoursKey = `telemetry:guild:${guildId}:active_hours`;
+        const usersKey = `telemetry:guild:${guildId}:users:${dateStr}`;
+
         const pipeline = [
-          ['HINCRBY', `telemetry:guild:${guildId}:daily:${dateStr}`, 'commands', 1],
-          ['HINCRBY', `telemetry:global:daily:${dateStr}`, 'commands', 1],
-          ['INCR', `telemetry:global:monthly:${monthStr}`],
-          ['HINCRBY', `telemetry:guild:${guildId}:active_hours`, hourStr, 1]
+          ['HINCRBY', dailyKey, 'commands', 1],
+          ['EXPIRE', dailyKey, DAILY_TTL_S],
+          ['HINCRBY', globalDailyKey, 'commands', 1],
+          ['EXPIRE', globalDailyKey, DAILY_TTL_S],
+          ['INCR', globalMonthlyKey],
+          ['EXPIRE', globalMonthlyKey, MONTHLY_TTL_S],
+          ['HINCRBY', activeHoursKey, hourStr, 1],
+          ['EXPIRE', activeHoursKey, DAILY_TTL_S],
         ];
         if (cmd) {
-          pipeline.push(['HINCRBY', `telemetry:guild:${guildId}:daily:${dateStr}`, `cmd:${cmd}`, 1]);
+          pipeline.push(['HINCRBY', dailyKey, `cmd:${cmd}`, 1]);
         }
         if (isEconomy) {
-          pipeline.push(['HINCRBY', `telemetry:guild:${guildId}:daily:${dateStr}`, 'economy', 1]);
+          pipeline.push(['HINCRBY', dailyKey, 'economy', 1]);
         }
         if (isMod) {
-          pipeline.push(['HINCRBY', `telemetry:guild:${guildId}:daily:${dateStr}`, 'moderation', 1]);
+          pipeline.push(['HINCRBY', dailyKey, 'moderation', 1]);
         }
         if (userId) {
-          pipeline.push(['SADD', `telemetry:guild:${guildId}:users:${dateStr}`, String(userId)]);
+          pipeline.push(['SADD', usersKey, String(userId)]);
+          pipeline.push(['EXPIRE', usersKey, DAILY_TTL_S]);
         }
         await this._redis.pipeline(pipeline);
 
@@ -1561,22 +1647,26 @@ return cjson.encode({ claimed = true, user = user })
       }
     } else {
       try {
-        const state = (await readJsonFile(this._filePath)) || {};
-        state.telemetry ??= {};
-        state.telemetry[guildId] ??= {};
-        state.telemetry[guildId][dateStr] ??= { commands: 0, economy: 0, moderation: 0, commandsMap: {} };
-        const d = state.telemetry[guildId][dateStr];
+        const guild = await this._fileGetGuild(guildId);
+        guild.telemetry[dateStr] ??= { commands: 0, economy: 0, moderation: 0, commandsMap: {}, users: [] };
+        const d = guild.telemetry[dateStr];
         d.commands = (d.commands || 0) + 1;
         if (cmd) {
+          d.commandsMap ??= {};
           d.commandsMap[cmd] = (d.commandsMap[cmd] || 0) + 1;
         }
         if (isEconomy) d.economy = (d.economy || 0) + 1;
         if (isMod) d.moderation = (d.moderation || 0) + 1;
+        if (userId) {
+          d.users ??= [];
+          const uid = String(userId);
+          if (!d.users.includes(uid)) d.users.push(uid);
+        }
 
-        state.telemetry_global ??= {};
-        state.telemetry_global[dateStr] = (state.telemetry_global[dateStr] || 0) + 1;
+        this.cache.telemetryGlobal ??= {};
+        this.cache.telemetryGlobal[dateStr] = (this.cache.telemetryGlobal[dateStr] || 0) + 1;
 
-        fs.writeFileSync(this._filePath, JSON.stringify(state, null, 2), 'utf8');
+        await this._save();
       } catch { /* non-fatal */ }
     }
   }

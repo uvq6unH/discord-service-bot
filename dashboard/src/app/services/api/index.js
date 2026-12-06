@@ -75,14 +75,18 @@ export async function apiFetch(url, init = {}, { allowNotOk = false } = {}) {
   // Auth expired
   if (res.status === 401) {
     window.location.href = '/login';
-    throw new Error('Unauthorized');
+    const err = new Error('Unauthorized');
+    err.status = 401;
+    throw err;
   }
 
   if (!res.ok && !allowNotOk) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     const msg = body?.error ?? body?.message ?? `HTTP ${res.status} ${res.statusText}`;
     console.error('[apiFetch] error', res.status, url, body);
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
 
   return res;
@@ -93,6 +97,15 @@ export async function apiFetch(url, init = {}, { allowNotOk = false } = {}) {
 export const api = {
   /** Lấy thông tin user đang đăng nhập */
   me: () => apiFetch('/auth/me').then(r => r.json()),
+
+  /** Đăng xuất an toàn qua POST + CSRF */
+  logout: async () => {
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' }, { allowNotOk: true });
+    } finally {
+      clearCsrfToken();
+    }
+  },
 
   /** Lấy danh sách guild của user (hỗ trợ refresh=true để xóa cache) */
   guilds: (refresh = false) => apiFetch(refresh ? '/api/guilds?refresh=1' : '/api/guilds').then(r => r.json()),

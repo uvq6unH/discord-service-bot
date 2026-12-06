@@ -18,7 +18,8 @@ export const defaultConfig = {
       { enabled: true, type: 'translate', name: 'translate', description: 'Dịch văn bản tự động (Nga, Nhật, Trung, Việt, Anh)', response: '' },
       { enabled: true, type: 'duolingo', name: 'duolingo', description: 'Học tiếng Nga và tiếng Trung giống Duolingo', response: '' },
       { enabled: true, type: 'voice', name: 'voice', description: 'Điều khiển phòng thoại tạm thời VoiceMaster', response: '' },
-      { enabled: true, type: 'setup', name: 'setup', description: 'Khởi tạo hệ thống phòng thoại tự động VoiceMaster', response: '' }
+      { enabled: true, type: 'setup', name: 'setup', description: 'Khởi tạo hệ thống phòng thoại tự động VoiceMaster', response: '' },
+      { enabled: true, type: 'counters', name: 'counters', description: 'Quản lý kênh đếm thống kê Server Counters', response: '' }
     ]
   },
   moderationEnabled: true,
@@ -106,7 +107,8 @@ export const defaultConfig = {
       { enabled: true, type: 'tftmatch', name: 'tftmatch', description: 'Chi tiết trận TFT (bài chơi, con, đồ, augment)' },
       { enabled: true, type: 'tftlink', name: 'tftlink', description: 'Liên kết tài khoản TFT với Discord' },
       { enabled: true, type: 'tftunlink', name: 'tftunlink', description: 'Bỏ liên kết tài khoản TFT' },
-      { enabled: true, type: 'lolquiz', name: 'lolquiz', description: 'Trò chơi đoán tướng LoL (Champdle/LoLdle)' }
+      { enabled: true, type: 'lolquiz', name: 'lolquiz', description: 'Trò chơi đoán tướng LoL (Champdle/LoLdle)' },
+      { enabled: true, type: 'esports', name: 'esports', description: 'Xem lịch thi đấu LoL Esports (LCK, LCP, Worlds)' }
     ]
   },
   music: {
@@ -121,7 +123,8 @@ export const defaultConfig = {
       { enabled: true, type: 'musicqueue', name: 'queue', description: 'Xem danh sách bài hát trong hàng chờ' },
       { enabled: true, type: 'musicnp', name: 'np', description: 'Xem thông tin chi tiết bài hát đang phát' },
       { enabled: true, type: 'musicvolume', name: 'volume', description: 'Thay đổi âm lượng phát nhạc (0-200)' },
-      { enabled: true, type: 'musicremove', name: 'remove', description: 'Xóa bài hát khỏi hàng chờ bằng số thứ tự (ví dụ: remove 3)' }
+      { enabled: true, type: 'musicremove', name: 'remove', description: 'Xóa bài hát khỏi hàng chờ bằng số thứ tự (ví dụ: remove 3)' },
+      { enabled: true, type: 'musicautoplay', name: 'autoplay', description: 'Bật/tắt tự động phát nhạc liên quan (Radio Mode)' }
     ]
   },
   economy: {
@@ -236,6 +239,10 @@ export const COMMAND_TYPES = new Set([
   'rolepanel',
   'translate',
   'duolingo',
+  'voice',
+  'setup',
+  'counters',
+  'esports',
   // ── League of Legends ──────────────────────────────────────────────────────
   'lsd',
   'lolprofile',
@@ -263,7 +270,8 @@ export const COMMAND_TYPES = new Set([
   'musicqueue',
   'musicnp',
   'musicvolume',
-  'musicremove'
+  'musicremove',
+  'musicautoplay'
 ]);
 const allDefaultCommands = [
   ...(defaultConfig.core?.commands || []),

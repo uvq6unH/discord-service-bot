@@ -4,6 +4,16 @@ Format: `[vX.Y] — Mô tả ngắn` → chi tiết thay đổi.
 
 ---
 
+## [v2.7.0] — Full-Repo Audit Remediation (Phases 1–4) (2026-12-06)
+
+**Security, Split Mode, Workers, UI & CI/Coverage Hardening**
+- **Phase 1 (P0 Hotfixes):** Khóa `/auth/diag` và yêu cầu bot-admin + CSRF cho `/api/system/*`, `/api/status`; mở `/terms` & `/privacy`; sửa `heartbeat:bot` interval/TTL/threshold; sửa `writeGuildCache` `metaPayload` & `GuildCreate` sync; wired `vm:modal:*` với owner RBAC; sửa `disabledCommands`, `/api/analytics` error state, `StateStore` Lua/file fallbacks, `ConfigStore` normalization, và `SystemBootLoader`.
+- **Phase 2 (Split Mode & Hardening):** Di chuyển live logs & runtime secrets sang Redis (`CONFIG_ENCRYPTION_KEY`); truyền `stateStore`/`redis`/`ctx.user` vào handlers; sửa `lavalink.js` `client.stateStore`; bật Redis atomic rate limiting (`rateLimit.js`); sửa `guildService` `auth:guilds:` invalidation, `event_queue` IPC, `StateStore` hash-tag Lua `pcall`, `ALLOW_DEV_AUTH` & `POST /auth/logout`.
+- **Phase 3 (Handlers, Workers & Dashboard UI):** Chuẩn hóa `args` VoiceMaster/Esports & `COMMAND_TO_MODULE`; enforce feature flags (`autoReplyEnabled`, `musicEnabled`, `lolEnabled`, `tftEnabled`); Blackjack `double`/`split` atomic debits; `esportsWorker` Redis dedup & 10-embed chunking; `countersEngine` Redis meta fallback; sửa `Moderation`/`AuditLogs`/`VoiceServices`/`EsportsServices`/`UtilityServices`/`PermissionGuard` & loại bỏ telemetry giả; tách `CommandConfigRow.jsx` dùng chung và hoàn thiện CSS `.domain-*` + `translations.js`.
+- **Phase 4 (CI, Docker, Cleanup, Coverage & Docs):** Đổi `dockerignore` -> `.dockerignore`; cập nhật `Dockerfile`, `.github/workflows/ci.yml`, `render.yaml` (`--frozen-lockfile`, `assets/`); mở rộng `pnpm check` qua `scripts/check-syntax.mjs` (69 file); gỡ bỏ hoàn toàn Monolith (`src/index.js`, `validateEnvironment`, các nhánh `botClient` trong `server.js` / `auth.js`, scripts `start`/`start:monolith`/`dev`); vá lọc `null` collection entries trong `writeGuildMetaCache` / `writeGuildCache`; bật `checkJs: true` trong `dashboard/tsconfig.json`, đồng bộ `PermissionGuard` (`Commands`, `Economy`, `AuditLogs`), sửa `SystemBootLoader`, `AppShell` SSR guard & `translations.js`; gỡ unused deps (`@discordjs/voice`, `sonner`, `motion`) & scratch scripts; chuẩn hóa `emoji_champions.json`; mở rộng test lên **24 suites / 312 tests** (60.16% line coverage, 68.63% function coverage) và đồng bộ tài liệu + `docs/audit/*`.
+
+---
+
 ## [v2.6.0] — System Performance & Resilience Upgrades (#1, #2, #4, #5) (2026-07-24)
 
 **`src/stateStore.js`, `src/bot/music/lavalink.js`, `src/server.js`, `src/bot/logging.js`, `src/lolApi.js`, `LiveConsole.jsx`**

@@ -25,6 +25,7 @@
 
   /* Current Active Accent - default to Core */
   --accent: var(--accent-core);
+  --accent-dim: color-mix(in srgb, var(--accent) 14%, transparent);
 
   /* Status Colors */
   --green: #4AF626;
@@ -155,6 +156,12 @@ a {
 }
 .domain-reminder {
   --accent: var(--accent-reminder);
+}
+.domain-utility {
+  --accent: var(--accent-reminder);
+}
+.domain-ai {
+  --accent: var(--accent-riot);
 }
 
 /* ── Layout Primitives ───────────────────────────────────────────────────── */
@@ -900,6 +907,24 @@ a {
 @keyframes tickerMarquee {
   0% { transform: translateX(0); }
   100% { transform: translateX(-50%); }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin,
+.loader-spin {
+  animation: spin 1s linear infinite;
+}
+
+.hover-accent {
+  transition: color 0.15s ease;
+}
+
+.hover-accent:hover {
+  color: var(--accent) !important;
 }
 
 .boot-loader-bg {

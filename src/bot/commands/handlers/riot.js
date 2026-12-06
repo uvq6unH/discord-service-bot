@@ -23,6 +23,9 @@ export async function handleRiot(ctx) {
 
   // ── League of Legends commands ──────────────────────────────────────────────
   if (LOL_CMDS.has(command.type)) {
+    if (config.lolEnabled === false) {
+      return reply(isInteraction ? { content: '❌ Tính năng LoL đang bị tắt trên server này.', ephemeral: true } : '❌ Tính năng LoL đang bị tắt trên server này.');
+    }
     const lolArgs = isInteraction ? '' : args;
     const lolCtx = { source, args: lolArgs, isInteraction, stateStore: ss, guildId: guild.id, config, reply };
     if (command.type === 'lsd')        return handleLsd(lolCtx);
@@ -102,6 +105,9 @@ export async function handleRiot(ctx) {
 
   // ── Teamfight Tactics commands ───────────────────────────────────────────────
   if (TFT_CMDS.has(command.type)) {
+    if (config.tftEnabled === false) {
+      return reply(isInteraction ? { content: '❌ Tính năng TFT đang bị tắt trên server này.', ephemeral: true } : '❌ Tính năng TFT đang bị tắt trên server này.');
+    }
     const tftArgs = isInteraction ? '' : args;
     const tftCtx = { source, args: tftArgs, isInteraction, stateStore: ss, guildId: guild.id, config, reply };
     if (command.type === 'tftlsd')     return handleTftLsd(tftCtx);

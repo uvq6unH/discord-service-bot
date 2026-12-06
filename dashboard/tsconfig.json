@@ -15,7 +15,7 @@
     /* Loose mode — migrate dần, không block build */
     "strict": false,
     "allowJs": true,
-    "checkJs": false,
+    "checkJs": true,
 
     /* Bật dần từng rule khi migration hoàn tất */
     "noUnusedLocals": false,

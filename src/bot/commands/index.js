@@ -32,20 +32,22 @@ export async function runBuiltInCommand(params) {
   const ctx = await createCommandContext(params);
   if (ctx.denied) return ctx.deniedResult;
 
-  if (params.stateStore && ctx.guild?.id) {
-    params.stateStore.recordTelemetryEvent(
+  const store = params.stateStore ?? ctx.client?.stateStore;
+  if (store && ctx.guild?.id) {
+    store.recordTelemetryEvent(
       ctx.guild.id,
-      ctx.author?.id,
+      ctx.user?.id,
       ctx.command?.name,
       ctx.command?.type
     ).catch(() => null);
   }
 
-  if (params.redis) {
+  const redis = params.redis ?? ctx.client?.redis;
+  if (redis) {
     import('../logging.js').then(({ pushLiveLog }) => {
-      pushLiveLog(params.redis, {
+      pushLiveLog(redis, {
         type: 'CMD',
-        message: `Executed /${ctx.command?.name ?? 'command'} by ${ctx.author?.tag ?? 'user'} in ${ctx.guild?.name ?? ctx.guild?.id}`,
+        message: `Executed /${ctx.command?.name ?? 'command'} by ${ctx.user?.tag ?? ctx.user?.username ?? 'user'} in ${ctx.guild?.name ?? ctx.guild?.id}`,
         metadata: ctx.guild?.id ?? 'GLOBAL'
       }).catch(() => null);
     }).catch(() => null);

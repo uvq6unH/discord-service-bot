@@ -20,7 +20,7 @@ export function AuthProvider({ children }) {
   }, [loading, isError, user]);
 
   return (
-    <AuthContext.Provider value={{ user: user ?? null, loading }}>
+    <AuthContext.Provider value={{ user: user ?? null, loading, isBotAdmin: Boolean(user?.isBotAdmin) }}>
       {children}
     </AuthContext.Provider>
   );

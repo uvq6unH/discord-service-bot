@@ -23,13 +23,12 @@ function buildSlashOptions(command) {
         required: false,
         choices: [
           { name: '⚙️ Hệ Thống Bot & Cơ Bản', value: 'core' },
-          { name: '🛠️ Tiện Ích & Nhắc Nhở', value: 'utility' },
+          { name: '🛠️ Tiện Ích & Học Tập', value: 'utility' },
           { name: '🛡️ Quản Lý & Kiểm Duyệt', value: 'moderation' },
           { name: '👤 Thành Viên & Cấp Độ', value: 'levels' },
           { name: '💰 Kinh Tế & Trò Chơi', value: 'economy' },
           { name: '⚔️ League of Legends & Esports', value: 'riot' },
-          { name: '🎶 Âm Nhạc & Kênh Thoại', value: 'music' },
-          { name: '🤖 Trợ Lý Trí Tuệ AI', value: 'ai' },
+          { name: '🎶 Âm Nhạc & Kênh Thoại', value: 'music' }
         ]
       }
     ];
@@ -409,6 +408,47 @@ function buildSlashOptions(command) {
         choices: [
           { name: '🟢 Cơ bản (basic)', value: 'basic' },
           { name: '🔥 Nâng cao (advanced)', value: 'advanced' }
+        ]
+      }
+    ];
+  }
+
+  // ── Counters & Esports ───────────────────────────────────────────────────
+  if (command.type === 'counters') {
+    return [
+      {
+        name: 'sync',
+        description: 'Tạo kênh mới và cập nhật tên tất cả kênh Counter',
+        type: ApplicationCommandOptionType.Subcommand
+      },
+      {
+        name: 'setup',
+        description: 'Khởi tạo các kênh Counter mặc định',
+        type: ApplicationCommandOptionType.Subcommand
+      },
+      {
+        name: 'list',
+        description: 'Xem danh sách các kênh Counter đang hoạt động',
+        type: ApplicationCommandOptionType.Subcommand
+      }
+    ];
+  }
+
+  if (command.type === 'esports') {
+    return [
+      {
+        name: 'league',
+        description: 'Giải đấu cần xem lịch thi đấu',
+        type: ApplicationCommandOptionType.String,
+        required: false,
+        choices: [
+          { name: '🇰🇷 LCK Korea', value: 'lck' },
+          { name: '🌏 LCP Pacific', value: 'lcp' },
+          { name: '🇨🇳 LPL China', value: 'lpl' },
+          { name: '🇪🇺 LEC Europe', value: 'lec' },
+          { name: '🇺🇸 LCS Americas', value: 'lcs' },
+          { name: '🏆 Worlds', value: 'worlds' },
+          { name: '🥇 MSI', value: 'msi' }
         ]
       }
     ];

@@ -17,14 +17,24 @@ export default function App() {
     selectGuild,
     config,
     configLoading,
+    configIsError,
+    configError,
+    refetchConfig,
     saveConfig,
     saveStatus,
+    saveError,
     dirty,
     setAppReady,
     setSyncing
   } = useGuild();
 
-  const { data: guildsPayload, isLoading: guildsLoading } = useQuery({
+  const {
+    data: guildsPayload,
+    isLoading: guildsLoading,
+    isError: guildsIsError,
+    error: guildsError,
+    refetch: refetchGuilds
+  } = useQuery({
     queryKey: ['guilds'],
     queryFn: () => api.guilds(),
     enabled: !!user,
@@ -77,7 +87,7 @@ export default function App() {
 
   // Resolve selection coordinate
   useEffect(() => {
-    if (guildsLoading) return;
+    if (guildsLoading || guildsIsError || !guildsPayload) return;
     if (status === 'syncing') return;
 
     try {
@@ -113,6 +123,24 @@ export default function App() {
   const isAuthReady = !authLoading;
   const isGuildsReady = !guildsLoading && !!guildsPayload;
   const isConfigReady = !selectedGuild || (!configLoading && !!config);
+
+  const hasGuildsError = !!user && !guildsLoading && guildsIsError;
+  const hasConfigError = !!user && !!selectedGuild && !configLoading && configIsError;
+  const bootError = hasGuildsError
+    ? {
+        stage: 'GUILD ROUTING SYSTEM',
+        message: guildsError?.message || 'Failed to fetch server list.',
+        onRetry: () => refetchGuilds(),
+        canSwitchGuild: false,
+      }
+    : hasConfigError
+      ? {
+          stage: 'SUBSYSTEM CONFIG STORE',
+          message: configError || 'Failed to load server configuration.',
+          onRetry: () => refetchConfig(),
+          canSwitchGuild: true,
+        }
+      : null;
 
   const telemetryLogs = useMemo(() => [
     { label: '[01/05] SECURITY MATRIX & AUTHENTICATION', done: isAuthReady },
@@ -153,14 +181,14 @@ export default function App() {
 
   // Handle smooth boot screen exit
   useEffect(() => {
-    if (bootProgress >= 100 && isAuthReady && isGuildsReady && isConfigReady && fontsLoaded) {
+    if (!bootError && bootProgress >= 100 && isAuthReady && isGuildsReady && isConfigReady && fontsLoaded) {
       setFadingOut(true);
       const timer = setTimeout(() => {
         setBootFinished(true);
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [bootProgress, isAuthReady, isGuildsReady, isConfigReady, fontsLoaded]);
+  }, [bootError, bootProgress, isAuthReady, isGuildsReady, isConfigReady, fontsLoaded]);
 
   // 1. Unauthenticated users see Landing Page directly
   if (isAuthReady && !user) {
@@ -176,6 +204,12 @@ export default function App() {
         currentStep={currentStepText}
         telemetryLogs={telemetryLogs}
         fadingOut={fadingOut}
+        error={bootError}
+        onSwitchGuild={() => selectGuild(null)}
+        onLogout={async () => {
+          await api.logout().catch(() => null);
+          window.location.href = '/login';
+        }}
       />
     );
   }
@@ -200,6 +234,7 @@ export default function App() {
       }}
       saveConfig={saveConfig}
       saveStatus={saveStatus}
+      saveError={saveError}
       dirty={dirty}
     >
       <React.Suspense fallback={

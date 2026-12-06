@@ -88,8 +88,8 @@ export const BUILD_PRESETS = [
     recommendations: ["Jhin", "Caitlyn", "Ashe", "Draven", "Miss Fortune"],
     hints: [
       "Kỹ năng: Khởi đầu Q - Luôn luôn",
-      "Tốc độ đánh: Tự động chuyển đổi thành Sức mạnh Công kích - 特征 tướng",
-      "Đòn đánh thường: Phát bắn thứ tư luôn chí mạng - 特征 tướng",
+      "Tốc độ đánh: Tự động chuyển đổi thành Sức mạnh Công kích - Đặc trưng tướng",
+      "Đòn đánh thường: Phát bắn thứ tư luôn chí mạng - Đặc trưng tướng",
       "Ngọc siêu cấp: Sốc Điện - Hầu như không bao giờ",
       "Phép bổ trợ phổ biến: Tốc Biến + Hồi Máu/Thanh Tẩy"
     ]
@@ -102,8 +102,8 @@ export const BUILD_PRESETS = [
     recommendations: ["Jhin", "Caitlyn", "Ashe", "Draven", "Jinx"],
     hints: [
       "Kỹ năng: Khởi đầu Q - Thường xuyên (Đôi khi nâng W trước để bẫy)",
-      "Tầm đánh cơ bản: 650 (Thuộc hàng cao nhất game) - 特征 tướng",
-      "Kỹ năng: Chiêu W là Bẫy Hẹn Giờ - 特征 tướng",
+      "Tầm đánh cơ bản: 650 (Thuộc hàng cao nhất game) - Đặc trưng tướng",
+      "Kỹ năng: Chiêu W là Bẫy Hẹn Giờ - Đặc trưng tướng",
       "Ngọc siêu cấp khác: Đòn Phủ Đầu - Thỉnh thoảng (Lối lên Sát lực)",
       "Ngọc siêu cấp: Mưa Kiếm - Hầu như không bao giờ"
     ]
@@ -116,10 +116,10 @@ export const BUILD_PRESETS = [
     recommendations: ["Jhin", "Caitlyn", "Ashe", "Draven", "Varus"],
     hints: [
       "Kỹ năng: Khởi đầu W (Tán Xạ Tiễn) - Luôn luôn",
-      "Đòn đánh thường: Gây hiệu ứng làm chậm Băng Giá - 特征 tướng",
-      "Kỹ năng: Chiêu E giúp soi sáng bản đồ (Ưng Tiễn) - 特征 tướng",
+      "Đòn đánh thường: Gây hiệu ứng làm chậm Băng Giá - Đặc trưng tướng",
+      "Kỹ năng: Chiêu E giúp soi sáng bản đồ (Ưng Tiễn) - Đặc trưng tướng",
       "Ngọc bổ trợ phụ: Nhát Chém Ân Huệ - Thường xuyên",
-      "Chiêu cuối: Mũi Tên Xuyên Phá làm choáng toàn bản đồ - 特征 tướng"
+      "Chiêu cuối: Mũi Tên Xuyên Phá làm choáng toàn bản đồ - Đặc trưng tướng"
     ]
   },
   {
@@ -130,8 +130,8 @@ export const BUILD_PRESETS = [
     recommendations: ["Jhin", "Caitlyn", "Ashe", "Draven", "Lucian"],
     hints: [
       "Kỹ năng: Khởi đầu Q (Rìu Xoay) - Luôn luôn",
-      "Cơ chế: Nhặt rìu để hồi chiêu W và tích điểm ngưỡng mộ - 特征 tướng",
-      "Nội tại: Nhận thêm rất nhiều Vàng khi hạ gục tướng địch - 特征 tướng",
+      "Cơ chế: Nhặt rìu để hồi chiêu W và tích điểm ngưỡng mộ - Đặc trưng tướng",
+      "Nội tại: Nhận thêm rất nhiều Vàng khi hạ gục tướng địch - Đặc trưng tướng",
       "Ngọc siêu cấp khác: Mưa Kiếm / Thu Hoạch Hắc Ám - Đôi khi",
       "Ngọc bổ trợ phụ: Hiện Diện Trí Tuệ - Thường xuyên"
     ]
@@ -146,7 +146,7 @@ export const BUILD_PRESETS = [
       "Kỹ năng: Khởi đầu Q (Phi Tiêu Sắc Lẻm) - Luôn luôn",
       "Kỹ năng: Nâng W cấp 1 - Hầu như không bao giờ",
       "Tài nguyên sử dụng: Nội năng (Energy)",
-      "Chiêu cuối: Khắc dấu ấn tử thần lên mục tiêu - 特征 tướng",
+      "Chiêu cuối: Khắc dấu ấn tử thần lên mục tiêu - Đặc trưng tướng",
       "Vị trí thi đấu chính: Đường giữa"
     ]
   },
@@ -158,7 +158,7 @@ export const BUILD_PRESETS = [
     recommendations: ["Lee Sin", "Jarvan IV", "Xin Zhao", "Hecarim", "Vi"],
     hints: [
       "Kỹ năng: Khởi đầu W (Hộ Thể) - Đôi khi (khi cần dọn rừng an toàn/ăn bãi đầu)",
-      "Kỹ năng: Mỗi chiêu thức đều có kích hoạt lần 2 - 特征 tướng",
+      "Kỹ năng: Mỗi chiêu thức đều có kích hoạt lần 2 - Đặc trưng tướng",
       "Tài nguyên sử dụng: Nội năng (Energy)",
       "Ngọc siêu cấp: Thu Thập Hắc Ám - Hiếm khi",
       "Vị trí thi đấu chính: Đi rừng"
@@ -173,7 +173,7 @@ export const BUILD_PRESETS = [
     hints: [
       "Kỹ năng: Khởi đầu E (Quả Cầu Ánh Sáng) - Luôn luôn",
       "Kỹ năng: Khởi đầu W (Lăng Kính Phòng Ngự) - Hiếm khi (chỉ khi bị cướp rừng cần giáp sớm)",
-      "Tầm chiêu cuối: Cực xa (Cầu Cầu Ánh Sáng) - 特征 tướng",
+      "Tầm chiêu cuối: Cực xa (Cầu Cầu Ánh Sáng) - Đặc trưng tướng",
       "Vị trí thi đấu phụ: Hỗ trợ",
       "Ngọc siêu cấp: Quyền Năng Bất Diệt - Hầu như không bao giờ"
     ]
@@ -188,7 +188,7 @@ export const BUILD_PRESETS = [
       "Kỹ năng: Khởi đầu Q (Quỷ Kiếm Darkin) - Luôn luôn",
       "Kỹ năng: Nâng E cấp 2 - Thường xuyên",
       "Ngọc bổ trợ phụ: Chốt Chặn Cuối Cùng - Thường xuyên",
-      "Khả năng hồi phục: Nhận rất nhiều hút máu toàn phần khi bật chiêu cuối - 特征 tướng",
+      "Khả năng hồi phục: Nhận rất nhiều hút máu toàn phần khi bật chiêu cuối - Đặc trưng tướng",
       "Tài nguyên sử dụng: Không dùng tài nguyên"
     ]
   },
@@ -200,9 +200,9 @@ export const BUILD_PRESETS = [
     recommendations: ["Alistar", "Leona", "Nautilus", "Thresh", "Blitzcrank"],
     hints: [
       "Kỹ năng: Khởi đầu Q (Nện Đất) - Thường xuyên (khi bảo vệ/xâm lăng cấp 1)",
-      "Combo nổi tiếng: Combo W + Q (Bò Húc + Nện Đất) - 特征 tướng",
+      "Combo nổi tiếng: Combo W + Q (Bò Húc + Nện Đất) - Đặc trưng tướng",
       "Ngọc siêu cấp: Chinh Phục / Nhịp Độ Chết Người - Hầu như không bao giờ",
-      "Chiêu cuối: Loại bỏ mọi hiệu ứng khống chế và giảm rất nhiều sát thương nhận vào - 特征 tướng",
+      "Chiêu cuối: Loại bỏ mọi hiệu ứng khống chế và giảm rất nhiều sát thương nhận vào - Đặc trưng tướng",
       "Vị trí thi đấu chính: Hỗ trợ"
     ]
   }

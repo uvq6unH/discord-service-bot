@@ -1,7 +1,17 @@
 import React from 'react';
-import { Bot, CheckCircle2, ShieldCheck, Cpu, Activity, Terminal } from 'lucide-react';
+import { Bot, CheckCircle2, AlertTriangle, RefreshCw, ArrowLeftRight, LogOut } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.jsx';
 
-export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATING SYSTEM BOOT...', telemetryLogs = [], fadingOut = false }) {
+export default function SystemBootLoader({
+  progress = 0,
+  currentStep = 'INITIATING SYSTEM BOOT...',
+  telemetryLogs = [],
+  fadingOut = false,
+  error = null,
+  onSwitchGuild = null,
+  onLogout = null,
+}) {
+  const { t } = useLanguage();
   const roundedProgress = Math.min(100, Math.max(0, Math.round(progress)));
 
   return (
@@ -39,7 +49,7 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
           borderBottom: '1px solid var(--border)',
           display: 'flex',
           alignItems: 'center',
-          justify: 'space-between',
+          justifyContent: 'space-between',
           padding: '0 32px',
           boxSizing: 'border-box',
           fontSize: '11px',
@@ -56,7 +66,7 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '20px', color: 'var(--text-3)' }}>
-          <span>NODE: PROD_CLUSTER_01</span>
+          <span>GATEWAY // INITIALIZATION</span>
           <span>SYS_REV: v4.0.0</span>
         </div>
       </header>
@@ -68,9 +78,10 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          justify: 'center',
+          justifyContent: 'center',
           padding: '40px 24px',
-          boxSizing: 'border-box'
+          boxSizing: 'border-box',
+          overflowY: 'auto'
         }}
       >
         <div
@@ -93,12 +104,12 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
                 style={{
                   width: '52px',
                   height: '52px',
-                  border: '1px solid var(--accent)',
+                  border: `1px solid ${error ? 'var(--red)' : 'var(--accent)'}`,
                   backgroundColor: 'rgba(255, 255, 255, 0.03)',
                   display: 'flex',
                   alignItems: 'center',
-                  justify: 'center',
-                  color: 'var(--accent)'
+                  justifyContent: 'center',
+                  color: error ? 'var(--red)' : 'var(--accent)'
                 }}
               >
                 <Bot size={28} />
@@ -119,7 +130,7 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
                   fontFamily: 'var(--font-display)',
                   fontSize: '48px',
                   fontWeight: 'bold',
-                  color: 'var(--accent)',
+                  color: error ? 'var(--red)' : 'var(--accent)',
                   lineHeight: 1
                 }}
               >
@@ -144,15 +155,19 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
                 style={{
                   width: `${roundedProgress}%`,
                   height: '100%',
-                  backgroundColor: 'var(--accent)',
+                  backgroundColor: error ? 'var(--red)' : 'var(--accent)',
                   transition: 'width 0.15s ease-out'
                 }}
               />
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-3)' }}>
-              <span style={{ color: 'var(--text-2)' }}>STATUS: {currentStep}</span>
-              <span>{roundedProgress === 100 ? 'READY' : 'WARMING UP...'}</span>
+              <span style={{ color: error ? 'var(--red)' : 'var(--text-2)' }}>
+                STATUS: {error ? `${t('BOOT HALTED')} // ${error.stage}` : currentStep}
+              </span>
+              <span style={{ color: error ? 'var(--red)' : undefined }}>
+                {error ? 'ERROR' : roundedProgress === 100 ? 'READY' : 'WARMING UP...'}
+              </span>
             </div>
           </div>
 
@@ -167,47 +182,105 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
               gap: '10px'
             }}
           >
-            {telemetryLogs.map((log, index) => (
-              <div
-                key={index}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justify: 'space-between',
-                  fontSize: '12px',
-                  color: log.done ? 'var(--text-1)' : 'var(--text-3)'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  {log.done ? (
-                    <CheckCircle2 size={14} style={{ color: 'var(--green)' }} />
-                  ) : (
-                    <div
-                      style={{
-                        width: '6px',
-                        height: '6px',
-                        backgroundColor: 'var(--text-3)',
-                        borderRadius: '50%',
-                        marginLeft: '4px',
-                        marginRight: '4px'
-                      }}
-                    />
-                  )}
-                  <span style={{ fontWeight: log.done ? 'bold' : 'normal' }}>{log.label}</span>
-                </div>
-                <span
+            {telemetryLogs.map((log, index) => {
+              const isFailed = Boolean(error && !log.done && log.label?.includes(error.stage));
+              return (
+                <div
+                  key={index}
                   style={{
-                    fontSize: '11px',
-                    fontWeight: 'bold',
-                    fontFamily: 'var(--font-mono)',
-                    color: log.done ? 'var(--green)' : 'var(--text-3)'
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: '12px',
+                    color: isFailed ? 'var(--red)' : log.done ? 'var(--text-1)' : 'var(--text-3)'
                   }}
                 >
-                  {log.done ? '[OK]' : '[PENDING]'}
-                </span>
-              </div>
-            ))}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {isFailed ? (
+                      <AlertTriangle size={14} style={{ color: 'var(--red)' }} />
+                    ) : log.done ? (
+                      <CheckCircle2 size={14} style={{ color: 'var(--green)' }} />
+                    ) : (
+                      <div
+                        style={{
+                          width: '6px',
+                          height: '6px',
+                          backgroundColor: 'var(--text-3)',
+                          borderRadius: '50%',
+                          marginLeft: '4px',
+                          marginRight: '4px'
+                        }}
+                      />
+                    )}
+                    <span style={{ fontWeight: log.done || isFailed ? 'bold' : 'normal' }}>{log.label}</span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      fontFamily: 'var(--font-mono)',
+                      color: isFailed ? 'var(--red)' : log.done ? 'var(--green)' : 'var(--text-3)'
+                    }}
+                  >
+                    {isFailed ? '[FAILED]' : log.done ? '[OK]' : '[PENDING]'}
+                  </span>
+                </div>
+              );
+            })}
           </div>
+
+          {error && (
+            <div
+              style={{
+                border: '1px solid var(--red)',
+                backgroundColor: 'var(--red-dim)',
+                padding: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--red)', fontSize: '12px', fontWeight: 'bold' }}>
+                <AlertTriangle size={16} />
+                <span>{t('BOOT HALTED')} // {error.stage}</span>
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--text-1)', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                {error.message}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                {error.onRetry && (
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={error.onRetry}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px' }}
+                  >
+                    <RefreshCw size={12} /> {t('RETRY CONNECTION')}
+                  </button>
+                )}
+                {error.canSwitchGuild && onSwitchGuild && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={onSwitchGuild}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px' }}
+                  >
+                    <ArrowLeftRight size={12} /> {t('SWITCH SERVER')}
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={onLogout}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px' }}
+                  >
+                    <LogOut size={12} /> {t('LOGOUT')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         </div>
       </main>
@@ -221,7 +294,7 @@ export default function SystemBootLoader({ progress = 0, currentStep = 'INITIATI
           borderTop: '1px solid var(--border)',
           display: 'flex',
           alignItems: 'center',
-          justify: 'space-between',
+          justifyContent: 'space-between',
           padding: '0 32px',
           boxSizing: 'border-box',
           fontSize: '10px',

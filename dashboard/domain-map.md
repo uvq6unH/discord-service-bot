@@ -14,7 +14,7 @@ This report maps the data flow, endpoints, mutations, states, and dependencies o
   - Global: `config` (GuildConfig), `selectedGuild` (Guild) via `GuildContext`.
   - Local: `status` (System status object) updated via heartbeat polling.
 - **Mutations**: None (read-only telemetry dashboard).
-- **Dependencies**: `lucide-react`, `motion/react`.
+- **Dependencies**: `lucide-react`.
 
 ### Members Page
 - **Inputs**: search filter string, active page index.
@@ -46,10 +46,9 @@ This report maps the data flow, endpoints, mutations, states, and dependencies o
 - **State Management**:
   - Global: `config` (GuildConfig), `updateConfig` via `GuildContext`.
   - Local: Command editor item objects.
-- **Mutations**:
-  - `updateConfig({ commands: ... })`
-  - `updateConfig({ autoReplies: ... })`
-- **Dependencies**: `lucide-react`, `useGuild`.
+- **Mutations**: `updateConfig(...)` (Commands routing, Auto-Reply keywords, Custom Commands, Counters synced via `/api/guilds/:id/counters`).
+- **Domain Layout**: `Commands.jsx` (core commands), `domains/utility/pages/UtilityServices.jsx` (`AutoReplyEditor`, `CustomCommandEditor`, `CountersManager`), `domains/utility/pages/ReminderServices.jsx`, shared `CommandConfigRow.jsx`.
+- **Dependencies**: `lucide-react`, `useGuild`, `CommandConfigRow`.
 
 ### Economy Page
 - **Inputs**: currency names/icons, blackjack/poker game boundaries, daily claim rewards.
@@ -123,7 +122,7 @@ This report maps the data flow, endpoints, mutations, states, and dependencies o
   - `updateConfig({ musicEnabled: ... })`
   - `updateConfig({ musicPrefix: ... })`
   - `updateConfig({ music: { ...music, defaultVolume: ... } })`
-- **Dependencies**: `lucide-react`, `motion/react`, `useGuild`.
+- **Dependencies**: `lucide-react`, `useGuild`, `CommandConfigRow`.
 
 ---
 
@@ -138,4 +137,4 @@ This report maps the data flow, endpoints, mutations, states, and dependencies o
 - **Mutations**:
   - `updateConfig({ remindersEnabled: ... })`
   - `updateConfig({ reminders: ... })`
-- **Dependencies**: `lucide-react`, `motion/react`, `useGuild`.
+- **Dependencies**: `lucide-react`, `useGuild`.

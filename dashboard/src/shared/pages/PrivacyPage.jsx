@@ -1,41 +1,59 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ShieldCheck } from 'lucide-react';
 
 export default function PrivacyPage() {
+  const navigate = useNavigate();
+
+  const handleBack = () => {
+    if (window.history.state?.idx > 0) {
+      navigate(-1);
+    } else {
+      navigate('/login');
+    }
+  };
+
   return (
     <div style={{
-      maxWidth: '800px',
-      margin: '60px auto',
+      height: '100vh',
+      width: '100vw',
+      overflowY: 'auto',
+      backgroundColor: 'var(--bg)',
       padding: 'var(--space-6)',
-      backgroundColor: 'var(--surface-0)',
-      color: 'var(--text-1)',
-      fontFamily: 'var(--font-body)',
-      lineHeight: '1.7',
-      border: '1px solid var(--border-strong)',
-      boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
+      boxSizing: 'border-box',
     }}>
-      {/* Go Back / Home */}
-      <div style={{ marginBottom: 'var(--space-6)' }}>
-        <NavLink to="/overview" style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 'var(--space-2)',
-          color: 'var(--text-2)',
-          fontFamily: 'var(--font-mono)',
-          fontSize: '11px',
-          textTransform: 'uppercase',
-          letterSpacing: '1px',
-          border: '1px solid var(--border)',
-          padding: 'var(--space-2) var(--space-4)',
-          backgroundColor: 'var(--surface-1)',
-          cursor: 'pointer',
-          transition: 'all 0.2s',
-        }} className="hover-accent">
-          <ArrowLeft size={12} />
-          <span>&lt;&lt;&lt; BACK TO MISSION CONTROL</span>
-        </NavLink>
-      </div>
+      <div style={{
+        maxWidth: '800px',
+        margin: '24px auto',
+        padding: 'var(--space-6)',
+        backgroundColor: 'var(--surface-0)',
+        color: 'var(--text-1)',
+        fontFamily: 'var(--font-body)',
+        lineHeight: '1.7',
+        border: '1px solid var(--border-strong)',
+        boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
+      }}>
+        {/* Go Back / Home */}
+        <div style={{ marginBottom: 'var(--space-6)' }}>
+          <button type="button" onClick={handleBack} style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 'var(--space-2)',
+            color: 'var(--text-2)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '11px',
+            textTransform: 'uppercase',
+            letterSpacing: '1px',
+            border: '1px solid var(--border)',
+            padding: 'var(--space-2) var(--space-4)',
+            backgroundColor: 'var(--surface-1)',
+            cursor: 'pointer',
+            transition: 'all 0.2s',
+          }} className="hover-accent">
+            <ArrowLeft size={12} />
+            <span>&lt;&lt;&lt; BACK</span>
+          </button>
+        </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', borderBottom: '1px solid var(--border-strong)', paddingBottom: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
         <ShieldCheck size={28} style={{ color: 'var(--green)' }} />
@@ -94,6 +112,7 @@ export default function PrivacyPage() {
           </p>
         </section>
       </div>
+    </div>
     </div>
   );
 }

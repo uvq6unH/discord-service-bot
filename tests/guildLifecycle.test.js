@@ -160,11 +160,10 @@ describe('Discord Guild Lifecycle & Reminder Worker Resilience', () => {
     }
   });
 
-  async function startServer({ botClient = null } = {}) {
+  async function startServer() {
     const app = createServer({
       configStore: mockConfigStore,
       stateStore: mockStateStore,
-      botClient,
       redis: mockRedis,
     });
 
@@ -226,13 +225,7 @@ describe('Discord Guild Lifecycle & Reminder Worker Resilience', () => {
     // But bot is confirmed absent in lifecycle
     await setGuildLifecycle(mockRedis, TEST_GUILD_ID, false, Date.now(), 'kicked');
 
-    // Live botClient has an empty cache (bot is NOT in this guild)
-    const mockBotClient = {
-      isReady: () => true,
-      guilds: { cache: new Map() },
-    };
-
-    await startServer({ botClient: mockBotClient });
+    await startServer();
     seedSession();
 
     const res = await fetch(`${baseUrl}/api/guilds`, {
@@ -258,8 +251,8 @@ describe('Discord Guild Lifecycle & Reminder Worker Resilience', () => {
   it('P0: Unknown presence is preserved and not treated as confirmed absence', async () => {
     mockConfigStore.cache.set(TEST_GUILD_ID, { prefix: '!' });
 
-    // Web dashboard process with NO botClient, NO Redis cache, NO lifecycle key
-    await startServer({ botClient: null });
+    // Web dashboard process with NO Redis cache and NO lifecycle key
+    await startServer();
     seedSession();
 
     const res = await fetch(`${baseUrl}/api/guilds`, {

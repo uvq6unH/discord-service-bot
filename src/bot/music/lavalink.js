@@ -129,7 +129,7 @@ export async function initLavalink(client) {
     ch?.send(`▶️ Bắt đầu phát: **${track.info.title}**`).catch(() => null);
 
     // Persist queue to Redis (TTL 2h)
-    const stateStore = client._stateStore;
+    const stateStore = client.stateStore;
     if (stateStore && player.guildId) {
       const queueData = {
         current: { title: track.info.title, uri: track.info.uri, author: track.info.author, duration: track.info.duration },
@@ -159,7 +159,7 @@ export async function initLavalink(client) {
 
   _manager.on('queueEnd', async (player) => {
     console.log(`[lavalink] 📭 queueEnd | guild ${player.guildId}`);
-    const stateStore = client._stateStore;
+    const stateStore = client.stateStore;
     if (stateStore && player.guildId) {
       stateStore.clearMusicQueue(player.guildId).catch(() => null);
     }
@@ -199,7 +199,7 @@ export async function initLavalink(client) {
 
   _manager.on('playerDestroy', (player) => {
     console.log(`[lavalink] playerDestroy | guild ${player.guildId}`);
-    const stateStore = client._stateStore;
+    const stateStore = client.stateStore;
     if (stateStore && player.guildId) {
       stateStore.clearMusicQueue(player.guildId).catch(() => null);
     }

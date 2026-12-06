@@ -1,6 +1,6 @@
 import React from 'react';
 
-export function HeaderZone({ title, subtitle, actions }) {
+export function HeaderZone({ title, subtitle = undefined, actions = undefined }) {
   return (
     <div className="header-zone">
       <div>
@@ -16,7 +16,7 @@ export function StatusZone({ children }) {
   return <div className="status-zone">{children}</div>;
 }
 
-export function KpiTile({ label, value, sub }) {
+export function KpiTile({ label, value, sub = undefined }) {
   return (
     <div className="kpi-tile">
       <span className="kpi-tile__label">{label}</span>

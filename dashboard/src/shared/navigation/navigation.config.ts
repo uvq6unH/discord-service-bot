@@ -2,6 +2,7 @@ export interface NavItem {
   to: string;
   label: string;
   icon: string;
+  botAdminOnly?: boolean;
 }
 
 export interface DomainConfig {
@@ -26,7 +27,7 @@ export const NAVIGATION_SCHEMA: DomainConfig[] = [
       { to: "/audit-logs", label: "AUDIT LOGS", icon: "FileText" },
       { to: "/economy", label: "ECONOMY", icon: "Coins" },
       { to: "/analytics", label: "ANALYTICS", icon: "BarChart2" },
-      { to: "/system", label: "SYSTEM", icon: "Server" }
+      { to: "/system", label: "SYSTEM", icon: "Server", botAdminOnly: true }
     ]
   },
   {

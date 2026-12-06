@@ -59,10 +59,20 @@ async function redisRateLimit(redis, key, windowMs, max) {
   return { allowed: true, retryAfterMs: 0 };
 }
 
-export function createRateLimiter({ windowMs, max, keyPrefix = 'global' }) {
-  return function rateLimitMiddleware(req, res, next) {
-    const key = `${keyPrefix}:${req.ip}:${req.session?.user?.id ?? 'anon'}`;
-    const result = memoryRateLimit(key, windowMs, max);
+export function createRateLimiter({ windowMs, max, keyPrefix = 'global', redis = null }) {
+  const useRedis = Boolean(redis && typeof redis.eval === 'function');
+  return async function rateLimitMiddleware(req, res, next) {
+    const key = `ratelimit:${keyPrefix}:${req.ip}:${req.session?.user?.id ?? 'anon'}`;
+    let result;
+    if (useRedis) {
+      try {
+        result = await redisRateLimit(redis, key, windowMs, max);
+      } catch {
+        result = memoryRateLimit(key, windowMs, max);
+      }
+    } else {
+      result = memoryRateLimit(key, windowMs, max);
+    }
 
     if (!result.allowed) {
       res.set('Retry-After', String(Math.ceil(result.retryAfterMs / 1000)));

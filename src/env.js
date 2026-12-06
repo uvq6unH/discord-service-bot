@@ -1,10 +1,9 @@
 /**
  * env.js
  *
- * Cung cấp 3 hàm validate riêng biệt:
+ * Cung cấp 2 hàm validate riêng biệt cho Split Mode:
  *   validateBotEnvironment()    — dùng trong index.bot.js
  *   validateServerEnvironment() — dùng trong index.server.js
- *   validateEnvironment()       — legacy, dùng trong index.js (monolith)
  */
 
 const placeholderValues = new Set([
@@ -87,11 +86,4 @@ export function validateServerEnvironment(env = process.env) {
   if (weak.length) {
     console.warn(`[server:env] Placeholder/weak values: ${[...new Set(weak)].join(', ')}`);
   }
-}
-
-// ── Legacy (monolith index.js) ────────────────────────────────────────────────
-
-export function validateEnvironment(env = process.env) {
-  validateBotEnvironment(env);
-  validateServerEnvironment(env);
 }

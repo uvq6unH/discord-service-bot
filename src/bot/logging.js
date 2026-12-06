@@ -53,6 +53,10 @@ export async function sendTicketLog(guild, config, message) {
 
 // ── Live System Console Logs ──────────────────────────────────────────────────
 
+const LIVE_LOGS_KEY = 'logs:live';
+const LIVE_LOGS_MAX = 150;
+const LIVE_LOGS_TTL_S = 86_400;
+
 const _inMemoryLiveLogs = [
   {
     id: 'sys-init',
@@ -72,7 +76,7 @@ export function subscribeLiveLogs(cb) {
 
 export async function pushLiveLog(redis, { type = 'INFO', message = '', metadata = '' }) {
   const item = {
-    id: Math.random().toString(36).slice(2, 9),
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     ts: new Date().toISOString(),
     type: String(type).toUpperCase(),
     message: String(message),
@@ -86,9 +90,44 @@ export async function pushLiveLog(redis, { type = 'INFO', message = '', metadata
     try { cb(item); } catch {}
   }
 
+  if (redis) {
+    const serialized = JSON.stringify(item);
+    try {
+      if (typeof redis.pipeline === 'function') {
+        await redis.pipeline([
+          ['LPUSH', LIVE_LOGS_KEY, serialized],
+          ['LTRIM', LIVE_LOGS_KEY, 0, LIVE_LOGS_MAX - 1],
+          ['EXPIRE', LIVE_LOGS_KEY, LIVE_LOGS_TTL_S],
+        ]).catch(() => null);
+      } else if (typeof redis.lpush === 'function') {
+        await redis.lpush(LIVE_LOGS_KEY, serialized).catch(() => null);
+        await redis.ltrim?.(LIVE_LOGS_KEY, 0, LIVE_LOGS_MAX - 1)?.catch?.(() => null);
+        await redis.expire?.(LIVE_LOGS_KEY, LIVE_LOGS_TTL_S)?.catch?.(() => null);
+      }
+    } catch { /* non-fatal */ }
+  }
+
   return item;
 }
 
-export async function getLiveLogs() {
+export async function getLiveLogs(redis = null) {
+  if (redis && typeof redis.lrange === 'function') {
+    try {
+      const raw = await redis.lrange(LIVE_LOGS_KEY, 0, 99);
+      if (Array.isArray(raw) && raw.length > 0) {
+        const parsed = [];
+        for (const entry of raw) {
+          if (entry && typeof entry === 'object') {
+            parsed.push(entry);
+          } else if (typeof entry === 'string') {
+            try {
+              parsed.push(JSON.parse(entry));
+            } catch { /* skip malformed entry */ }
+          }
+        }
+        if (parsed.length > 0) return parsed;
+      }
+    } catch { /* fallback to memory */ }
+  }
   return _inMemoryLiveLogs;
 }

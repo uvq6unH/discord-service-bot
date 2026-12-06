@@ -607,6 +607,9 @@ export async function getChampionItemBuild(championAlias, position) {
       });
     });
 
+    req.setTimeout(10_000, () => {
+      req.destroy(new Error('OP.GG MCP request timed out'));
+    });
     req.on('error', reject);
     req.write(bodyData);
     req.end();

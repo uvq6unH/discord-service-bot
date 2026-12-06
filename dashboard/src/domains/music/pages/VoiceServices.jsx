@@ -1,160 +1,24 @@
 import React, { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import DataSlab from '../../../shared/primitives/DataSlab.jsx';
+import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
 import { useMusic } from '../hooks/useMusic.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { Mic, Radio, Volume2, ShieldCheck, Wand2 } from 'lucide-react';
 import { apiFetch } from '../../../api.js';
 
-function CommandConfigRow({ cmd, roles, onUpdate, displayPrefix = '/' }) {
-  const [expanded, setExpanded] = useState(false);
-  const { t } = useLanguage();
-  
-  const isEnabled = cmd.enabled !== false;
-  const name = cmd.name;
-  const description = cmd.description;
-  const allowedRoles = cmd.allowedRoles ?? [];
-  
-  const handleToggle = (checked) => {
-    onUpdate({ ...cmd, enabled: checked });
-  };
-  
-  const handleFieldChange = (field, val) => {
-    onUpdate({
-      ...cmd,
-      [field]: val
-    });
-  };
-
-  const handleRoleToggle = (roleId) => {
-    const nextRoles = allowedRoles.includes(roleId)
-      ? allowedRoles.filter(r => r !== roleId)
-      : [...allowedRoles, roleId];
-    handleFieldChange('allowedRoles', nextRoles);
-  };
-  
-  return (
-    <div style={{
-      border: '1px solid var(--border)',
-      background: isEnabled ? 'var(--surface-0)' : 'var(--surface-1)',
-      marginBottom: 'var(--space-2)'
-    }}>
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: 'var(--space-3) var(--space-4)',
-        cursor: 'pointer'
-      }} onClick={() => setExpanded(!expanded)}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontWeight: 'bold',
-            fontSize: '13px',
-            color: isEnabled ? 'var(--text-1)' : 'var(--text-3)'
-          }}>
-            {displayPrefix}{name}
-          </span>
-          <span style={{ fontSize: '11px', color: 'var(--text-3)' }}>
-            ({cmd.type})
-          </span>
-        </div>
-        
-        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }} onClick={e => e.stopPropagation()}>
-          <label className="toggle-switch">
-            <input
-              type="checkbox"
-              className="toggle-switch__input"
-              checked={isEnabled}
-              onChange={e => handleToggle(e.target.checked)}
-            />
-            <div className="toggle-switch__track">
-              <div className="toggle-switch__thumb" />
-            </div>
-          </label>
-          <button 
-            className="btn btn--secondary" 
-            style={{ padding: 'var(--space-1) var(--space-2)', fontSize: '10px', fontFamily: 'var(--font-mono)' }}
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded ? 'HIDE' : 'EDIT'}
-          </button>
-        </div>
-      </div>
-
-      {expanded && (
-        <div style={{
-          borderTop: '1px solid var(--border)',
-          background: 'var(--surface-1)',
-          padding: 'var(--space-4)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 'var(--space-3)'
-        }}>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ fontSize: '10px' }}>{t("Custom Name")}</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>{displayPrefix}</span>
-              <input
-                className="form-input"
-                style={{ fontSize: '12px', fontFamily: 'var(--font-mono)' }}
-                value={name}
-                onChange={e => handleFieldChange('name', e.target.value.toLowerCase().replace(/\s+/g, ''))}
-              />
-            </div>
-          </div>
-
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ fontSize: '10px' }}>{t("Description")}</label>
-            <input
-              className="form-input"
-              style={{ fontSize: '12px' }}
-              value={description}
-              onChange={e => handleFieldChange('description', e.target.value)}
-            />
-          </div>
-
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ fontSize: '10px' }}>{t("Allowed Roles (Empty = All Allowed)")}</label>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-              {roles.map(role => {
-                const active = allowedRoles.includes(role.id);
-                return (
-                  <button
-                    key={role.id}
-                    type="button"
-                    onClick={() => handleRoleToggle(role.id)}
-                    style={{
-                      padding: 'var(--space-1) var(--space-2)',
-                      fontSize: '11px',
-                      border: '1px solid var(--border)',
-                      fontFamily: 'var(--font-mono)',
-                      backgroundColor: active ? 'var(--accent-dim)' : 'var(--surface-2)',
-                      borderColor: active ? 'var(--accent)' : 'var(--border)',
-                      color: active ? 'var(--text-1)' : 'var(--text-3)'
-                    }}
-                  >
-                    {role.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 const VOICE_TYPES = ['voice', 'setup'];
 
 export default function VoiceServicesPage() {
   const { config, loading, updateConfig } = useMusic();
-  const { guildData, selectedGuild } = useGuild();
+  const queryClient = useQueryClient();
+  const { guildData, selectedGuild, syncServerConfig } = useGuild();
   const { t } = useLanguage();
   const [settingUp, setSettingUp] = useState(false);
+  const [setupFeedback, setSetupFeedback] = useState(null);
 
   if (loading || !config) {
     return (
@@ -174,41 +38,70 @@ export default function VoiceServicesPage() {
   const parentCategory = categories.find(c => c.id === config.tempVcCategoryId);
 
   const handleRunAutoSetup = async () => {
+    const guildId = selectedGuild?.id;
+    if (!guildId) return;
     setSettingUp(true);
+    setSetupFeedback(null);
     try {
-      const selectedGuildId = localStorage.getItem('selectedGuildId') || selectedGuild?.id || '';
-      const res = await apiFetch(`/api/guilds/${selectedGuildId}/temp-vc-setup`, {
+      const res = await apiFetch(`/api/guilds/${guildId}/temp-vc-setup`, {
         method: 'POST'
       });
       const data = await res.json();
-      if (!data.error) {
-        updateConfig({ tempVcEnabled: true });
+      if (data.error) {
+        setSetupFeedback({ type: 'error', text: data.error });
+        return;
       }
+      if (syncServerConfig) {
+        syncServerConfig({
+          tempVcEnabled: true,
+          ...(data.categoryId ? { tempVcCategoryId: data.categoryId } : {}),
+          ...(data.masterChannelId ? { tempVcMasterChannelId: data.masterChannelId } : {}),
+          ...(data.controlChannelId ? { tempVcControlChannelId: data.controlChannelId } : {}),
+        });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
+        queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
+      ]);
+      setSetupFeedback({ type: 'success', text: t('VoiceMaster setup completed.') });
     } catch (err) {
       console.error('Error in temp-vc-setup:', err);
+      setSetupFeedback({ type: 'error', text: err?.message || t('Failed to run VoiceMaster setup.') });
     } finally {
       setSettingUp(false);
     }
   };
 
   const handleResetSetup = async () => {
+    const guildId = selectedGuild?.id;
+    if (!guildId) return;
     setSettingUp(true);
+    setSetupFeedback(null);
     try {
-      const selectedGuildId = localStorage.getItem('selectedGuildId') || selectedGuild?.id || '';
-      const res = await apiFetch(`/api/guilds/${selectedGuildId}/temp-vc-reset`, {
+      const res = await apiFetch(`/api/guilds/${guildId}/temp-vc-reset`, {
         method: 'POST'
       });
       const data = await res.json();
-      if (!data.error) {
-        updateConfig({
+      if (data.error) {
+        setSetupFeedback({ type: 'error', text: data.error });
+        return;
+      }
+      if (syncServerConfig) {
+        syncServerConfig({
           tempVcEnabled: false,
           tempVcMasterChannelId: '',
           tempVcCategoryId: '',
           tempVcControlChannelId: ''
         });
       }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
+        queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
+      ]);
+      setSetupFeedback({ type: 'success', text: t('VoiceMaster configuration reset.') });
     } catch (err) {
       console.error('Error in temp-vc-reset:', err);
+      setSetupFeedback({ type: 'error', text: err?.message || t('Failed to reset VoiceMaster setup.') });
     } finally {
       setSettingUp(false);
     }
@@ -307,6 +200,15 @@ export default function VoiceServicesPage() {
                   )}
                 </div>
               </div>
+              {setupFeedback && (
+                <div style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '11px',
+                  color: setupFeedback.type === 'error' ? 'var(--red)' : 'var(--green)'
+                }}>
+                  {setupFeedback.type === 'error' ? '✖ ' : '✔ '}{setupFeedback.text}
+                </div>
+              )}
 
             </div>
           </Panel>

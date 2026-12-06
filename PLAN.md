@@ -89,15 +89,15 @@ Region routing uses two separate maps: `accountRouting` for Account-v1 (VN2 → 
 
 ---
 
-## Phase 4 — Real-time Event Queue & Queue Optimization (BLPOP) ✅
+## Phase 4 — Inter-process Event Queue (`event_queue`) & Full-Stack Hardening ✅
 
-**Mục tiêu:** Tối ưu hóa độ trễ đồng bộ và giảm tải CPU thăm dò (polling wakeups).
-- Thay thế `setInterval` + `lpop` (thăm dò 5 giây) bằng cơ chế blocking pop `BLPOP` hoặc Redis Streams/PubSub để bot phản hồi tức thì khi có lệnh từ dashboard.
+**Mục tiêu:** Chuẩn hóa giao tiếp liên tiến trình qua Upstash REST (`RPUSH` + `LPOP` + `event_queue:signal`) và hoàn tất hardening P0–P3 (Split Mode, RBAC/CSRF, Worker/Handler stabilization, CI/Docker/Tests/Docs sync).
 - Chuẩn hóa toàn bộ giao tiếp liên tiến trình (IPC) qua một danh sách `event_queue` Redis duy nhất:
   ```json
   { "type": "sync_commands", "guildId": "..." }
   { "type": "refresh_guild",  "guildId": "..." }
   { "type": "purge_sessions" }
+  { "type": "post_selfrole_panel", "guildId": "...", "panelId": "..." }
   ```
 
 ---
@@ -163,14 +163,14 @@ Region routing uses two separate maps: `accountRouting` for Account-v1 (VN2 → 
 ✅ P2   Slash sync queue
 ✅ P3   Heartbeat + observability counters + System page
 ✅ P4   Riot API puuid migration (League-v4, Mastery-v4, Match-v5)
-✅ P4.5 Lavalink Multi-Node Failover & Custom Music UI
+✅ P4.5 Lavalink v4 Audio & Custom Music UI
 ✅ P4.6 Audit Logs & Unified Commands Hub (CommandManager removal)
 ✅ P4.7 Vitest Automated Testing & GitHub Actions CI/CD
 ✅ P4.8 Music Auto-Play / Radio Mode (`/autoplay` & Nút 📻 Radio)
 ✅ P4.9 Dashboard Live Console Terminal Viewer (`GET /api/system/logs`)
 ✅ P4.10 Official Upstash Developer API Telemetry & Clean Architecture (`v2.4.0`–`v2.4.2`)
 ✅ P4.11 Full Codebase Light & Dark Design System Standardization (`v2.4.3`–`v2.4.5`)
-✅ P5   Real-time Event Queue (BLPOP/Streams)
+✅ P5   Event Queue IPC (`rpush`/`lpop` + signal) & Phase 1–4 Full Audit Hardening
 ⬜ P6   Member Cache Pagination / On-demand Fetch
 ⬜ P7   Domain Repository Separation
 ⬜ P8   Distributed Riot Static Cache (Redis)
@@ -180,4 +180,4 @@ Region routing uses two separate maps: `accountRouting` for Account-v1 (VN2 → 
 
 ---
 
-*Last updated: July 2026. Roadmap updated based on Solution Architect Review.*
+*Last updated: December 2026. Reconciled after Phase 1–4 Hardening & Coverage Expansion.*

@@ -7,12 +7,14 @@ import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
 import { useGuild } from '../hooks/useGuild.js';
 import { useSystem } from '../hooks/useSystem.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useAuth } from '../../../app/providers/AuthProvider.jsx';
 
 export default function OverviewPage() {
   const navigate = useNavigate();
   const { config, selectedGuild, updateConfig } = useGuild();
   const { status } = useSystem();
   const { t } = useLanguage();
+  const { isBotAdmin } = useAuth() ?? {};
 
   const bot = status?.bot;
   const stats = status?.stats;
@@ -229,15 +231,16 @@ export default function OverviewPage() {
             <DataSlab 
               label={t("System Runtime Health")} 
               value={online ? t('ONLINE') : t('OFFLINE')} 
-              sub={t("Process load, memory & node environment")}
+              sub={isBotAdmin ? t("Process load, memory & node environment") : t("Bot admin clearance required for full system telemetry")}
               highlight={online}
-              onClick={() => navigate('/system', { state: { highlight: 'runtime' } })}
+              onClick={isBotAdmin ? () => navigate('/system', { state: { highlight: 'runtime' } }) : undefined}
             />
             <DataSlab 
               label={t("Database & Cache Connections")} 
-              value={t('CONNECTED')} 
+              value={status ? (status.redisConnected ? t('CONNECTED') : t('OFFLINE')) : '—'} 
               sub={t("Upstash Redis connection & persistence state")}
-              onClick={() => navigate('/system', { state: { highlight: 'database' } })}
+              highlight={!!status?.redisConnected}
+              onClick={isBotAdmin ? () => navigate('/system', { state: { highlight: 'database' } }) : undefined}
             />
           </div>
         </Panel>
@@ -247,7 +250,7 @@ export default function OverviewPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
             <DataSlab 
               label={t("Core System Commands")} 
-              value={t('8 COMMANDS')} 
+              value={`${(config?.core?.commands ?? []).filter(c => c.type !== 'custom').length} ${t('COMMANDS')}`} 
               sub={t("Console system command permissions")}
               onClick={() => navigate('/commands', { state: { highlight: 'commands' } })}
             />

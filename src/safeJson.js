@@ -1,4 +1,4 @@
-import { open, readFile, stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -9,7 +9,7 @@ export async function readJsonFile(filePath, maxBytes = DEFAULT_MAX_BYTES) {
     if (fileStat.size > maxBytes) {
       throw new Error(`File exceeds maximum size of ${maxBytes} bytes: ${filePath}`);
     }
-    const raw = await readFile(filePath, 'utf8');
+    const raw = await handle.readFile('utf8');
     return JSON.parse(raw);
   } finally {
     await handle.close();

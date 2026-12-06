@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { pickBoolean, pickFlag } from './configPatch.js';
 import { createUpstashFromEnv } from './upstash.js';
 
@@ -30,19 +31,43 @@ function normalizeAutoReplies(autoReplies) {
     .slice(0, 50);
 }
 
+function parseIntOrDefault(val, fallback) {
+  const n = Number.parseInt(val, 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function parseFiniteOrDefault(val, fallback) {
+  if (val === undefined || val === null || String(val).trim() === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, 500);
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {}
+  return '';
+}
+
 function normalizeQuizScoring(val) {
   const d = defaultConfig.quizScoring;
   if (!val || typeof val !== 'object' || Array.isArray(val)) return d;
   return {
-    guess1: Math.max(0, Math.min(10000, Number.parseInt(val.guess1, 10) ?? d.guess1)),
-    guess2: Math.max(0, Math.min(10000, Number.parseInt(val.guess2, 10) ?? d.guess2)),
-    guess3: Math.max(0, Math.min(10000, Number.parseInt(val.guess3, 10) ?? d.guess3)),
-    guess4: Math.max(0, Math.min(10000, Number.parseInt(val.guess4, 10) ?? d.guess4)),
-    guess5: Math.max(0, Math.min(10000, Number.parseInt(val.guess5, 10) ?? d.guess5)),
-    guess6: Math.max(0, Math.min(10000, Number.parseInt(val.guess6, 10) ?? d.guess6)),
-    guess7: Math.max(0, Math.min(10000, Number.parseInt(val.guess7, 10) ?? d.guess7)),
-    guess8: Math.max(0, Math.min(10000, Number.parseInt(val.guess8, 10) ?? d.guess8)),
-    fail: Math.max(0, Math.min(10000, Number.parseInt(val.fail, 10) ?? d.fail))
+    guess1: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess1, d.guess1))),
+    guess2: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess2, d.guess2))),
+    guess3: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess3, d.guess3))),
+    guess4: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess4, d.guess4))),
+    guess5: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess5, d.guess5))),
+    guess6: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess6, d.guess6))),
+    guess7: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess7, d.guess7))),
+    guess8: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess8, d.guess8))),
+    fail: Math.max(0, Math.min(10000, parseIntOrDefault(val.fail, d.fail)))
   };
 }
 
@@ -50,7 +75,7 @@ function normalizeMusic(val) {
   const d = defaultConfig.music;
   if (!val || typeof val !== 'object' || Array.isArray(val)) return d;
   return {
-    defaultVolume: Math.max(0, Math.min(100, Number.parseInt(val.defaultVolume, 10) ?? d.defaultVolume))
+    defaultVolume: Math.max(0, Math.min(100, parseIntOrDefault(val.defaultVolume, d.defaultVolume)))
   };
 }
 
@@ -62,7 +87,7 @@ function normalizeModeration(val) {
     antiSpam: pickBoolean(val, 'antiSpam', d),
     antiLink: pickBoolean(val, 'antiLink', d),
     antiRaid: pickBoolean(val, 'antiRaid', d),
-    warnThreshold: Math.max(1, Math.min(100, Number.parseInt(val.warnThreshold, 10) ?? d.warnThreshold))
+    warnThreshold: Math.max(1, Math.min(100, parseIntOrDefault(val.warnThreshold, d.warnThreshold)))
   };
 }
 
@@ -104,16 +129,7 @@ function normalizeReminders(reminders) {
     const time = String(item?.time ?? '').trim();
     const repeat = ['none', 'hourly', 'daily', 'weekly', 'monthly'].includes(item?.repeat) ? item.repeat : 'none';
 
-    let imageUrl = '';
-    if (typeof item?.imageUrl === 'string' && item.imageUrl.trim()) {
-      const trimmed = item.imageUrl.trim().slice(0, 500);
-      try {
-        const u = new URL(trimmed);
-        if (u.protocol === 'http:' || u.protocol === 'https:') {
-          imageUrl = trimmed;
-        }
-      } catch {}
-    }
+    const imageUrl = sanitizeHttpUrl(item?.imageUrl);
 
     if (!id || !channelId || !message || !time) continue;
 
@@ -213,6 +229,8 @@ function normalizeSelfRolePanels(panels, fallbackSelfRoles = [], fallbackTitle =
           description: fallbackMessage || 'Click a button to toggle a role.',
           channelId: '',
           color: '#5865F2',
+          thumbnailUrl: '',
+          imageUrl: '',
           roles: normalizeSelfRoles(fallbackSelfRoles)
         }
       ];
@@ -235,10 +253,28 @@ function normalizeSelfRolePanels(panels, fallbackSelfRoles = [], fallbackTitle =
       title: String(panel?.title ?? '').trim().slice(0, 100) || 'Choose roles',
       description: String(panel?.description ?? '').trim().slice(0, 1000) || 'Click a button to toggle a role.',
       channelId: normalizeSnowflakeId(panel?.channelId),
+      messageId: normalizeSnowflakeId(panel?.messageId),
       color: /^#[0-9A-Fa-f]{6}$/.test(String(panel?.color ?? '')) ? panel.color : '#5865F2',
+      thumbnailUrl: sanitizeHttpUrl(panel?.thumbnailUrl),
+      imageUrl: sanitizeHttpUrl(panel?.imageUrl),
       roles
     };
   });
+}
+
+function normalizeDisabledCommands(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const item of items) {
+    const name = normalizeCommandName(item);
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      result.push(name);
+      if (result.length >= 200) break;
+    }
+  }
+  return result;
 }
 
 function normalizeCommandName(name) {
@@ -299,6 +335,10 @@ const COMMAND_TO_MODULE = {
   announce: 'core',
   translate: 'core',
   duolingo: 'core',
+  voice: 'core',
+  setup: 'core',
+  counters: 'core',
+  esports: 'riot',
   
   // moderation
   purge: 'moderation',
@@ -354,7 +394,9 @@ const COMMAND_TO_MODULE = {
   musicloop: 'music',
   musicqueue: 'music',
   musicnp: 'music',
-  musicvolume: 'music'
+  musicvolume: 'music',
+  musicremove: 'music',
+  musicautoplay: 'music'
 };
 
 function getModuleCommands(stored, moduleName, defaultModuleCommands) {
@@ -454,6 +496,42 @@ function readStoredApiSecrets(stored) {
   };
 }
 
+function getSecretEncryptionKey() {
+  const raw = process.env.CONFIG_ENCRYPTION_KEY?.trim() || process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!raw) return null;
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
+function encryptGuildSecrets(secrets, keyBuf) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+  const plaintext = JSON.stringify({
+    riotApiKey: secrets?.riotApiKey || undefined,
+    tftApiKey: secrets?.tftApiKey || undefined,
+  });
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+function decryptGuildSecrets(payload, keyBuf) {
+  if (typeof payload !== 'string' || !payload.startsWith('v1:') || !keyBuf) return null;
+  const parts = payload.split(':');
+  if (parts.length !== 4) return null;
+  try {
+    const iv = Buffer.from(parts[1], 'hex');
+    const tag = Buffer.from(parts[2], 'hex');
+    const data = Buffer.from(parts[3], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted);
+    return readStoredApiSecrets(parsed);
+  } catch {
+    return null;
+  }
+}
+
 export class ConfigStore {
   constructor(_filePath, redisClient = null) {
     // _filePath kept for API compat but ignored — storage is Upstash Redis.
@@ -473,6 +551,9 @@ export class ConfigStore {
     this._cacheTimestamps = new Map();
     /** @type {Map<string, { riotApiKey?: string, tftApiKey?: string }>} */
     this._runtimeSecrets = new Map();
+    /** @type {Set<string>} */
+    this._knownIndexIds = new Set();
+    this._secretsKeyFor = (guildId) => `config:secrets:${guildId}`;
     this._saveQueue = Promise.resolve();
     this._withLock = createMutexPool();
     this.ready = this.load();
@@ -580,6 +661,7 @@ export class ConfigStore {
       }
 
       this.cache = Object.fromEntries(entries);
+      this._knownIndexIds = new Set(guildIds);
       if (this._migrateSecretsOffDisk()) {
         await this._flushAll();
       }
@@ -606,16 +688,33 @@ export class ConfigStore {
     if (!stored) return;
     await this._redis.set(this._keyFor(guildId), JSON.stringify(this._serializeForStorage(guildId, stored)));
     this._cacheTimestamps.set(guildId, Date.now());
-    // Keep index synced in Redis without wiping out other guilds
+    if (this._knownIndexIds.has(guildId)) return;
+
+    // Atomically register new guildId into config:_index under distributed lock
     try {
-      const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
-      const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
-      if (!Array.isArray(ids) || !ids.includes(guildId)) {
-        const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
-        await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
-      }
+      await withRedisLock(this._redis, 'lock:config:_index', 5, async () => {
+        const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
+        const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+        if (Array.isArray(ids)) {
+          for (const id of ids) this._knownIndexIds.add(id);
+        }
+        if (!Array.isArray(ids) || !ids.includes(guildId)) {
+          const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
+          await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
+        }
+        this._knownIndexIds.add(guildId);
+      }, { waitMs: 3000 });
     } catch {
-      // Best-effort index update
+      // Best-effort fallback if lock cannot be acquired
+      try {
+        const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
+        const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+        if (!Array.isArray(ids) || !ids.includes(guildId)) {
+          const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
+          await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
+        }
+        this._knownIndexIds.add(guildId);
+      } catch { /* ignore */ }
     }
   }
 
@@ -655,35 +754,64 @@ export class ConfigStore {
         console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
         stored = this.cache[guildId] ?? {};
       }
+      const encKey = getSecretEncryptionKey();
+      if (encKey) {
+        try {
+          const rawSecrets = await this._redis.get(this._secretsKeyFor(guildId));
+          if (rawSecrets) {
+            const dec = decryptGuildSecrets(rawSecrets, encKey);
+            if (dec && (dec.riotApiKey || dec.tftApiKey)) {
+              this._runtimeSecrets.set(guildId, dec);
+            }
+          }
+        } catch { /* non-fatal */ }
+      }
     }
     if (!stored) {
       stored = this.cache[guildId] ?? {};
     }
 
-    const coreCmds = normalizeCommands(
+    let coreCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'core', defaultConfig.core?.commands), defaultConfig.core?.commands, 'core'),
       defaultConfig.core?.commands
     );
-    const modCmds = normalizeCommands(
+    let modCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'moderation', defaultConfig.moderation?.commands), defaultConfig.moderation?.commands, 'moderation'),
       defaultConfig.moderation?.commands
     );
-    const levelsCmds = normalizeCommands(
+    let levelsCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'levels', defaultConfig.levels?.commands), defaultConfig.levels?.commands, 'levels'),
       defaultConfig.levels?.commands
     );
-    const ecoCmds = normalizeCommands(
+    let ecoCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'economy', defaultConfig.economy?.commands), defaultConfig.economy?.commands, 'economy'),
       defaultConfig.economy?.commands
     );
-    const riotCmds = normalizeCommands(
+    let riotCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'riot', defaultConfig.riot?.commands), defaultConfig.riot?.commands, 'riot'),
       defaultConfig.riot?.commands
     );
-    const musicCmds = normalizeCommands(
+    let musicCmds = normalizeCommands(
       mergeModuleCommands(getModuleCommands(stored, 'music', defaultConfig.music?.commands), defaultConfig.music?.commands, 'music'),
       defaultConfig.music?.commands
     );
+
+    const disabledSet = new Set(normalizeDisabledCommands(stored.disabledCommands ?? defaultConfig.disabledCommands));
+    if (disabledSet.size > 0) {
+      const applyDisabled = (arr) => arr.map((cmd) => (disabledSet.has(cmd.name) ? { ...cmd, enabled: false } : cmd));
+      coreCmds = applyDisabled(coreCmds);
+      modCmds = applyDisabled(modCmds);
+      levelsCmds = applyDisabled(levelsCmds);
+      ecoCmds = applyDisabled(ecoCmds);
+      riotCmds = applyDisabled(riotCmds);
+      musicCmds = applyDisabled(musicCmds);
+    }
+    for (const cmd of [...coreCmds, ...modCmds, ...levelsCmds, ...ecoCmds, ...riotCmds, ...musicCmds]) {
+      if (cmd.enabled === false) {
+        disabledSet.add(cmd.name);
+      }
+    }
+    const mergedDisabledCommands = Array.from(disabledSet).slice(0, 200);
 
     const base = {
       guildId,
@@ -725,6 +853,7 @@ export class ConfigStore {
         ...riotCmds,
         ...musicCmds
       ],
+      disabledCommands: mergedDisabledCommands,
       badWords: normalizeStringList(stored.badWords ?? defaultConfig.badWords),
       selfRoles: normalizeSelfRoles(stored.selfRoles ?? defaultConfig.selfRoles),
       selfRolePanels: normalizeSelfRolePanels(stored.selfRolePanels, stored.selfRoles, stored.selfRolePanelTitle, stored.selfRolePanelMessage),
@@ -763,8 +892,8 @@ export class ConfigStore {
     );
     return this._withDistributedLock(guildId, async () => {
       await this.ready;
-      const runtimeCurrent = this._runtimeSecrets.get(guildId) ?? {};
       const current = await this.getGuildConfig(guildId, { fresh: true });
+      const runtimeCurrent = this._runtimeSecrets.get(guildId) ?? {};
       const nextRiotKey = resolveSecretPatch(patch.riotApiKey, runtimeCurrent.riotApiKey ?? '');
       const nextTftKey = resolveSecretPatch(patch.tftApiKey, runtimeCurrent.tftApiKey ?? '');
       const runtimeNext = { ...runtimeCurrent };
@@ -780,6 +909,14 @@ export class ConfigStore {
         this._runtimeSecrets.set(guildId, runtimeNext);
       } else {
         this._runtimeSecrets.delete(guildId);
+      }
+      const encKey = getSecretEncryptionKey();
+      if (encKey && this._redis && (typeof patch.riotApiKey === 'string' || typeof patch.tftApiKey === 'string')) {
+        if (Object.keys(runtimeNext).length) {
+          await this._redis.set(this._secretsKeyFor(guildId), encryptGuildSecrets(runtimeNext, encKey)).catch(() => null);
+        } else {
+          await this._redis.del(this._secretsKeyFor(guildId)).catch(() => null);
+        }
       }
 
       const patchCommands = patch.commands;
@@ -817,17 +954,49 @@ export class ConfigStore {
       if (nextRiotCmds === undefined) nextRiotCmds = current.riot?.commands;
       if (nextMusicCmds === undefined) nextMusicCmds = current.music?.commands;
 
-      const coreCmds = normalizeCommands(nextCoreCmds, defaultConfig.core?.commands);
-      const modCmds = normalizeCommands(nextModCmds, defaultConfig.moderation?.commands);
-      const levelsCmds = normalizeCommands(nextLevelsCmds, defaultConfig.levels?.commands);
-      const ecoCmds = normalizeCommands(nextEcoCmds, defaultConfig.economy?.commands);
-      const riotCmds = normalizeCommands(nextRiotCmds, defaultConfig.riot?.commands);
-      const musicCmds = normalizeCommands(nextMusicCmds, defaultConfig.music?.commands);
+      const hasCommandArrayPatch =
+        Array.isArray(patchCommands) ||
+        Array.isArray(patch.core?.commands) ||
+        Array.isArray(patch.moderation?.commands) ||
+        Array.isArray(patch.levels?.commands) ||
+        Array.isArray(patch.economy?.commands) ||
+        Array.isArray(patch.riot?.commands) ||
+        Array.isArray(patch.music?.commands);
+
+      let coreCmds = normalizeCommands(nextCoreCmds, defaultConfig.core?.commands);
+      let modCmds = normalizeCommands(nextModCmds, defaultConfig.moderation?.commands);
+      let levelsCmds = normalizeCommands(nextLevelsCmds, defaultConfig.levels?.commands);
+      let ecoCmds = normalizeCommands(nextEcoCmds, defaultConfig.economy?.commands);
+      let riotCmds = normalizeCommands(nextRiotCmds, defaultConfig.riot?.commands);
+      let musicCmds = normalizeCommands(nextMusicCmds, defaultConfig.music?.commands);
+
+      let nextDisabled;
+      if (patch.disabledCommands !== undefined) {
+        nextDisabled = normalizeDisabledCommands(patch.disabledCommands);
+        const disabledSet = new Set(nextDisabled);
+        const syncEnabled = (arr) => arr.map((cmd) => ({ ...cmd, enabled: !disabledSet.has(cmd.name) }));
+        coreCmds = syncEnabled(coreCmds);
+        modCmds = syncEnabled(modCmds);
+        levelsCmds = syncEnabled(levelsCmds);
+        ecoCmds = syncEnabled(ecoCmds);
+        riotCmds = syncEnabled(riotCmds);
+        musicCmds = syncEnabled(musicCmds);
+      } else {
+        const disabledSet = new Set(normalizeDisabledCommands(current.disabledCommands));
+        if (hasCommandArrayPatch) {
+          for (const cmd of [...coreCmds, ...modCmds, ...levelsCmds, ...ecoCmds, ...riotCmds, ...musicCmds]) {
+            if (cmd.enabled === false) disabledSet.add(cmd.name);
+            else disabledSet.delete(cmd.name);
+          }
+        }
+        nextDisabled = Array.from(disabledSet).slice(0, 200);
+      }
 
       const next = {
         ...current,
         enabled: pickBoolean(patch, 'enabled', current),
         prefix: String(patch.prefix ?? current.prefix).trim().slice(0, 5) || '!',
+        disabledCommands: nextDisabled,
         core: {
           ...(defaultConfig.core ?? {}),
           ...(patch.core ?? current.core ?? {}),
@@ -861,7 +1030,7 @@ export class ConfigStore {
         deleteBlockedMessages: pickFlag(patch, 'deleteBlockedMessages', current),
         antiLinkEnabled: pickBoolean(patch, 'antiLinkEnabled', current),
         badWords: normalizeStringList(patch.badWords ?? current.badWords),
-        blockedMessage: String(patch.blockedMessage ?? '').trim().slice(0, 500) || defaultConfig.blockedMessage,
+        blockedMessage: String(patch.blockedMessage ?? current.blockedMessage ?? '').trim().slice(0, 500) || defaultConfig.blockedMessage,
         rolesEnabled: pickBoolean(patch, 'rolesEnabled', current),
         autoRoleId: normalizeSnowflakeId(patch.autoRoleId ?? current.autoRoleId),
         selfRolePanelTitle: String(patch.selfRolePanelTitle ?? current.selfRolePanelTitle ?? '').trim().slice(0, 100) || defaultConfig.selfRolePanelTitle,
@@ -874,14 +1043,12 @@ export class ConfigStore {
         ticketPanelTitle: String(patch.ticketPanelTitle ?? current.ticketPanelTitle ?? '').trim().slice(0, 100) || defaultConfig.ticketPanelTitle,
         ticketPanelMessage: String(patch.ticketPanelMessage ?? current.ticketPanelMessage ?? '').trim().slice(0, 1000) || defaultConfig.ticketPanelMessage,
         levelsEnabled: pickBoolean(patch, 'levelsEnabled', current),
-        xpPerMessage: Math.max(1, Math.min(100, Number.parseInt(patch.xpPerMessage ?? current.xpPerMessage, 10) || defaultConfig.xpPerMessage)),
+        xpPerMessage: Math.max(1, Math.min(100, parseIntOrDefault(patch.xpPerMessage, current.xpPerMessage ?? defaultConfig.xpPerMessage))),
         levelUpMessage: String(patch.levelUpMessage ?? current.levelUpMessage ?? '').trim().slice(0, 500) || defaultConfig.levelUpMessage,
         levelUpAnnouncementEnabled: pickFlag(patch, 'levelUpAnnouncementEnabled', current, { defaultTrue: true }),
         levelUpAnnouncementChannelId: normalizeSnowflakeId(patch.levelUpAnnouncementChannelId ?? current.levelUpAnnouncementChannelId),
-        xpBase: Math.max(1, Math.min(100000, Number.parseInt(patch.xpBase ?? current.xpBase, 10) || defaultConfig.xpBase)),
-        xpExponent: Number.isFinite(Number(patch.xpExponent))
-          ? Math.max(0.5, Math.min(10.0, Number(patch.xpExponent)))
-          : (current.xpExponent ?? defaultConfig.xpExponent),
+        xpBase: Math.max(1, Math.min(100000, parseIntOrDefault(patch.xpBase, current.xpBase ?? defaultConfig.xpBase))),
+        xpExponent: Math.max(0.5, Math.min(10.0, parseFiniteOrDefault(patch.xpExponent, current.xpExponent ?? defaultConfig.xpExponent))),
         economyEnabled: pickBoolean(patch, 'economyEnabled', current),
         currencySilverName: String(patch.currencySilverName ?? current.currencySilverName ?? '').trim().slice(0, 40) || defaultConfig.currencySilverName,
         currencySilverIcon: String(patch.currencySilverIcon ?? current.currencySilverIcon ?? '').trim().slice(0, 8) || defaultConfig.currencySilverIcon,
@@ -890,28 +1057,26 @@ export class ConfigStore {
         currencyDiamondName: String(patch.currencyDiamondName ?? current.currencyDiamondName ?? '').trim().slice(0, 40) || defaultConfig.currencyDiamondName,
         currencyDiamondIcon: String(patch.currencyDiamondIcon ?? current.currencyDiamondIcon ?? '').trim().slice(0, 8) || defaultConfig.currencyDiamondIcon,
         dailyEnabled: pickFlag(patch, 'dailyEnabled', current),
-        dailyCooldownHours: Math.max(1, Math.min(168, Number.parseInt(patch.dailyCooldownHours ?? current.dailyCooldownHours, 10) || defaultConfig.dailyCooldownHours)),
-        dailyResetUtcOffset: Number.isFinite(Number(patch.dailyResetUtcOffset))
-          ? Math.max(-720, Math.min(840, Math.round(Number(patch.dailyResetUtcOffset))))
-          : (current.dailyResetUtcOffset ?? defaultConfig.dailyResetUtcOffset),
-        dailySilverAmount: Math.max(0, Math.min(1000000, Number.parseInt(patch.dailySilverAmount ?? current.dailySilverAmount, 10) || 0)),
-        dailyGoldAmount: Math.max(0, Math.min(1000000, Number.parseInt(patch.dailyGoldAmount ?? current.dailyGoldAmount, 10) || 0)),
-        dailyDiamondAmount: Math.max(0, Math.min(1000000, Number.parseInt(patch.dailyDiamondAmount ?? current.dailyDiamondAmount, 10) || 0)),
+        dailyCooldownHours: Math.max(1, Math.min(168, parseIntOrDefault(patch.dailyCooldownHours, current.dailyCooldownHours ?? defaultConfig.dailyCooldownHours))),
+        dailyResetUtcOffset: Math.max(-720, Math.min(840, Math.round(parseFiniteOrDefault(patch.dailyResetUtcOffset, current.dailyResetUtcOffset ?? defaultConfig.dailyResetUtcOffset)))),
+        dailySilverAmount: Math.max(0, Math.min(1000000, parseIntOrDefault(patch.dailySilverAmount, current.dailySilverAmount ?? 0))),
+        dailyGoldAmount: Math.max(0, Math.min(1000000, parseIntOrDefault(patch.dailyGoldAmount, current.dailyGoldAmount ?? 0))),
+        dailyDiamondAmount: Math.max(0, Math.min(1000000, parseIntOrDefault(patch.dailyDiamondAmount, current.dailyDiamondAmount ?? 0))),
         blackjackEnabled: pickFlag(patch, 'blackjackEnabled', current),
-        blackjackMinBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.blackjackMinBet ?? current.blackjackMinBet, 10) || defaultConfig.blackjackMinBet)),
-        blackjackMaxBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.blackjackMaxBet ?? current.blackjackMaxBet, 10) || defaultConfig.blackjackMaxBet)),
+        blackjackMinBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.blackjackMinBet, current.blackjackMinBet ?? defaultConfig.blackjackMinBet))),
+        blackjackMaxBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.blackjackMaxBet, current.blackjackMaxBet ?? defaultConfig.blackjackMaxBet))),
         pokerEnabled: pickFlag(patch, 'pokerEnabled', current),
-        pokerMinBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.pokerMinBet ?? current.pokerMinBet, 10) || defaultConfig.pokerMinBet)),
-        pokerMaxBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.pokerMaxBet ?? current.pokerMaxBet, 10) || defaultConfig.pokerMaxBet)),
+        pokerMinBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.pokerMinBet, current.pokerMinBet ?? defaultConfig.pokerMinBet))),
+        pokerMaxBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.pokerMaxBet, current.pokerMaxBet ?? defaultConfig.pokerMaxBet))),
         coinflipEnabled: pickFlag(patch, 'coinflipEnabled', current),
-        coinflipMinBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.coinflipMinBet ?? current.coinflipMinBet, 10) || defaultConfig.coinflipMinBet)),
-        coinflipMaxBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.coinflipMaxBet ?? current.coinflipMaxBet, 10) || defaultConfig.coinflipMaxBet)),
+        coinflipMinBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.coinflipMinBet, current.coinflipMinBet ?? defaultConfig.coinflipMinBet))),
+        coinflipMaxBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.coinflipMaxBet, current.coinflipMaxBet ?? defaultConfig.coinflipMaxBet))),
         diceEnabled: pickFlag(patch, 'diceEnabled', current),
-        diceMinBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.diceMinBet ?? current.diceMinBet, 10) || defaultConfig.diceMinBet)),
-        diceMaxBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.diceMaxBet ?? current.diceMaxBet, 10) || defaultConfig.diceMaxBet)),
+        diceMinBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.diceMinBet, current.diceMinBet ?? defaultConfig.diceMinBet))),
+        diceMaxBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.diceMaxBet, current.diceMaxBet ?? defaultConfig.diceMaxBet))),
         slotsEnabled: pickFlag(patch, 'slotsEnabled', current),
-        slotsMinBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.slotsMinBet ?? current.slotsMinBet, 10) || defaultConfig.slotsMinBet)),
-        slotsMaxBet: Math.max(1, Math.min(1000000, Number.parseInt(patch.slotsMaxBet ?? current.slotsMaxBet, 10) || defaultConfig.slotsMaxBet)),
+        slotsMinBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.slotsMinBet, current.slotsMinBet ?? defaultConfig.slotsMinBet))),
+        slotsMaxBet: Math.max(1, Math.min(1000000, parseIntOrDefault(patch.slotsMaxBet, current.slotsMaxBet ?? defaultConfig.slotsMaxBet))),
         announcementsEnabled: pickBoolean(patch, 'announcementsEnabled', current),
         announcementChannelId: normalizeSnowflakeId(patch.announcementChannelId ?? current.announcementChannelId),
         announcementMention: String(patch.announcementMention ?? current.announcementMention ?? '').trim().slice(0, 100),
@@ -979,6 +1144,9 @@ export class ConfigStore {
     return this._withDistributedLock(guildId, async () => {
       await this.ready;
       this._runtimeSecrets.delete(guildId);
+      if (this._redis) {
+        await this._redis.del(this._secretsKeyFor(guildId)).catch(() => null);
+      }
       const clean = clone(defaultConfig);
       clean.guildId = guildId;
       delete clean.commands;

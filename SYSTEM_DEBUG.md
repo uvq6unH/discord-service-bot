@@ -43,7 +43,7 @@ Nếu không access được `/api/status` → dashboard bị down.
 Các key cần check thủ công (qua Upstash console hoặc REST):
 
 ```bash
-# Heartbeat bot — TTL 90s, mất = bot offline
+# Heartbeat bot — TTL 600s (ghi mỗi 300s), mất = bot offline
 GET heartbeat:bot
 
 # Heartbeat dashboard
@@ -87,8 +87,8 @@ GET config:guild:{id}
    - Log sẽ có lỗi từ Upstash (thường `Upstash timeout` hoặc `401`)
    - Check `UPSTASH_REDIS_REST_URL` và `UPSTASH_REDIS_REST_TOKEN`
 
-4. **`heartbeat:bot` key tồn tại nhưng `lastSeenMs` > 90000:**
-   - Bot đang chạy nhưng heartbeat bị treo. Manual restart bot trên Render.
+4. **`heartbeat:bot` key tồn tại nhưng `lastSeenMs` > 600000:**
+   - Bot đang chạy nhưng heartbeat vượt ngưỡng stale `600s`. Kiểm tra logs và restart bot trên Render nếu cần.
 
 ---
 
@@ -100,9 +100,8 @@ GET config:guild:{id}
 - Server Lavalink công cộng hoặc tự host bị đổi password, ép cổng mã hóa WSS (443), hoặc dừng dịch vụ.
 
 **Cách khắc phục:**
-- Hệ thống đã tích hợp **Multi-Node Failover pool** (`main`, `public-darren`, `public-jirayu`).
-- `lavalink-client` v2 sẽ tự động chuyển mạch sang Node dự phòng tiếp theo mà không làm crash Bot.
-- Nếu muốn dùng Node riêng: cập nhật `LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE=true` trên Render.
+- Hệ thống cấu hình 1 node (`main` từ `LAVALINK_HOST` hoặc `local` tại `localhost:2333`).
+- Cập nhật `LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE=true` trên Render (hoặc deploy service `lavalink` trong `render.yaml`) để trỏ tới node Lavalink đang hoạt động.
 
 ---
 

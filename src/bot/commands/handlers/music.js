@@ -79,11 +79,30 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   const guildId     = message.guild.id;
   const musicPrefix = config.musicPrefix || 'hb';
   const manager     = getLavalinkManager();
+  const disabledSet = new Set(
+    (config?.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+  );
+  const subLower = String(subcommand ?? '').trim().toLowerCase();
 
-  if (subcommand === 'setup' || subcommand === 'voice') {
+  if (subLower && disabledSet.has(subLower)) {
+    return message.reply('❌ Lệnh này đã bị vô hiệu hóa.');
+  }
+
+  if (subLower === 'setup' || subLower === 'voice') {
+    if (subLower === 'voice' && config.tempVcEnabled === false) {
+      return message.reply('❌ VoiceMaster đang bị tắt trên server này.');
+    }
+    const matchedCmd = config.commands?.find((item) => item.name === subLower || item.type === subLower);
+    if (matchedCmd && !matchedCmd.enabled) {
+      return message.reply('❌ Lệnh này đã bị vô hiệu hóa.');
+    }
+    if (matchedCmd && !memberCanUseCommand(message.member, matchedCmd)) {
+      return message.reply('❌ Bạn không có quyền sử dụng lệnh này.');
+    }
     const { handleVoiceControl } = await import('./tempVcSetup.js');
     return handleVoiceControl({
-      command: { name: subcommand, type: subcommand },
+      client: message.client,
+      command: { name: subLower, type: subLower },
       reply: (p) => message.reply(p),
       args: args ? args.split(/\s+/) : [],
       guild: message.guild,
@@ -92,40 +111,47 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
     });
   }
 
-  // Lavalink not yet connected — give friendly error instead of crash
-  if (!manager) {
-    return message.reply('⚠️ Hệ thống nhạc chưa sẵn sàng — Lavalink đang kết nối, thử lại sau vài giây.');
+  if (config.musicEnabled === false) {
+    return message.reply('❌ Hệ thống nhạc đang bị tắt trên server này.');
   }
 
   const musicCommands = config.music?.commands ?? [];
   const cmd = musicCommands.find(c => {
     // Check custom name
-    if (c.name === subcommand) return true;
+    if (c.name === subLower) return true;
     // Check default aliases/names
-    if (c.type === 'musicplay' && (subcommand === 'play' || subcommand === 'p')) return true;
-    if (c.type === 'musicskip' && (subcommand === 'skip' || subcommand === 's')) return true;
-    if (c.type === 'musicstop' && subcommand === 'stop') return true;
-    if (c.type === 'musicpause' && subcommand === 'pause') return true;
-    if (c.type === 'musicresume' && (subcommand === 'resume' || subcommand === 'r')) return true;
-    if (c.type === 'musicloop' && (subcommand === 'loop' || subcommand === 'l')) return true;
-    if (c.type === 'musicqueue' && (subcommand === 'queue' || subcommand === 'q')) return true;
-    if (c.type === 'musicnp' && (subcommand === 'np' || subcommand === 'nowplaying')) return true;
-    if (c.type === 'musicvolume' && (subcommand === 'volume' || subcommand === 'vol')) return true;
-    if (c.type === 'musicremove' && (subcommand === 'remove' || subcommand === 'rm' || subcommand === 'delete')) return true;
+    if (c.type === 'musicplay' && (subLower === 'play' || subLower === 'p')) return true;
+    if (c.type === 'musicskip' && (subLower === 'skip' || subLower === 's')) return true;
+    if (c.type === 'musicstop' && subLower === 'stop') return true;
+    if (c.type === 'musicpause' && subLower === 'pause') return true;
+    if (c.type === 'musicresume' && (subLower === 'resume' || subLower === 'r')) return true;
+    if (c.type === 'musicloop' && (subLower === 'loop' || subLower === 'l')) return true;
+    if (c.type === 'musicqueue' && (subLower === 'queue' || subLower === 'q')) return true;
+    if (c.type === 'musicnp' && (subLower === 'np' || subLower === 'nowplaying')) return true;
+    if (c.type === 'musicvolume' && (subLower === 'volume' || subLower === 'vol')) return true;
+    if (c.type === 'musicremove' && (subLower === 'remove' || subLower === 'rm' || subLower === 'delete')) return true;
+    if (c.type === 'musicautoplay' && (subLower === 'autoplay' || subLower === 'radio' || subLower === 'ap')) return true;
     return false;
   });
 
   if (cmd) {
-    if (!cmd.enabled) {
+    const cmdNameLower = cmd.name ? String(cmd.name).trim().toLowerCase() : '';
+    const cmdTypeLower = cmd.type ? String(cmd.type).trim().toLowerCase() : '';
+    if (!cmd.enabled || (cmdNameLower && disabledSet.has(cmdNameLower)) || (cmdTypeLower && disabledSet.has(cmdTypeLower))) {
       return message.reply('❌ Lệnh này đã bị vô hiệu hóa.');
     }
     if (!memberCanUseCommand(message.member, cmd)) {
       return message.reply('❌ Bạn không có quyền sử dụng lệnh này.');
     }
   } else {
-    if (subcommand && subcommand !== 'help') {
+    if (subLower && subLower !== 'help') {
       return message.reply(`❌ Lệnh không hợp lệ. Gõ \`${musicPrefix}\` hoặc \`${musicPrefix} help\` để xem hướng dẫn.`);
     }
+  }
+
+  // Lavalink not yet connected — give friendly error instead of crash
+  if (!manager) {
+    return message.reply('⚠️ Hệ thống nhạc chưa sẵn sàng — Lavalink đang kết nối, thử lại sau vài giây.');
   }
 
   // ── play / p ──────────────────────────────────────────────────────────────
@@ -157,6 +183,9 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
     try {
       // Get or create player for this guild
+      const defaultVolume = Number.isFinite(Number(config.music?.defaultVolume))
+        ? Math.max(0, Math.min(100, Number(config.music.defaultVolume)))
+        : 70;
       let player = manager.getPlayer(guildId);
       if (!player) {
         player = await manager.createPlayer({
@@ -164,7 +193,7 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
           voiceChannelId: voiceChannel.id,
           textChannelId:  message.channel.id,
           selfDeaf:       true,
-          volume:         70,
+          volume:         defaultVolume,
         });
       }
 
@@ -251,8 +280,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       }
 
       const ytFallback = !isUrl &&
-        res.tracks[0]?.info?.sourceName === 'soundcloud' &&
-        query.startsWith('ytsearch:') === false;
+        ytFallbackNeeded &&
+        res.tracks[0]?.info?.sourceName === 'soundcloud';
 
       const extraOptions = {};
       if (res.loadType === 'playlist') {
@@ -426,6 +455,7 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   const npCmd     = musicCommands.find(c => c.type === 'musicnp');
   const volumeCmd = musicCommands.find(c => c.type === 'musicvolume');
   const removeCmd = musicCommands.find(c => c.type === 'musicremove');
+  const autoplayCmd = musicCommands.find(c => c.type === 'musicautoplay');
 
   const p = musicPrefix;
   const embed = new EmbedBuilder()
@@ -444,8 +474,9 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       { name: `\`${p} ${queueCmd?.name || 'queue'}\` / \`${p} q\``,   value: queueCmd?.description || 'Xem danh sách hàng nhạc' },
       { name: `\`${p} ${npCmd?.name || 'np'}\``,                    value: npCmd?.description || 'Xem bài đang phát (+ progress bar)' },
       { name: `\`${p} ${loopCmd?.name || 'loop'}\``,                  value: loopCmd?.description || 'Cycle: TẮT → Lặp bài → Lặp hàng' },
-      { name: `\`${p} ${volumeCmd?.name || 'volume'} <0–200>\``,        value: volumeCmd?.description || 'Điều chỉnh âm lượng (mặc định 80%)' },
-      { name: `\`${p} ${removeCmd?.name || 'remove'} <số thứ tự>\``,   value: removeCmd?.description || 'Xóa bài hát khỏi hàng chờ bằng số thứ tự' }
+      { name: `\`${p} ${volumeCmd?.name || 'volume'} <0–200>\``,        value: volumeCmd?.description || `Điều chỉnh âm lượng (mặc định ${config.music?.defaultVolume ?? 70}%)` },
+      { name: `\`${p} ${removeCmd?.name || 'remove'} <số thứ tự>\``,   value: removeCmd?.description || 'Xóa bài hát khỏi hàng chờ bằng số thứ tự' },
+      { name: `\`${p} ${autoplayCmd?.name || 'autoplay'}\``,            value: autoplayCmd?.description || 'Bật/tắt tự động phát nhạc liên quan (Radio Mode)' }
     );
 
   return message.reply({ embeds: [embed] });

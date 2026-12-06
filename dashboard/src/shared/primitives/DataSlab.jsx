@@ -1,6 +1,6 @@
 import React from 'react';
 
-export default function DataSlab({ label, value, sub, highlight = false, style, onClick }) {
+export default function DataSlab({ label, value, sub = undefined, highlight = false, style = undefined, onClick = undefined }) {
   const isClickable = !!onClick;
   return (
     <div 

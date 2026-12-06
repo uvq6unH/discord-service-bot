@@ -18,7 +18,7 @@ export async function handleGeneral(ctx) {
 
   if (command.type === 'config') {
     const totalCommands = config.commands?.filter(c => c.enabled)?.length ?? 0;
-    const customCommands = config.commands?.filter(c => c.enabled && c.isCustom)?.length ?? 0;
+    const customCommands = config.commands?.filter(c => c.enabled && c.type === 'custom')?.length ?? 0;
     const riotStatus = config.riotApiKey ? '🟢 Đã cấu hình API' : '🔴 Chưa cấu hình';
     const tftStatus = config.tftApiKey ? '🟢 API riêng' : (config.riotApiKey ? '♻️ Dùng chung LoL API' : '🔴 Chưa cấu hình');
     const selfRoleStatus = config.rolesEnabled ? '🟢 Đã bật' : '🔴 Đã tắt';
@@ -57,21 +57,26 @@ export async function handleGeneral(ctx) {
       )
       .setColor(0x5865F2)
       .setThumbnail(guild?.iconURL({ size: 256 }) ?? client.user.displayAvatarURL())
-      .setFooter({ text: '💡 Quản trị viên có thể tùy chỉnh chi tiết tại Dashboard Web • uvq6unH Bot' })
+      .setFooter({ text: `💡 Quản trị viên có thể tùy chỉnh chi tiết tại Dashboard Web • ${process.env.BOT_BRAND_NAME || 'Service Bot'}` })
       .setTimestamp();
 
-    const dashboardUrl = process.env.DASHBOARD_URL || 'https://discord-dashboard-g3xb.onrender.com';
-
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setLabel('🌐 Mở Dashboard Web')
-        .setStyle(ButtonStyle.Link)
-        .setURL(dashboardUrl),
+    const dashboardUrl = String(process.env.DASHBOARD_URL || '').trim();
+    const rowComponents = [];
+    if (/^https?:\/\//i.test(dashboardUrl)) {
+      rowComponents.push(
+        new ButtonBuilder()
+          .setLabel('🌐 Mở Dashboard Web')
+          .setStyle(ButtonStyle.Link)
+          .setURL(dashboardUrl)
+      );
+    }
+    rowComponents.push(
       new ButtonBuilder()
         .setCustomId(`config:help`)
         .setLabel('❓ Xem Hướng Dẫn')
         .setStyle(ButtonStyle.Secondary)
     );
+    const row = new ActionRowBuilder().addComponents(...rowComponents);
 
     return reply({ embeds: [embed], components: [row] });
   }

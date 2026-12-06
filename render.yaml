@@ -16,7 +16,7 @@ services:
     runtime: node
     plan: starter
     region: oregon
-    buildCommand: NODE_ENV=development pnpm install --no-lockfile
+    buildCommand: NODE_ENV=development pnpm install --frozen-lockfile
     startCommand: node src/index.bot.js
     healthCheckPath: /health
     envVars:
@@ -48,7 +48,13 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      - key: KEEPALIVE_CHANNEL_ID
+      - key: ADMIN_USER_IDS
+        sync: false
+      - key: CONFIG_ENCRYPTION_KEY
+        sync: false
+      - key: BOT_BRAND_NAME
+        sync: false
+      - key: DASHBOARD_URL
         sync: false
       - key: LAVALINK_HOST
         sync: false
@@ -65,7 +71,7 @@ services:
     runtime: node
     plan: starter
     region: oregon
-    buildCommand: NODE_ENV=development pnpm install --no-lockfile && pnpm build:ui
+    buildCommand: NODE_ENV=development pnpm install --frozen-lockfile && pnpm build:ui
     startCommand: node src/index.server.js
     healthCheckPath: /health
     envVars:

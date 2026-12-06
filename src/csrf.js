@@ -25,7 +25,7 @@ export function createCsrfProtection() {
       next();
       return;
     }
-    if (req.path.startsWith('/auth/')) {
+    if (req.path.startsWith('/auth/') && req.path !== '/auth/logout') {
       next();
       return;
     }

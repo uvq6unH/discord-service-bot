@@ -267,17 +267,9 @@
 
 ---
 
-## ADR-015 — Lavalink Multi-Node Pool & Automatic Failover
+## ADR-015 — Lavalink Single-Node Configuration (Superseded Multi-Node Draft)
 
-**Quyết định:** Sử dụng mảng danh sách nhiều Node Lavalink v4 (`main`, `public-darren`, `public-jirayu`) trong `buildNodeConfigs()` thay vì chỉ dùng một Node đơn lẻ.
-
-**Lý do chọn:**
-- Các Lavalink Node công cộng hoặc tự host trên cloud có thể bị sập, thay đổi IP, hoặc ngắt kết nối với mã lỗi HTTP `403 Forbidden` / `301 Redirect`.
-- Việc cấu hình Multi-Node cho phép `lavalink-client` v2 tự động chuyển mạch (Failover) sang Node dự phòng đang hoạt động mà không làm sập tiến trình Bot hoặc ngắt tính năng nghe nhạc.
-
-**Hệ quả:**
-- Tính năng phát nhạc (`/play`, `/skip`, `/stop`...) đạt độ sẵn sàng cao.
-- Khi Node chính bị ngắt, Bot tự động dùng Node tiếp theo trong danh sách mà không ảnh hưởng tới người dùng Discord.
+**Quyết định (hiện hành trong `src/bot/music/lavalink.js`):** Sử dụng một node Lavalink v4 (`main` từ `LAVALINK_HOST` / `LAVALINK_PORT` / `LAVALINK_PASSWORD` / `LAVALINK_SECURE`, hoặc `local` tại `localhost:2333`) với `retryAmount: 5`, `retryDelay: 10000ms` thay vì hardcode danh sách public node.
 
 ---
 
@@ -295,18 +287,9 @@
 
 ---
 
-## ADR-017 — Loại bỏ PM2 & Self-Ping Script (Duy trì 24/7 qua UptimeRobot)
+## ADR-017 — Loại bỏ PM2 & Self-Ping Script (Chạy qua `render.yaml` / UptimeRobot)
 
-**Quyết định:** Xóa bỏ hoàn toàn PM2 (`pm2.config.cjs`), script self-ping (`keep-alive.sh`, `src/utils/keepalive.js`), và file blueprint Render YAML. Chạy trực tiếp `node src/index.bot.js` và `node src/index.server.js` trên Render Split-Account deployment. Duy trì keep-alive bằng UptimeRobot HTTP Monitors từ bên ngoài.
-
-**Lý do chọn:**
-- Script self-ping nội bộ gây tốn CPU/băng thông và không hiệu quả khi instance bị Render tạm dừng.
-- Render Blueprint YAML tạo 2 service trên 1 account làm cạn kiệt 750 giờ free tier trong 15 ngày.
-- Triển khai thủ công `discord-bot` trên Acc Render A và `discord-dashboard` trên Acc Render B giúp cả 2 services hoạt động 100% miễn phí trọn đời.
-
-**Hệ quả:**
-- Mã nguồn sạch sẽ, không còn file rác PM2 hoặc script tự ping.
-- UptimeRobot đảm bảo gửi HTTP request mỗi 5 phút giữ cho Web Services luôn active.
+**Quyết định:** Xóa bỏ hoàn toàn PM2 (`pm2.config.cjs`) và script self-ping nội bộ. Sử dụng `render.yaml` làm blueprint chuẩn cho Split Mode (`discord-bot`, `discord-dashboard`, `lavalink`) với `--frozen-lockfile`, kết hợp UptimeRobot HTTP Monitors bên ngoài.
 
 ---
 
@@ -374,9 +357,9 @@
 
 ---
 
-## ADR-023 — Real-time Inter-Process Event Queue (`event_queue`) & BLPOP Fast-Drain
+## ADR-023 — Inter-Process Event Queue (`event_queue`) qua Upstash REST
 
-**Quyết định:** Thay thế cơ chế thăm dò định kỳ `setInterval` 5 giây cũ bằng Hàng đợi sự kiện thời gian thực `event_queue` trên Redis sử dụng cơ chế `BLPOP` kết hợp vòng lặp Fast-Drain (`setImmediate`).
+**Quyết định:** Giao tiếp liên tiến trình qua danh sách Redis `event_queue` sử dụng `RPUSH` + `event_queue:signal` ở Dashboard và worker `LPOP` thích ứng ở Bot process (thay vì blocking TCP `BLPOP` do Upstash hoạt động qua REST HTTP).
 
 **Lý do chọn:**
 - Giảm tối đa độ trễ đồng bộ từ Dashboard sang Bot service (xử lý tức thì ~0ms khi có sự kiện), đồng thời loại bỏ việc tiêu tốn request và CPU không cần thiết khi hàng đợi rỗng nhờ cơ chế ngủ thích ứng (Adaptive Sleep).

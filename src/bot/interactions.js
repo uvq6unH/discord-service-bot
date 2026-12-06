@@ -12,11 +12,32 @@ import {
 import { buildHelpPayload } from './help.js';
 import { handleBlackjackButton, handlePokerButton } from './games.js';
 import { sendTicketLog } from './logging.js';
+import { buildControlPanel, getTempChannelOwner, setTempChannelOwner } from './tempVoice.js';
+
+async function canControlTempChannel(interaction, channel, fallbackOwnerId, client) {
+  if (
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    interaction.member?.permissions?.has(PermissionFlagsBits.Administrator)
+  ) {
+    return true;
+  }
+  const trackedOwner = await getTempChannelOwner(interaction.guild?.id, channel.id, client?.redis);
+  const effectiveOwner = trackedOwner || fallbackOwnerId;
+  if (effectiveOwner) {
+    return interaction.user.id === effectiveOwner;
+  }
+  return Boolean(
+    channel.permissionOverwrites?.cache
+      ?.get(interaction.user.id)
+      ?.allow?.has(PermissionFlagsBits.ManageChannels)
+  );
+}
 
 export async function handleComponentInteraction(interaction, { client, config, stateStore }) {
-  if (client?.sharedRedis) {
+  const liveRedis = client?.redis ?? client?.sharedRedis;
+  if (liveRedis) {
     import('./logging.js').then(({ pushLiveLog }) => {
-      pushLiveLog(client.sharedRedis, {
+      pushLiveLog(liveRedis, {
         type: 'CMD',
         message: `Interaction ${interaction.customId} by ${interaction.user.tag} in ${interaction.guild?.name ?? 'DM'}`,
         metadata: interaction.guild?.id ?? 'GLOBAL'
@@ -26,71 +47,67 @@ export async function handleComponentInteraction(interaction, { client, config, 
 
   if (interaction.isModalSubmit()) {
     // ── VoiceMaster Modal handlers ────────────────────────────────────────
-    if (interaction.customId.startsWith('vm:modal:rename:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const newName = interaction.fields.getTextInputValue('room_name')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
+    if (interaction.customId.startsWith('vm:modal:')) {
+      const parts = interaction.customId.split(':');
+      const actionType = parts[2];
+      const channelId = parts[3];
+      const fallbackOwnerId = parts[4] || null;
+      const channel = interaction.guild?.channels.cache.get(channelId)
+        || await interaction.guild?.channels.fetch?.(channelId).catch(() => null);
       if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      if (!newName) return interaction.reply({ content: '❌ Tên không được để rỗng.', ephemeral: true });
-      await channel.setName(`🔊 ${newName}`.slice(0, 90));
-      return interaction.reply({ content: `✏️ Đã đổi tên thành **${newName}**`, ephemeral: true });
-    }
-    if (interaction.customId.startsWith('vm:modal:limit:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const limitStr = interaction.fields.getTextInputValue('user_limit')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
-      if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      const n = parseInt(limitStr, 10);
-      if (isNaN(n) || n < 0 || n > 99) return interaction.reply({ content: '❌ Giới hạn: 0–99.', ephemeral: true });
-      await channel.setUserLimit(n);
-      return interaction.reply({ content: `👥 Giới hạn: **${n === 0 ? 'Không giới hạn' : n}**`, ephemeral: true });
-    }
-    if (interaction.customId.startsWith('vm:modal:permit:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
-      if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      const id = targetStr?.replace(/[<@!>]/g, '');
-      if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
-      await channel.permissionOverwrites.edit(id, { Connect: true, ViewChannel: true });
-      return interaction.reply({ content: `🟢 Đã cho phép <@${id}> truy cập.`, ephemeral: true });
-    }
-    if (interaction.customId.startsWith('vm:modal:reject:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
-      if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      const id = targetStr?.replace(/[<@!>]/g, '');
-      if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
-      await channel.permissionOverwrites.edit(id, { Connect: false });
-      const m = interaction.guild.members.cache.get(id);
-      if (m?.voice?.channelId === channel.id) await m.voice.disconnect().catch(() => null);
-      return interaction.reply({ content: `🔴 Đã cấm <@${id}>.`, ephemeral: true });
-    }
-    if (interaction.customId.startsWith('vm:modal:bitrate:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const brStr = interaction.fields.getTextInputValue('bitrate_value')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
-      if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      const kbps = parseInt(brStr, 10);
-      if (isNaN(kbps) || kbps < 8 || kbps > 384) return interaction.reply({ content: '❌ Bitrate: 8–384 kbps.', ephemeral: true });
-      const target = Math.min(kbps * 1000, interaction.guild.maximumBitrate || 96000);
-      await channel.setBitrate(target);
-      return interaction.reply({ content: `🔊 Bitrate: **${target / 1000} kbps**`, ephemeral: true });
-    }
-    if (interaction.customId.startsWith('vm:modal:kick:')) {
-      const channelId = interaction.customId.split(':')[3];
-      const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
-      const channel = interaction.guild?.channels.cache.get(channelId);
-      if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-      const id = targetStr?.replace(/[<@!>]/g, '');
-      if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
-      const m = interaction.guild.members.cache.get(id);
-      if (m?.voice?.channelId === channel.id) {
-        await m.voice.disconnect().catch(() => null);
-        return interaction.reply({ content: `🥾 Đã đuổi <@${id}>.`, ephemeral: true });
+      if (!(await canControlTempChannel(interaction, channel, fallbackOwnerId, client))) {
+        return interaction.reply({ content: '❌ Chỉ chủ phòng hoặc Administrator mới có quyền điều chỉnh kênh này.', ephemeral: true });
       }
-      return interaction.reply({ content: '❌ Thành viên không ở trong phòng.', ephemeral: true });
+
+      if (actionType === 'rename') {
+        const newName = interaction.fields.getTextInputValue('room_name')?.trim();
+        if (!newName) return interaction.reply({ content: '❌ Tên không được để rỗng.', ephemeral: true });
+        await channel.setName(`🔊 ${newName}`.slice(0, 90));
+        return interaction.reply({ content: `✏️ Đã đổi tên thành **${newName}**`, ephemeral: true });
+      }
+      if (actionType === 'limit') {
+        const limitStr = interaction.fields.getTextInputValue('user_limit')?.trim();
+        const n = parseInt(limitStr, 10);
+        if (isNaN(n) || n < 0 || n > 99) return interaction.reply({ content: '❌ Giới hạn: 0–99.', ephemeral: true });
+        await channel.setUserLimit(n);
+        return interaction.reply({ content: `👥 Giới hạn: **${n === 0 ? 'Không giới hạn' : n}**`, ephemeral: true });
+      }
+      if (actionType === 'permit') {
+        const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
+        const id = targetStr?.replace(/[<@!>]/g, '');
+        if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
+        await channel.permissionOverwrites.edit(id, { Connect: true, ViewChannel: true });
+        return interaction.reply({ content: `🟢 Đã cho phép <@${id}> truy cập.`, ephemeral: true });
+      }
+      if (actionType === 'reject') {
+        const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
+        const id = targetStr?.replace(/[<@!>]/g, '');
+        if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
+        await channel.permissionOverwrites.edit(id, { Connect: false });
+        const m = interaction.guild.members.cache.get(id);
+        if (m?.voice?.channelId === channel.id) await m.voice.disconnect().catch(() => null);
+        return interaction.reply({ content: `🔴 Đã cấm <@${id}>.`, ephemeral: true });
+      }
+      if (actionType === 'bitrate') {
+        const brStr = interaction.fields.getTextInputValue('bitrate_value')?.trim();
+        const kbps = parseInt(brStr, 10);
+        if (isNaN(kbps) || kbps < 8 || kbps > 384) return interaction.reply({ content: '❌ Bitrate: 8–384 kbps.', ephemeral: true });
+        const target = Math.min(kbps * 1000, interaction.guild.maximumBitrate || 96000);
+        await channel.setBitrate(target);
+        return interaction.reply({ content: `🔊 Bitrate: **${target / 1000} kbps**`, ephemeral: true });
+      }
+      if (actionType === 'kick') {
+        const targetStr = interaction.fields.getTextInputValue('target_user')?.trim();
+        const id = targetStr?.replace(/[<@!>]/g, '');
+        if (!id) return interaction.reply({ content: '❌ Nhập ID hoặc @user.', ephemeral: true });
+        const m = interaction.guild.members.cache.get(id);
+        if (m?.voice?.channelId === channel.id) {
+          await m.voice.disconnect().catch(() => null);
+          return interaction.reply({ content: `🥾 Đã đuổi <@${id}>.`, ephemeral: true });
+        }
+        return interaction.reply({ content: '❌ Thành viên không ở trong phòng.', ephemeral: true });
+      }
+      return;
     }
   }
 
@@ -116,8 +133,31 @@ export async function handleComponentInteraction(interaction, { client, config, 
       const channelId = parts[2];
       const ownerId = parts[3];
       const action = interaction.values[0];
-      const channel = interaction.guild?.channels.cache.get(channelId);
+      const channel = interaction.guild?.channels.cache.get(channelId)
+        || await interaction.guild?.channels.fetch?.(channelId).catch(() => null);
       if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
+
+      const trackedOwner = await getTempChannelOwner(interaction.guild?.id, channel.id, client?.redis);
+      const effectiveOwnerId = trackedOwner || ownerId;
+
+      if (action === 'claim') {
+        if (!channel.members?.has(interaction.user.id)) {
+          return interaction.reply({ content: '❌ Bạn cần ở trong kênh thoại này để nhận quyền chủ phòng.', ephemeral: true });
+        }
+        if (effectiveOwnerId && channel.members?.has(effectiveOwnerId)) {
+          return interaction.reply({ content: '👑 Chủ phòng vẫn còn ở trong kênh.', ephemeral: true });
+        }
+        await channel.permissionOverwrites.edit(interaction.user.id, { Connect: true, Speak: true, ManageChannels: true, MoveMembers: true });
+        if (effectiveOwnerId && effectiveOwnerId !== interaction.user.id) {
+          await channel.permissionOverwrites.edit(effectiveOwnerId, { ManageChannels: false, MoveMembers: false }).catch(() => null);
+        }
+        await setTempChannelOwner(interaction.guild?.id, channel.id, interaction.user.id, client?.redis);
+        return interaction.reply({ content: `👑 <@${interaction.user.id}> đã trở thành chủ phòng mới!` });
+      }
+
+      if (!(await canControlTempChannel(interaction, channel, ownerId, client))) {
+        return interaction.reply({ content: '❌ Chỉ chủ phòng hoặc Administrator mới có quyền điều chỉnh kênh này.', ephemeral: true });
+      }
 
       // Direct actions
       if (action === 'lock') {
@@ -136,22 +176,16 @@ export async function handleComponentInteraction(interaction, { client, config, 
         await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, { ViewChannel: true });
         return interaction.reply({ content: '👁️‍🗨️ Đã hiện kênh.', ephemeral: true });
       }
-      if (action === 'claim') {
-        if (channel.members.has(ownerId)) {
-          return interaction.reply({ content: '👑 Chủ phòng vẫn còn ở trong kênh.', ephemeral: true });
-        }
-        await channel.permissionOverwrites.edit(interaction.user.id, { Connect: true, Speak: true, ManageChannels: true, MoveMembers: true });
-        return interaction.reply({ content: `👑 <@${interaction.user.id}> đã trở thành chủ phòng mới!` });
-      }
 
       // Modal actions
+      const ownerSuffix = effectiveOwnerId ? `:${effectiveOwnerId}` : '';
       const modalMap = {
-        rename: { id: `vm:modal:rename:${channelId}`, title: '✏️ Rename Channel', inputId: 'room_name', label: 'New Name', placeholder: 'Enter new channel name...', value: channel.name.replace(/^🔊\s*/, '') },
-        limit: { id: `vm:modal:limit:${channelId}`, title: '👥 Set User Limit', inputId: 'user_limit', label: 'Max Users (0–99)', placeholder: '0 = unlimited' },
-        bitrate: { id: `vm:modal:bitrate:${channelId}`, title: '🔊 Set Bitrate', inputId: 'bitrate_value', label: 'Bitrate (8–384 kbps)', placeholder: '64' },
-        permit: { id: `vm:modal:permit:${channelId}`, title: '🟢 Permit Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
-        reject: { id: `vm:modal:reject:${channelId}`, title: '🔴 Reject Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
-        kick_member: { id: `vm:modal:kick:${channelId}`, title: '🥾 Kick Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
+        rename: { id: `vm:modal:rename:${channelId}${ownerSuffix}`, title: '✏️ Rename Channel', inputId: 'room_name', label: 'New Name', placeholder: 'Enter new channel name...', value: channel.name.replace(/^🔊\s*/, '') },
+        limit: { id: `vm:modal:limit:${channelId}${ownerSuffix}`, title: '👥 Set User Limit', inputId: 'user_limit', label: 'Max Users (0–99)', placeholder: '0 = unlimited' },
+        bitrate: { id: `vm:modal:bitrate:${channelId}${ownerSuffix}`, title: '🔊 Set Bitrate', inputId: 'bitrate_value', label: 'Bitrate (8–384 kbps)', placeholder: '64' },
+        permit: { id: `vm:modal:permit:${channelId}${ownerSuffix}`, title: '🟢 Permit Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
+        reject: { id: `vm:modal:reject:${channelId}${ownerSuffix}`, title: '🔴 Reject Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
+        kick_member: { id: `vm:modal:kick:${channelId}${ownerSuffix}`, title: '🥾 Kick Member', inputId: 'target_user', label: 'User ID or @tag', placeholder: 'Enter Discord User ID' },
       };
       const cfg = modalMap[action];
       if (cfg) {
@@ -218,7 +252,7 @@ export async function handleComponentInteraction(interaction, { client, config, 
       .setDescription(`Danh sách các trận đấu mới nhất của giải **${data.league.name}**:`)
       .setColor(0x0099FF)
       .setTimestamp()
-      .setFooter({ text: 'Riot Esports Official Schedule • uvq6unH Bot' });
+      .setFooter({ text: `Riot Esports Official Schedule • ${process.env.BOT_BRAND_NAME || 'Service Bot'}` });
 
     if (matches.length === 0) {
       embed.addFields({ name: '📭 Thông báo', value: 'Hiện chưa có lịch thi đấu mới cho giải đấu này.' });
@@ -254,10 +288,14 @@ export async function handleComponentInteraction(interaction, { client, config, 
     const parts = interaction.customId.split(':');
     const channelId = parts[2];
     const ownerId = parts[3];
-    const channel = interaction.guild?.channels.cache.get(channelId);
+    const channel = interaction.guild?.channels.cache.get(channelId)
+      || await interaction.guild?.channels.fetch?.(channelId).catch(() => null);
     if (!channel) return interaction.reply({ content: '❌ Kênh không còn tồn tại.', ephemeral: true });
-    const { buildControlPanel } = await import('./tempVoice.js');
-    const panel = buildControlPanel(channelId, ownerId);
+    const effectiveOwnerId = (await getTempChannelOwner(interaction.guild?.id, channel.id, client?.redis)) || ownerId;
+    if (!(await canControlTempChannel(interaction, channel, effectiveOwnerId, client))) {
+      return interaction.reply({ content: '❌ Chỉ chủ phòng hoặc Administrator mới có quyền tải lại bảng điều khiển.', ephemeral: true });
+    }
+    const panel = buildControlPanel(channelId, effectiveOwnerId);
     await interaction.update(panel);
     return;
   }

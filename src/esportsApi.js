@@ -19,10 +19,10 @@ function httpGet(url) {
     const options = {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        'x-api-key': '0TvQnueqKa5mxJntVWt0w4LpLfEkrV1Ta8rQBb9Z'
+        'x-api-key': process.env.ESPORTS_API_KEY || '0TvQnueqKa5mxJntVWt0w4LpLfEkrV1Ta8rQBb9Z'
       }
     };
-    https.get(url, options, (res) => {
+    const req = https.get(url, options, (res) => {
       let body = '';
       res.on('data', chunk => body += chunk);
       res.on('end', () => {
@@ -36,7 +36,11 @@ function httpGet(url) {
           reject(new Error('Invalid JSON response'));
         }
       });
-    }).on('error', reject);
+    });
+    req.setTimeout(10_000, () => {
+      req.destroy(new Error('Esports API request timed out'));
+    });
+    req.on('error', reject);
   });
 }
 

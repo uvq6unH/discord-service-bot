@@ -151,11 +151,17 @@ function getGameBetLimits(config, game) {
 }
 
 export function parseBetCommand({ isInteraction, source, args, defaultCurrencyIndex = 1 }) {
-  const parts = args.split(/\s+/).filter(Boolean);
+  const parts = String(args ?? '').trim().split(/\s+/).filter(Boolean);
+  const rawCurrency = isInteraction
+    ? source.options?.getString?.('currency')
+    : parts[defaultCurrencyIndex];
+  const currency = rawCurrency && isCurrencyToken(rawCurrency)
+    ? normalizeCurrency(rawCurrency)
+    : GAME_CURRENCY;
   return {
     parts,
     bet: isInteraction ? source.options.getInteger('bet') : parseBet(parts[0]),
-    currency: GAME_CURRENCY
+    currency
   };
 }
 
@@ -602,23 +608,31 @@ export async function handleBlackjackButton(interaction, { client, config }) {
     } else if (action === 'stand') {
       hand.done = true;
     } else if (action === 'double') {
-      if (hand.cards.length !== 2 || hand.didDouble || player.balanceAfterReserved < hand.bet) {
+      if (hand.cards.length !== 2 || hand.didDouble) {
         await interaction.reply({ content: 'Cannot double this hand.', ephemeral: true });
         return;
       }
-      player.balanceAfterReserved -= hand.bet;
-      await client.stateStore.adjustBalance(session.guildId, player.userId, session.currency, -hand.bet);
+      const debit = await client.stateStore.tryDebitBalance(session.guildId, player.userId, session.currency, hand.bet);
+      if (!debit.ok) {
+        await interaction.reply({ content: 'Cannot double this hand: insufficient balance.', ephemeral: true });
+        return;
+      }
+      player.balanceAfterReserved = debit.balance[session.currency] ?? Math.max(0, (player.balanceAfterReserved ?? 0) - hand.bet);
       hand.bet *= 2;
       hand.didDouble = true;
       hand.cards.push(session.deck.pop());
       hand.done = true;
     } else if (action === 'split') {
-      if (player.hands.length >= 2 || !isPair(hand.cards) || player.balanceAfterReserved < hand.bet) {
+      if (player.hands.length >= 2 || !isPair(hand.cards)) {
         await interaction.reply({ content: 'Cannot split this hand.', ephemeral: true });
         return;
       }
-      player.balanceAfterReserved -= hand.bet;
-      await client.stateStore.adjustBalance(session.guildId, player.userId, session.currency, -hand.bet);
+      const debit = await client.stateStore.tryDebitBalance(session.guildId, player.userId, session.currency, hand.bet);
+      if (!debit.ok) {
+        await interaction.reply({ content: 'Cannot split this hand: insufficient balance.', ephemeral: true });
+        return;
+      }
+      player.balanceAfterReserved = debit.balance[session.currency] ?? Math.max(0, (player.balanceAfterReserved ?? 0) - hand.bet);
       const secondCard = hand.cards.pop();
       hand.cards.push(session.deck.pop());
       player.hands.splice(player.activeHandIndex + 1, 0, {

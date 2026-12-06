@@ -6,7 +6,7 @@ import DataSlab from '../../../shared/primitives/DataSlab.jsx';
 import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
 import { useGuild } from '../hooks/useGuild.js';
 import { useAnalytics } from '../hooks/useAnalytics.js';
-import { RefreshCw, TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { RefreshCw, TrendingUp, TrendingDown, Minus, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 
 function BarChart({ data, color = 'var(--accent)', labelKey = 'date', valueKey = 'count' }) {
@@ -100,11 +100,15 @@ export default function AnalyticsPage() {
     setRange,
     data,
     loading,
+    isError,
+    error,
     refetch
   } = useAnalytics(selectedGuild?.id);
   const { t } = useLanguage();
 
-  if (loading || !data) {
+  const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
+
+  if (loading) {
     return (
       <div style={{ padding: 'var(--space-10)', textAlign: 'center', fontFamily: 'var(--font-mono)' }}>
         {t("QUERYING SERVICE TELEMETRY DATABASE...")}
@@ -112,11 +116,67 @@ export default function AnalyticsPage() {
     );
   }
 
-  const { summary, commandsChart, topCommands, activeHours } = data;
+  if (isError || !data) {
+    return (
+      <Workspace>
+        <HeaderZone
+          title={serverName ? `${serverName} // OPERATIONAL TELEMETRY LOGS` : 'OPERATIONAL TELEMETRY LOGS'}
+          subtitle={t("Historical execution statistics, user interaction profiles, and network query traffic load.")}
+          actions={
+            <button
+              className="btn btn--secondary"
+              onClick={() => refetch()}
+              style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}
+            >
+              <RefreshCw size={12} /> {t("REQUERY")}
+            </button>
+          }
+        />
+        <Panel title={t("ANALYTICS TELEMETRY ERROR")} accent>
+          <div style={{
+            border: '1px solid var(--red)',
+            backgroundColor: 'var(--red-dim)',
+            padding: 'var(--space-5)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--space-4)',
+            fontFamily: 'var(--font-mono)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
+              <AlertTriangle size={20} />
+              <span>{t("ANALYTICS TELEMETRY ERROR")}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-1)', lineHeight: 1.6 }}>
+              {error || t("Failed to load analytics telemetry.")}
+            </p>
+            <div>
+              <button
+                className="btn btn--primary"
+                onClick={() => refetch()}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)' }}
+              >
+                <RefreshCw size={12} /> {t("RETRY")}
+              </button>
+            </div>
+          </div>
+        </Panel>
+      </Workspace>
+    );
+  }
+
+  const summary = data?.summary ?? {};
+  const commandsChart = Array.isArray(data?.commandsChart) ? data.commandsChart : [];
+  const topCommands = Array.isArray(data?.topCommands) ? data.topCommands : [];
+  const activeHours = Array.isArray(data?.activeHours) ? data.activeHours : [];
+
+  const hasCommandsData = commandsChart.length > 0 && commandsChart.some(d => (d?.count ?? 0) > 0);
+  const hasActiveHoursData = activeHours.length > 0 && activeHours.some(h => (h?.users ?? 0) > 0);
 
   const renderKpiDelta = (delta) => {
-    const isUp = delta > 0;
-    const isFlat = delta === 0;
+    const num = Number(delta ?? 0);
+    const safeDelta = Number.isFinite(num) ? num : 0;
+    const isUp = safeDelta > 0;
+    const isFlat = safeDelta === 0;
     const color = isFlat ? 'var(--text-3)' : isUp ? 'var(--green)' : 'var(--red)';
     const Icon = isFlat ? Minus : isUp ? TrendingUp : TrendingDown;
 
@@ -130,12 +190,10 @@ export default function AnalyticsPage() {
         color 
       }}>
         <Icon size={12} />
-        {isFlat ? '—' : `${isUp ? '+' : ''}${delta.toFixed(1)}%`}
+        {isFlat ? '—' : `${isUp ? '+' : ''}${safeDelta.toFixed(1)}%`}
       </span>
     );
   };
-
-  const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
     <Workspace>
@@ -177,23 +235,23 @@ export default function AnalyticsPage() {
       <StatusZone>
         <KpiTile 
           label={t("Commands Executed")} 
-          value={summary.commandsExecuted.value.toLocaleString('vi-VN')} 
-          sub={renderKpiDelta(summary.commandsExecuted.delta)}
+          value={(summary?.commandsExecuted?.value ?? 0).toLocaleString('vi-VN')} 
+          sub={renderKpiDelta(summary?.commandsExecuted?.delta)}
         />
         <KpiTile 
           label={t("Active Users Metric")} 
-          value={summary.activeUsers.value.toLocaleString('vi-VN')} 
-          sub={renderKpiDelta(summary.activeUsers.delta)}
+          value={(summary?.activeUsers?.value ?? 0).toLocaleString('vi-VN')} 
+          sub={renderKpiDelta(summary?.activeUsers?.delta)}
         />
         <KpiTile 
           label={t("Ledger Transactions")} 
-          value={summary.economyTransactions.value.toLocaleString('vi-VN')} 
-          sub={renderKpiDelta(summary.economyTransactions.delta)}
+          value={(summary?.economyTransactions?.value ?? 0).toLocaleString('vi-VN')} 
+          sub={renderKpiDelta(summary?.economyTransactions?.delta)}
         />
         <KpiTile 
           label={t("Moderation Actions")} 
-          value={summary.moderationActions.value.toLocaleString('vi-VN')} 
-          sub={renderKpiDelta(summary.moderationActions.delta)}
+          value={(summary?.moderationActions?.value ?? 0).toLocaleString('vi-VN')} 
+          sub={renderKpiDelta(summary?.moderationActions?.delta)}
         />
       </StatusZone>
 
@@ -202,34 +260,54 @@ export default function AnalyticsPage() {
         {/* Core Command Load Chart */}
         <Panel title={t("HISTORICAL COMMAND LOAD DISTRIBUTION")} accent className={highlight === 'metrics' ? 'flash-target' : ''}>
           <div style={{ padding: 'var(--space-4) 0' }}>
-            <BarChart data={commandsChart} />
+            {hasCommandsData ? (
+              <BarChart data={commandsChart} />
+            ) : (
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>
+                {t("[ NO COMMAND EXECUTION DATA IN SELECTED RANGE ]")}
+              </div>
+            )}
           </div>
         </Panel>
 
         {/* Top Commands list */}
         <Panel title={t("TOP COMMAND SIGNALS")} accent>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-            {topCommands.map((cmd, i) => (
-              <DataSlab
-                key={cmd.name}
-                label={cmd.name}
-                value={`${cmd.count} EXEC`}
-                sub={`RANK_#0${i + 1}`}
-                highlight={i === 0}
-              />
-            ))}
+            {topCommands.length === 0 ? (
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>
+                {t("[ NO COMMAND SIGNALS RECORDED ]")}
+              </div>
+            ) : (
+              topCommands.map((cmd, i) => (
+                <DataSlab
+                  key={cmd.name}
+                  label={cmd.name}
+                  value={`${cmd.count} EXEC`}
+                  sub={`RANK_#0${i + 1}`}
+                  highlight={i === 0}
+                />
+              ))
+            )}
           </div>
         </Panel>
 
         {/* Heatmap active hours */}
         <Panel title={t("DAILY ENGAGEMENT PROFILE LOGS")} accent className={highlight === 'traffic' ? 'flash-target' : ''}>
-          <HeatmapRow data={activeHours} />
-          {/* Heatmap hours label */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-3)' }}>
-            {activeHours.filter((_, i) => i % 3 === 0).map(h => (
-              <span key={h.hour}>{h.hour}</span>
-            ))}
-          </div>
+          {hasActiveHoursData ? (
+            <>
+              <HeatmapRow data={activeHours} />
+              {/* Heatmap hours label */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-3)' }}>
+                {activeHours.filter((_, i) => i % 3 === 0).map(h => (
+                  <span key={h.hour}>{h.hour}</span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>
+              {t("[ NO HOURLY ENGAGEMENT DATA RECORDED ]")}
+            </div>
+          )}
         </Panel>
       </MasonryGrid>
     </Workspace>

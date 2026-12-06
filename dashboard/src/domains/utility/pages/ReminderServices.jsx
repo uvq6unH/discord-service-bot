@@ -317,8 +317,8 @@ function ReminderItemRow({ reminder, channels, members, roles, onUpdate, onRemov
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     onError={(e) => {
                       e.currentTarget.style.display = 'none';
-                      if (e.currentTarget.parentNode) {
-                        e.currentTarget.parentNode.innerHTML = '<span style="font-size: 10px; color: var(--red); font-family: var(--font-mono);">Failed</span>';
+                      if (e.currentTarget.parentElement) {
+                        e.currentTarget.parentElement.innerHTML = '<span style="font-size: 10px; color: var(--red); font-family: var(--font-mono);">Failed</span>';
                       }
                     }}
                   />

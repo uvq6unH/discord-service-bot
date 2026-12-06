@@ -103,11 +103,10 @@ describe('Express Server & API Routes (src/server.js)', () => {
     }
   });
 
-  async function startServer({ botClient = null } = {}) {
+  async function startServer() {
     const app = createServer({
       configStore: mockConfigStore,
       stateStore: mockStateStore,
-      botClient,
       redis: mockRedis,
     });
 
@@ -128,7 +127,6 @@ describe('Express Server & API Routes (src/server.js)', () => {
       createServer({
         configStore: mockConfigStore,
         stateStore: mockStateStore,
-        botClient: null,
         redis: mockRedis,
       })
     ).toThrow(/SESSION_SECRET is required/);
@@ -190,9 +188,9 @@ describe('Express Server & API Routes (src/server.js)', () => {
     expect(data.error).toContain('snowflake');
   });
 
-  it('returns HTTP 503 on cold cache miss when botClient is null (Split Mode)', async () => {
+  it('returns HTTP 503 on cold cache miss (Split Mode)', async () => {
     seedSession();
-    await startServer({ botClient: null });
+    await startServer();
 
     // Redis cache does not have guild_cache:987654321098765432
     const res = await fetch(`${baseUrl}/api/guild-data?guildId=${TEST_GUILD_ID}`, {
@@ -215,7 +213,7 @@ describe('Express Server & API Routes (src/server.js)', () => {
     redisStore.set(`guild_cache:${TEST_GUILD_ID}`, JSON.stringify(cachedMeta));
     seedSession();
 
-    await startServer({ botClient: null });
+    await startServer();
 
     const res = await fetch(`${baseUrl}/api/guild-data?guildId=${TEST_GUILD_ID}`, {
       headers: { Cookie: getAuthCookie() },

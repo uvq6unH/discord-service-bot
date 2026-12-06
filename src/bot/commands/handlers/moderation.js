@@ -61,9 +61,20 @@ export async function handleModeration(ctx) {
     const target = targetUser
       ? { user: targetUser, member: await guild.members.fetch(targetUser.id).catch(() => null) }
       : await resolveMentionedUser(client, guild, args, user);
+    const cleanedArgs = isInteraction
+      ? ''
+      : args
+          .replace(/<@!?\d{17,20}>/g, '')
+          .replace(target.user?.id ? new RegExp(`(?:^|\\s)${target.user.id}(?=\\s|$)`, 'g') : /(?!)/, ' ')
+          .trim();
+    const minutesMatch = (!isInteraction && command.type === 'timeout')
+      ? cleanedArgs.match(/\b(\d+)\b/)
+      : null;
     const reason = isInteraction
       ? source.options.getString('reason') ?? 'No reason provided'
-      : args.replace(/<@!?\d{17,20}>/, '').replace(/\b\d+\b/, '').trim() || 'No reason provided';
+      : (minutesMatch
+        ? cleanedArgs.replace(minutesMatch[0], '').replace(/\s+/g, ' ').trim()
+        : cleanedArgs) || 'No reason provided';
 
     if (!target.member && command.type !== 'warn') {
       return reply(isInteraction ? { content: 'Target member not found.', ephemeral: true } : 'Target member not found.');
@@ -101,7 +112,7 @@ export async function handleModeration(ctx) {
       if (!guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
         return reply(isInteraction ? { content: 'Bot needs Moderate Members permission.', ephemeral: true } : 'Bot needs Moderate Members permission.');
       }
-      const minutes = isInteraction ? source.options.getInteger('minutes') : Number.parseInt(args.match(/\b\d+\b/)?.[0] ?? '10', 10);
+      const minutes = isInteraction ? source.options.getInteger('minutes') : Number.parseInt(minutesMatch?.[1] ?? '10', 10);
       await target.member.timeout(Math.min(minutes, 10080) * 60 * 1000, reason);
       const content = command.response
         .replaceAll('{target}', `<@${target.user.id}>`)

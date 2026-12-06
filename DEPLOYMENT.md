@@ -30,10 +30,10 @@
 
 **Chức năng:**
 - Kết nối Discord Gateway (slash commands, messages, interactions)
-- Lavalink Multi-Node Pool (music)
+- Lavalink v4 client (`main` / `local` node từ `LAVALINK_HOST`)
 - Ghi `guild_cache` vào Redis
-- Tiêu thụ sự kiện liên tiến trình từ `event_queue` thời gian thực (`BLPOP` / Fast-drain 0ms latency)
-- Ghi `heartbeat:bot` mỗi 30 s
+- Tiêu thụ sự kiện liên tiến trình từ `event_queue` trên Redis (`rpush` / `lpop` + `event_queue:signal`)
+- Ghi `heartbeat:bot` mỗi `300 s` (TTL `600 s`)
 
 **Environment variables:**
 
@@ -62,7 +62,7 @@
 - Phục vụ React SPA Frontend
 - REST API Server (`/api/config`, `/api/guilds/:id/audit-logs`, `/api/guilds/:id/command-toggle`, `/api/slash-sync`)
 - Discord OAuth2 Login (`/auth/login`, `/auth/callback`)
-- Ghi `heartbeat:dashboard` mỗi 30 s
+- Ghi `heartbeat:dashboard` mỗi `300 s` (TTL `600 s`)
 
 **Environment variables:**
 
@@ -85,13 +85,13 @@
 
 1. **Tài khoản Render A (`discord-bot`)**:
    - Web Service Name: `discord-bot`
-   - Build Command: `pnpm install --no-frozen-lockfile`
+   - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile`
    - Start Command: `node src/index.bot.js`
    - Bind Port: `10000`
 
 2. **Tài khoản Render B (`discord-dashboard`)**:
    - Web Service Name: `discord-dashboard`
-   - Build Command: `pnpm install --no-frozen-lockfile && pnpm build:ui`
+   - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile && pnpm build:ui`
    - Start Command: `node src/index.server.js`
    - Bind Port: `10000`
 
@@ -101,14 +101,12 @@
 
 ---
 
-## Lavalink Multi-Node Failover
+## Lavalink Configuration
 
-Hệ thống tự động sử dụng mảng Node Pool:
-1. `main` (Cấu hình từ biến môi trường `LAVALINK_HOST`)
-2. `public-darren` (`lavalink.darrennathanael.com:443`, secure: true)
-3. `public-jirayu` (`lavalink.jirayu.net:13592`, secure: false)
-
-Nếu Node chính bị lỗi `403 Forbidden` hoặc ngắt kết nối, `lavalink-client` v2 sẽ tự động Failover sang Node dự phòng đang hoạt động.
+Hệ thống cấu hình 1 node trong `buildNodeConfigs()` (`src/bot/music/lavalink.js`):
+- Nếu `LAVALINK_HOST` được thiết lập (khác `localhost`), kết nối node `main` (`LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE`).
+- Nếu chưa thiết lập `LAVALINK_HOST`, mặc định dùng `local` (`localhost:2333`).
+- Thử kết nối lại với `retryAmount: 5`, `retryDelay: 10000ms`.
 
 ---
 

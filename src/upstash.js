@@ -12,6 +12,40 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const DETERMINISTIC_REDIS_ERROR = /^(?:ERR|WRONGTYPE|NOSCRIPT|CROSSSLOT|NOPERM|WRONGPASS|NOAUTH|READONLY)\b/i;
+
+function isDeterministicError(err) {
+  if (!err) return false;
+  if (typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 429) {
+    return true;
+  }
+  return DETERMINISTIC_REDIS_ERROR.test(String(err.message ?? ''));
+}
+
+async function parseUpstashResponse(res) {
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        const err = new Error(`Upstash HTTP ${res.status} ${res.statusText}`);
+        err.status = res.status;
+        throw err;
+      }
+      throw new Error('Invalid JSON response from Upstash');
+    }
+  }
+  if (!res.ok) {
+    const msg = (data && !Array.isArray(data) && data.error) ? data.error : `Upstash HTTP ${res.status} ${res.statusText}`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 export class UpstashClient {
   constructor(url, token) {
     this.url = url.replace(/\/$/, '');
@@ -33,11 +67,11 @@ export class UpstashClient {
         signal: controller.signal,
       });
 
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      return data.result;
+      const data = await parseUpstashResponse(res);
+      if (data?.error) throw new Error(data.error);
+      return data?.result;
     } catch (err) {
-      if (retries > 0) {
+      if (retries > 0 && !isDeterministicError(err)) {
         const attempt = MAX_RETRIES - retries; // 0-based: 0, 1 (MAX_RETRIES=2 → tối đa 2 lần retry)
         const delay = 200 * Math.pow(2, attempt); // 200ms (attempt=0) → 400ms (attempt=1)
         await sleep(delay);
@@ -64,13 +98,13 @@ export class UpstashClient {
         signal: controller.signal,
       });
 
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      const data = await parseUpstashResponse(res);
+      if (data && !Array.isArray(data) && data.error) throw new Error(data.error);
       const failed = Array.isArray(data) ? data.find((item) => item?.error) : null;
       if (failed) throw new Error(failed.error);
       return data;
     } catch (err) {
-      if (retries > 0) {
+      if (retries > 0 && !isDeterministicError(err)) {
         const attempt = MAX_RETRIES - retries; // 0-based: 0, 1 (MAX_RETRIES=2 → tối đa 2 lần retry)
         const delay = 200 * Math.pow(2, attempt); // 200ms (attempt=0) → 400ms (attempt=1)
         await sleep(delay);

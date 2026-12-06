@@ -6,6 +6,8 @@ import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useLocation } from 'react-router-dom';
 import { Search, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { apiFetch } from '../../../api.js';
+import PermissionGuard from '../components/PermissionGuard.jsx';
 
 function AuditLogRow({ log }) {
   const { action, user, timestamp, details } = log;
@@ -136,7 +138,7 @@ function AuditLogRow({ log }) {
     if (!iso) return '';
     try {
       const d = new Date(iso);
-      const diffSec = Math.floor((new Date() - d) / 1000);
+      const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
       if (diffSec < 30) return 'vừa xong';
       if (diffSec < 60) return `${diffSec}s trước`;
       const diffMin = Math.floor(diffSec / 60);
@@ -157,7 +159,7 @@ function AuditLogRow({ log }) {
       style={{
         display: 'flex',
         alignItems: 'center',
-        justify: 'space-between',
+        justifyContent: 'space-between',
         padding: '12px 16px',
         backgroundColor: 'var(--surface-1)',
         border: '1px solid var(--border)',
@@ -208,32 +210,34 @@ function AuditLogRow({ log }) {
 }
 
 export default function AuditLogsPage() {
-  const { config, updateConfig, guildData, selectedGuild } = useGuild();
+  const { config, updateConfig, guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const location = useLocation();
   const highlight = location.state?.highlight;
   const { t } = useLanguage();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [logsError, setLogsError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
 
   const textChannels = (guildData?.channels || []).filter(c => c.type === 0);
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
-  const fetchLogs = () => {
+  const fetchLogs = async () => {
     if (!selectedGuild?.id) return;
     setLoading(true);
-    fetch(`/api/guilds/${selectedGuild.id}/audit-logs`)
-      .then(res => res.json())
-      .then(data => {
-        setLogs(data.logs || []);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error('[audit-logs] Failed to fetch:', err);
-        setLogs([]);
-        setLoading(false);
-      });
+    setLogsError(null);
+    try {
+      const res = await apiFetch(`/api/guilds/${selectedGuild.id}/audit-logs`);
+      const data = await res.json();
+      setLogs(data.logs || []);
+    } catch (err) {
+      console.error('[audit-logs] Failed to fetch:', err);
+      setLogs([]);
+      setLogsError(err?.message || 'Failed to load audit logs');
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -255,7 +259,8 @@ export default function AuditLogsPage() {
   }, [logs, searchQuery, actionFilter]);
 
   return (
-    <Workspace>
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin', 'moderator']}>
+      <Workspace>
       {/* 1. Header Zone */}
       <HeaderZone
         title={serverName ? `${serverName} // AUDIT LOGS` : 'AUDIT LOGS'}
@@ -355,6 +360,10 @@ export default function AuditLogsPage() {
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
                 {t("LOADING AUDIT LOGS BUFFER...")}
               </div>
+            ) : logsError ? (
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--red)', border: '1px solid var(--red)', backgroundColor: 'var(--red-dim)' }}>
+                ✖ {logsError}
+              </div>
             ) : filteredLogs.length === 0 ? (
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
                 {searchQuery ? '[ KHÔNG THẤY KẾT QUẢ TÌM KIẾM ]' : t("[ NO AUDIT RECORDS FOUND ]")}
@@ -369,6 +378,7 @@ export default function AuditLogsPage() {
           </Panel>
       </MasonryGrid>
     </Workspace>
+    </PermissionGuard>
   );
 }
 

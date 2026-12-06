@@ -10,28 +10,24 @@ export const groupMap = {
   ping: 'core',
   help: 'core',
   config: 'core',
-  system: 'core',
 
-  // Utility & Reminders Domain
-  info: 'utility',
+  // Utility & Tools Domain
   server: 'utility',
   user: 'utility',
   avatar: 'utility',
   say: 'utility',
   announce: 'utility',
-  embed: 'utility',
-  poll: 'utility',
+  translate: 'utility',
+  duolingo: 'utility',
+  counters: 'utility',
   custom: 'utility',
   remind: 'utility',
-  reminders: 'utility',
 
   // Moderation Domain
   warn: 'moderation',
   kick: 'moderation',
   ban: 'moderation',
   timeout: 'moderation',
-  mute: 'moderation',
-  unmute: 'moderation',
   purge: 'moderation',
   warnings: 'moderation',
   clearwarns: 'moderation',
@@ -41,14 +37,10 @@ export const groupMap = {
   // Members & XP Levels Domain
   rank: 'levels',
   leaderboard: 'levels',
-  profile: 'levels',
-  roles: 'levels',
 
   // Economy & Minigames Domain
   balance: 'economy',
   daily: 'economy',
-  pay: 'economy',
-  work: 'economy',
   economyleaderboard: 'economy',
   ecoadd: 'economy',
   ecoset: 'economy',
@@ -74,6 +66,7 @@ export const groupMap = {
   tftmatch: 'riot',
   tftlink: 'riot',
   tftunlink: 'riot',
+  lolquiz: 'riot',
   esports: 'riot',
   lck: 'riot',
   lcp: 'riot',
@@ -85,62 +78,75 @@ export const groupMap = {
   play: 'music',
   skip: 'music',
   stop: 'music',
-  queue: 'music',
-  volume: 'music',
-  nowplaying: 'music',
   pause: 'music',
   resume: 'music',
-  tempvc: 'music',
-
-  // AI Domain
-  ask: 'ai',
-  ai: 'ai',
-  draw: 'ai'
+  loop: 'music',
+  queue: 'music',
+  np: 'music',
+  nowplaying: 'music',
+  volume: 'music',
+  remove: 'music',
+  autoplay: 'music',
+  musicplay: 'music',
+  musicskip: 'music',
+  musicstop: 'music',
+  musicpause: 'music',
+  musicresume: 'music',
+  musicloop: 'music',
+  musicqueue: 'music',
+  musicnp: 'music',
+  musicvolume: 'music',
+  musicremove: 'music',
+  musicautoplay: 'music',
+  voice: 'music',
+  setup: 'music'
 };
 
 const groupMetadata = {
   core: {
     title: '⚙️ ║ HỆ THỐNG BOT & CƠ BẢN',
-    description: 'Các lệnh kiểm tra cấu hình hệ thống, độ trễ ping và trạng thái máy chủ.'
+    description: 'Các lệnh kiểm tra cấu hình hệ thống, độ trễ ping và bảng hướng dẫn.'
   },
   utility: {
-    title: '🛠️ ║ TIỆN ÍCH & NHẮC NHỞ',
-    description: 'Các lệnh công cụ máy chủ, gửi thông báo, tạo Embed, thông tin thành viên và đặt hẹn giờ nhắc nhở tự động.'
+    title: '🛠️ ║ TIỆN ÍCH & HỌC TẬP',
+    description: 'Các lệnh công cụ máy chủ, gửi thông báo, dịch thuật, Duolingo, Counters và lệnh Custom.'
   },
   moderation: {
     title: '🛡️ ║ QUẢN LÝ & KIỂM DUYỆT',
-    description: 'Các lệnh cấm, kích, dọn dẹp tin nhắn, cảnh cáo thành viên và cài đặt bảng Self-Role.'
+    description: 'Các lệnh cấm, kích, dọn dẹp tin nhắn, cảnh cáo thành viên, Ticket và Self-Role.'
   },
   levels: {
     title: '👤 ║ THÀNH VIÊN & CẤP ĐỘ',
-    description: 'Các lệnh xem thẻ thông tin cá nhân, cấp độ kinh nghiệm (XP) và bảng xếp hạng thành viên.'
+    description: 'Các lệnh xem cấp độ kinh nghiệm (XP) và bảng xếp hạng thành viên.'
   },
   economy: {
     title: '💰 ║ KINH TẾ & TRÒ CHƠI',
-    description: 'Các lệnh ví tiền, điểm danh hàng ngày, chuyển tiền và mini-games (Blackjack, Poker, Slots, Coinflip).'
+    description: 'Các lệnh ví tiền, điểm danh hàng ngày và mini-games (Blackjack, Poker, Slots, Coinflip, Dice).'
   },
   riot: {
     title: '⚔️ ║ LEAGUE OF LEGENDS & ESPORTS',
-    description: 'Tra cứu lịch sử đấu LoL/ĐTCL, thông tin tướng, bảng ngọc và cập nhật lịch thi đấu LCK, LCP, Worlds, MSI.'
+    description: 'Tra cứu lịch sử đấu LoL/ĐTCL, thông tin tướng, bảng ngọc, LoL Quiz và lịch thi đấu Esports.'
   },
   music: {
     title: '🎶 ║ ÂM NHẠC & KÊNH THOẠI',
-    description: 'Các lệnh phát nhạc trực tiếp (YouTube, Spotify, Soundcloud) và tạo kênh voice tự động VoiceMaster.'
-  },
-  ai: {
-    title: '🤖 ║ TRỢ LÝ TRÍ TUỆ AI',
-    description: 'Các lệnh trò chuyện với trí tuệ nhân tạo Gemini AI và tạo hình ảnh tự động.'
+    description: 'Các lệnh phát nhạc trực tiếp (Lavalink) và tạo kênh voice tự động VoiceMaster.'
   }
 };
 
 export async function buildHelpPayload(client, config, guild, userId, selectedGroup = null) {
-  const guildCommands = await guild.commands.fetch().catch(() => new Map());
+  const [guildCommands, appCommands] = await Promise.all([
+    guild?.commands?.fetch?.().catch(() => new Map()) ?? new Map(),
+    client?.application?.commands?.fetch?.().catch(() => new Map()) ?? new Map(),
+  ]);
   const cmdMap = new Map();
-  for (const cmd of guildCommands.values()) {
+  for (const cmd of appCommands?.values?.() || []) {
+    cmdMap.set(cmd.name, cmd.id);
+  }
+  for (const cmd of guildCommands?.values?.() || []) {
     cmdMap.set(cmd.name, cmd.id);
   }
 
-  const prefix = config.prefix || '/';
+  const prefix = config.prefix || '!';
 
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId(`help_select:${userId}`)
@@ -149,51 +155,45 @@ export async function buildHelpPayload(client, config, guild, userId, selectedGr
       new StringSelectMenuOptionBuilder()
         .setLabel('Hệ Thống Bot & Cơ Bản')
         .setValue('help_group:core')
-        .setDescription('Lệnh cấu hình, ping, trạng thái bot')
+        .setDescription('Lệnh cấu hình, ping, hướng dẫn bot')
         .setEmoji('⚙️')
         .setDefault(selectedGroup === 'core'),
       new StringSelectMenuOptionBuilder()
-        .setLabel('Tiện Ích & Nhắc Nhở')
+        .setLabel('Tiện Ích & Học Tập')
         .setValue('help_group:utility')
-        .setDescription('Lệnh thông báo, Embed, hẹn giờ nhắc nhở')
+        .setDescription('Thông báo, dịch thuật, Duolingo, Counters, Custom')
         .setEmoji('🛠️')
         .setDefault(selectedGroup === 'utility'),
       new StringSelectMenuOptionBuilder()
         .setLabel('Quản Lý & Kiểm Duyệt')
         .setValue('help_group:moderation')
-        .setDescription('Ban, kick, dọn tin nhắn, cảnh cáo, self-role')
+        .setDescription('Ban, kick, dọn tin nhắn, cảnh cáo, Ticket & Self-Role')
         .setEmoji('🛡️')
         .setDefault(selectedGroup === 'moderation'),
       new StringSelectMenuOptionBuilder()
         .setLabel('Thành Viên & Cấp Độ')
         .setValue('help_group:levels')
-        .setDescription('Hồ sơ cá nhân, cấp độ XP, bảng xếp hạng')
+        .setDescription('Cấp độ XP, bảng xếp hạng thành viên')
         .setEmoji('👤')
         .setDefault(selectedGroup === 'levels'),
       new StringSelectMenuOptionBuilder()
         .setLabel('Kinh Tế & Trò Chơi')
         .setValue('help_group:economy')
-        .setDescription('Ví tiền, điểm danh, Blackjack, Poker, Slots')
+        .setDescription('Ví tiền, điểm danh, Blackjack, Poker, Slots, Dice')
         .setEmoji('💰')
         .setDefault(selectedGroup === 'economy'),
       new StringSelectMenuOptionBuilder()
         .setLabel('League of Legends & Esports')
         .setValue('help_group:riot')
-        .setDescription('Tra cứu LoL, ĐTCL, lịch thi đấu LCK, LCP, Worlds')
+        .setDescription('Tra cứu LoL/ĐTCL, LoL Quiz, lịch thi đấu Esports')
         .setEmoji('⚔️')
         .setDefault(selectedGroup === 'riot'),
       new StringSelectMenuOptionBuilder()
         .setLabel('Âm Nhạc & Kênh Thoại')
         .setValue('help_group:music')
-        .setDescription('Phát nhạc High Quality, kênh voice tự động')
+        .setDescription('Phát nhạc Lavalink, kênh voice tự động VoiceMaster')
         .setEmoji('🎶')
-        .setDefault(selectedGroup === 'music'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Trợ Lý Trí Tuệ AI')
-        .setValue('help_group:ai')
-        .setDescription('Trò chuyện AI Gemini, tạo hình ảnh')
-        .setEmoji('🤖')
-        .setDefault(selectedGroup === 'ai')
+        .setDefault(selectedGroup === 'music')
     );
 
   const row = new ActionRowBuilder().addComponents(selectMenu);
@@ -209,20 +209,22 @@ export async function buildHelpPayload(client, config, guild, userId, selectedGr
         `✦ ───────────────────────────── ✦\n` +
         `### 📌 **DANH MỤC CÂU LỆNH HỆ THỐNG:**\n` +
         `• ⚙️ **Hệ Thống Bot & Cơ Bản**: Cấu hình, ping, độ trễ hệ thống.\n` +
-        `• 🛠️ **Tiện Ích & Nhắc Nhở**: Thông báo, Embed, đặt lịch hẹn giờ.\n` +
-        `• 🛡️ **Quản Lý & Kiểm Duyệt**: Ban, kick, dọn tin nhắn, cảnh cáo, self-role.\n` +
-        `• 👤 **Thành Viên & Cấp Độ**: Thẻ cá nhân, bảng xếp hạng XP, danh sách vai trò.\n` +
-        `• 💰 **Kinh Tế & Trò Chơi**: Ví tiền, điểm danh, Blackjack, Poker, Slots.\n` +
-        `• ⚔️ **League of Legends & Esports**: Tra cứu LoL/ĐTCL, lịch đấu LCK, LCP, Worlds.\n` +
-        `• 🎶 **Âm Nhạc & Kênh Thoại**: Phát nhạc YouTube/Spotify, kênh voice tự động.\n` +
-        `• 🤖 **Trợ Lý Trí Tuệ AI**: Trò chuyện Gemini AI, vẽ hình ảnh.\n` +
+        `• 🛠️ **Tiện Ích & Học Tập**: Thông báo, dịch thuật, Duolingo, Counters, Custom.\n` +
+        `• 🛡️ **Quản Lý & Kiểm Duyệt**: Ban, kick, dọn tin nhắn, cảnh cáo, Ticket & Self-Role.\n` +
+        `• 👤 **Thành Viên & Cấp Độ**: Cấp độ XP, bảng xếp hạng thành viên.\n` +
+        `• 💰 **Kinh Tế & Trò Chơi**: Ví tiền, điểm danh, Blackjack, Poker, Slots, Dice.\n` +
+        `• ⚔️ **League of Legends & Esports**: Tra cứu LoL/ĐTCL, LoL Quiz, lịch đấu Esports.\n` +
+        `• 🎶 **Âm Nhạc & Kênh Thoại**: Phát nhạc Lavalink, kênh voice tự động VoiceMaster.\n` +
         `✦ ───────────────────────────── ✦`
       )
       .setFooter({ text: '💡 Vui lòng sử dụng trình đơn Select Menu bên dưới để chọn nhóm câu lệnh' })
       .setTimestamp();
   } else {
     const meta = groupMetadata[selectedGroup] || groupMetadata.core;
-    const groupCommands = (config.commands || []).filter((cmd) => cmd.enabled && groupMap[cmd.type] === selectedGroup);
+    const disabledSet = new Set((config.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()));
+    const groupCommands = (config.commands || []).filter(
+      (cmd) => cmd.enabled && !disabledSet.has(cmd.name) && (groupMap[cmd.type] === selectedGroup || groupMap[cmd.name] === selectedGroup)
+    );
 
     embed.setTitle(meta.title)
       .setDescription(
@@ -231,9 +233,11 @@ export async function buildHelpPayload(client, config, guild, userId, selectedGr
         (groupCommands.length ? '' : '*Chưa có câu lệnh nào được bật trong nhóm này.*')
       );
 
-    for (const cmd of groupCommands) {
+    for (const cmd of groupCommands.slice(0, 25)) {
       const isSlash = cmdMap.has(cmd.name);
-      const cmdDisplay = isSlash ? `</${cmd.name}:${cmdMap.get(cmd.name)}>` : `\`${prefix}${cmd.name}\``;
+      const isMusic = String(cmd.type || '').startsWith('music');
+      const cmdPrefix = isMusic ? `${config.musicPrefix || 'hb'} ` : prefix;
+      const cmdDisplay = isSlash ? `</${cmd.name}:${cmdMap.get(cmd.name)}>` : `\`${cmdPrefix}${cmd.name}\``;
       embed.addFields({
         name: `🔹 ${cmdDisplay}`,
         value: `> *${cmd.description || 'Không có mô tả.'}*`,

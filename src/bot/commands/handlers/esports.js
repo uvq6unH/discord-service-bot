@@ -2,10 +2,14 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'disc
 import { getEsportsSchedule, getAvailableLeagues } from '../../../esportsApi.js';
 
 export async function handleEsports(ctx) {
-  const { command, reply, args } = ctx;
+  const { command, reply, args, isInteraction, source } = ctx;
   if (!command || !['esports', 'lcs', 'lck', 'lcp', 'lpl', 'lec'].includes(command.name)) return undefined;
 
-  let leagueKey = args?.[0] || command.name;
+  const argList = Array.isArray(args)
+    ? args.map((a) => String(a).trim()).filter(Boolean)
+    : String(args || '').trim().split(/\s+/).filter(Boolean);
+  const slashLeague = isInteraction ? source?.options?.getString?.('league') : null;
+  let leagueKey = (slashLeague || argList[0] || command.name || 'lck').toLowerCase();
   if (leagueKey === 'esports') leagueKey = 'lck';
 
   const data = await getEsportsSchedule(leagueKey);
@@ -16,7 +20,7 @@ export async function handleEsports(ctx) {
     .setDescription(`Danh sách các trận đấu mới nhất của giải **${data.league.name}**:`)
     .setColor(0x0099FF)
     .setTimestamp()
-    .setFooter({ text: 'Riot Esports Official Schedule • uvq6unH Bot' });
+    .setFooter({ text: `Riot Esports Official Schedule • ${process.env.BOT_BRAND_NAME || 'Service Bot'}` });
 
   if (matches.length === 0) {
     embed.addFields({ name: '📭 Thông báo', value: 'Hiện chưa có lịch thi đấu mới cho giải đấu này.' });

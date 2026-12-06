@@ -1,4 +1,5 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { getDefaultDuolingoQuestions } from '../../../data/duolingo/defaultQuestions.js';
 
 const SUPPORTED_LANGUAGES = {
   ru: { name: 'Tiếng Nga (Russian)', emoji: '🇷🇺' },
@@ -21,7 +22,10 @@ function getPreviousDayKey(utcOffsetMinutes = 0) {
 }
 
 async function getRandomQuestionsSmart(stateStore, guildId, userId, lang, level, count = 5) {
-  const pool = await stateStore.getDuolingoQuestions(lang, level);
+  let pool = await stateStore.getDuolingoQuestions(lang, level);
+  if (!pool || pool.length === 0) {
+    pool = getDefaultDuolingoQuestions(lang, level);
+  }
   if (pool.length === 0) return [];
 
   // Get user's completed lessons history
@@ -278,7 +282,9 @@ export async function handleDuolingo(ctx) {
     }
   }
 
-  const config = client.configStore?.cache[guild.id] || {};
+  const config = (await client.configStore?.getGuildConfig?.(guild.id).catch(() => null))
+    || client.configStore?.cache?.[guild.id]
+    || {};
   const utcOffset = config.dailyResetUtcOffset || 0;
 
   // 1. Handle leaderboard action
@@ -298,6 +304,9 @@ export async function handleDuolingo(ctx) {
       return `${medal} <@${entry.userId}> - **${entry.xp} XP** (Streak: ${entry.streak} 🔥)`;
     }).join('\n');
 
+    if (desc.length > 4096) {
+      desc = desc.slice(0, 4093) + '...';
+    }
     embed.setDescription(desc);
     return reply({ embeds: [embed] });
   }
@@ -363,6 +372,9 @@ export async function handleDuolingo(ctx) {
       });
     }
 
+    if (desc.length > 4096) {
+      desc = desc.slice(0, 4093) + '...';
+    }
     embed.setDescription(desc);
     return reply({ embeds: [embed] });
   }
@@ -412,7 +424,9 @@ export async function handleDuolingoButton(interaction) {
   }
 
   const stateStore = interaction.client.stateStore;
-  const config = interaction.client.configStore?.cache[interaction.guildId] || {};
+  const config = (await interaction.client.configStore?.getGuildConfig?.(interaction.guildId).catch(() => null))
+    || interaction.client.configStore?.cache?.[interaction.guildId]
+    || {};
 
   await interaction.deferUpdate().catch(() => null);
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import DataSlab from '../../../shared/primitives/DataSlab.jsx';
@@ -7,7 +7,8 @@ import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
 import IMEInput from '../../../shared/primitives/IMEInput.jsx';
 import { useSystem } from '../hooks/useSystem.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
-import { RefreshCw } from 'lucide-react';
+import { useAuth } from '../../../app/providers/AuthProvider.jsx';
+import { RefreshCw, ShieldAlert, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import LiveConsole from '../components/LiveConsole.jsx';
 import UpstashMetrics from '../components/UpstashMetrics.jsx';
@@ -16,9 +17,13 @@ import { systemService } from '../services/system.service.js';
 
 export default function SystemPage() {
   const location = useLocation();
+  const navigate = useNavigate();
   const highlight = location.state?.highlight;
   const { config, selectedGuild } = useGuild();
-  const { status, loading, refetch } = useSystem(45000); // Poll every 45s
+  const { loading: authLoading, isBotAdmin } = useAuth() ?? {};
+  const { status, loading, isError, error, errorStatus, refetch } = useSystem(45000, {
+    enabled: !authLoading && Boolean(isBotAdmin),
+  });
   const { t } = useLanguage();
 
   const [presenceText, setPresenceText] = React.useState('');
@@ -58,11 +63,108 @@ export default function SystemPage() {
     }
   };
 
-  if (loading || !status) {
+  const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
+
+  if (authLoading) {
     return (
       <div style={{ padding: 'var(--space-10)', textAlign: 'center', fontFamily: 'var(--font-mono)' }}>
         {t("ESTABLISHING ENGINE CONNECTION TELEMETRY...")}
       </div>
+    );
+  }
+
+  if (!isBotAdmin || status?.isBotAdmin === false || errorStatus === 403) {
+    return (
+      <Workspace>
+        <HeaderZone
+          title={serverName ? `${serverName} // SYSTEM RUNTIME MONITOR` : 'SYSTEM RUNTIME MONITOR'}
+          subtitle={t("Real-time process load, microservices heartbeats, socket latencies, and transaction queues.")}
+        />
+        <Panel title={t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")} accent>
+          <div style={{
+            border: '1px solid var(--red)',
+            backgroundColor: 'var(--red-dim)',
+            padding: 'var(--space-5)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--space-4)',
+            fontFamily: 'var(--font-mono)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
+              <ShieldAlert size={20} />
+              <span>{t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-1)', lineHeight: 1.6 }}>
+              {t("This terminal exposes host process telemetry, Redis cluster credentials, and global bot presence controls reserved for designated bot administrators.")}
+            </p>
+            <div>
+              <button
+                className="btn btn--secondary"
+                onClick={() => navigate('/overview')}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)' }}
+              >
+                <ArrowLeft size={12} /> {t("BACK TO OVERVIEW")}
+              </button>
+            </div>
+          </div>
+        </Panel>
+      </Workspace>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div style={{ padding: 'var(--space-10)', textAlign: 'center', fontFamily: 'var(--font-mono)' }}>
+        {t("ESTABLISHING ENGINE CONNECTION TELEMETRY...")}
+      </div>
+    );
+  }
+
+  if (isError || !status) {
+    return (
+      <Workspace>
+        <HeaderZone
+          title={serverName ? `${serverName} // SYSTEM RUNTIME MONITOR` : 'SYSTEM RUNTIME MONITOR'}
+          subtitle={t("Real-time process load, microservices heartbeats, socket latencies, and transaction queues.")}
+          actions={
+            <button
+              className="btn btn--secondary"
+              onClick={() => refetch()}
+              style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}
+            >
+              <RefreshCw size={12} /> {t("SYNC")}
+            </button>
+          }
+        />
+        <Panel title={t("SYSTEM TELEMETRY ERROR")} accent>
+          <div style={{
+            border: '1px solid var(--red)',
+            backgroundColor: 'var(--red-dim)',
+            padding: 'var(--space-5)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--space-4)',
+            fontFamily: 'var(--font-mono)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
+              <AlertTriangle size={20} />
+              <span>{t("SYSTEM TELEMETRY ERROR")}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-1)', lineHeight: 1.6 }}>
+              {error || t("Failed to load system runtime telemetry.")}
+            </p>
+            <div>
+              <button
+                className="btn btn--primary"
+                onClick={() => refetch()}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)' }}
+              >
+                <RefreshCw size={12} /> {t("RETRY")}
+              </button>
+            </div>
+          </div>
+        </Panel>
+      </Workspace>
     );
   }
 
@@ -86,8 +188,6 @@ export default function SystemPage() {
     const mb = usedBytes / (1024 * 1024);
     return `${mb.toFixed(1)} MB`;
   };
-
-  const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
     <Workspace>

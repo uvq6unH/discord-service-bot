@@ -12,6 +12,24 @@ import {
 // ── In-memory store for temp voice channels ──────────────────────────────────
 const _tempChannels = new Map(); // channelId -> { ownerId, isLocked }
 
+export async function getTempChannelOwner(guildId, channelId, redis = null) {
+  const tracked = _tempChannels.get(channelId);
+  if (tracked?.ownerId) return tracked.ownerId;
+  if (redis && guildId && typeof redis.hget === 'function') {
+    const ownerId = await redis.hget(`guild:${guildId}:temp_vcs`, channelId).catch(() => null);
+    if (ownerId) return String(ownerId);
+  }
+  return null;
+}
+
+export async function setTempChannelOwner(guildId, channelId, ownerId, redis = null) {
+  const existing = _tempChannels.get(channelId) || { isLocked: false };
+  _tempChannels.set(channelId, { ...existing, ownerId });
+  if (redis && guildId && typeof redis.hset === 'function') {
+    await redis.hset(`guild:${guildId}:temp_vcs`, channelId, ownerId).catch(() => null);
+  }
+}
+
 /**
  * Build the VoiceMaster Control Panel embed + components.
  * Sent into the text chat area of every newly created temp voice channel.
@@ -53,17 +71,23 @@ export function buildControlPanel(channelId, ownerId) {
 
   const row1 = new ActionRowBuilder().addComponents(settingsMenu);
   const row2 = new ActionRowBuilder().addComponents(permissionsMenu);
-  const row3 = new ActionRowBuilder().addComponents(
+  const dashboardUrl = String(process.env.DASHBOARD_URL || '').trim();
+  const row3Buttons = [
     new ButtonBuilder()
       .setCustomId(`vm:refresh:${channelId}:${ownerId}`)
       .setLabel('Load Settings')
       .setEmoji('🔄')
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setLabel('Dashboard')
-      .setStyle(ButtonStyle.Link)
-      .setURL('https://discord-dashboard-g3xb.onrender.com')
-  );
+      .setStyle(ButtonStyle.Primary)
+  ];
+  if (/^https?:\/\//i.test(dashboardUrl)) {
+    row3Buttons.push(
+      new ButtonBuilder()
+        .setLabel('Dashboard')
+        .setStyle(ButtonStyle.Link)
+        .setURL(dashboardUrl)
+    );
+  }
+  const row3 = new ActionRowBuilder().addComponents(...row3Buttons);
 
   return { embeds: [embed], components: [row1, row2, row3] };
 }

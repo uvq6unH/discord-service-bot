@@ -2,9 +2,6 @@ packages:
   - '.'
   - 'dashboard'
 
-# pnpm 9+: build scripts phải được khai báo tường minh ở đây
-# (không còn đọc từ package.json["pnpm"] nữa)
+# pnpm 9+: build scripts must be declared explicitly here
 onlyBuiltDependencies:
-  - esbuild           # Vite build (dashboard)
-  - libsodium-wrappers # Discord.js voice encryption
-  - '@discordjs/opus'  # Audio codec
+  - esbuild # Vite build (dashboard)

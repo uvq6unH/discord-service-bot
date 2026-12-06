@@ -36,7 +36,13 @@ export function GuildProvider({ children }) {
 
   const selectedGuildId = selectedGuild?.id ?? null;
 
-  const { data: config, isLoading: configLoading } = useQuery({
+  const {
+    data: config,
+    isLoading: configLoading,
+    isError: configIsError,
+    error: configError,
+    refetch: refetchConfig,
+  } = useQuery({
     queryKey: ['config', selectedGuildId],
     queryFn: () => api.config(selectedGuildId),
     enabled: appReady && !!selectedGuildId,
@@ -58,7 +64,7 @@ export function GuildProvider({ children }) {
     enabled: appReady && !!selectedGuildId,
   });
 
-  const { data: userRole = null } = useQuery({
+  const { data: userRole = null, isLoading: userRoleLoading } = useQuery({
     queryKey: ['my-role', selectedGuildId],
     queryFn: () => api.myRole(selectedGuildId).then(r => r.role ?? null),
     enabled: appReady && !!selectedGuildId,
@@ -66,27 +72,25 @@ export function GuildProvider({ children }) {
   });
 
   const [saveStatus, setSaveStatus] = useState('idle');
+  const [saveError, setSaveError] = useState(null);
 
   const saveMutation = useMutation({
     mutationFn: async (patch) => {
-      try {
-        const result = await api.saveConfig(selectedGuildId, patch);
-        return result;
-      } catch (err) {
-        throw err;
-      }
+      return api.saveConfig(selectedGuildId, patch);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['config', selectedGuildId] });
       // Update snapshot to current config so dirty resets correctly
       serverSnapshotRef.current = config ? structuredClone(config) : null;
       setDirty(false);
+      setSaveError(null);
       setSaveStatus('saved');
       setTimeout(() => setSaveStatus('idle'), 2000);
     },
-    onError: () => {
+    onError: (err) => {
+      setSaveError(err?.message || 'Error committing config');
       setSaveStatus('error');
-      setTimeout(() => setSaveStatus('idle'), 3000);
+      setTimeout(() => setSaveStatus('idle'), 4000);
     },
   });
 
@@ -106,13 +110,28 @@ export function GuildProvider({ children }) {
       localStorage.setItem('selectedGuildId', guild.id);
     } catch {}
     setDirty(false);
+    setSaveError(null);
     serverSnapshotRef.current = null;
   }, []);
+
+  const syncServerConfig = useCallback((patch) => {
+    if (!selectedGuildId || !patch || typeof patch !== 'object') return;
+    queryClient.setQueryData(['config', selectedGuildId], prev => {
+      if (!prev) return prev;
+      const next = Object.assign({}, prev, patch);
+      if (serverSnapshotRef.current) {
+        serverSnapshotRef.current = { ...serverSnapshotRef.current, ...structuredClone(patch) };
+      }
+      setDirty(!configsEqual(next, serverSnapshotRef.current));
+      return next;
+    });
+  }, [queryClient, selectedGuildId]);
 
   const updateConfig = useCallback((patch) => {
     queryClient.setQueryData(['config', selectedGuildId], prev => {
       if (!prev) return prev;
-      const next = { ...prev };
+      /** @type {Record<string, any>} */
+      const next = Object.assign({}, prev);
       for (const [k, v] of Object.entries(patch)) {
         if (v !== null && typeof v === 'object' && !Array.isArray(v) && typeof prev[k] === 'object' && prev[k] !== null) {
           next[k] = { ...prev[k], ...v };
@@ -134,7 +153,10 @@ export function GuildProvider({ children }) {
       setDirty(isDirty);
       return next;
     });
-    if (saveStatus === 'error') setSaveStatus('idle');
+    if (saveStatus === 'error') {
+      setSaveStatus('idle');
+      setSaveError(null);
+    }
   }, [queryClient, selectedGuildId, saveStatus]);
 
   const saveConfig = useCallback(async () => {
@@ -142,7 +164,11 @@ export function GuildProvider({ children }) {
     const currentConfig = queryClient.getQueryData(['config', selectedGuildId]) || config;
     if (!currentConfig) return;
     const patch = stripServerFields(currentConfig);
-    await saveMutation.mutateAsync(patch);
+    try {
+      await saveMutation.mutateAsync(patch);
+    } catch {
+      // Error surfaced via saveMutation.onError and saveError state
+    }
   }, [selectedGuildId, config, queryClient, saveMutation]);
 
   const effectiveSaveStatus = saveMutation.isPending ? 'saving' : saveStatus;
@@ -153,15 +179,21 @@ export function GuildProvider({ children }) {
       config,
       guildData,
       configLoading,
+      configIsError,
+      configError: configError?.message ?? null,
+      refetchConfig,
       dirty,
       saveStatus: effectiveSaveStatus,
+      saveError,
       userRole,
+      userRoleLoading,
       appReady,
       syncing,
       setAppReady,
       setSyncing,
       selectGuild,
       updateConfig,
+      syncServerConfig,
       saveConfig,
     }}>
       {children}

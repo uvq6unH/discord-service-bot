@@ -123,12 +123,19 @@ export async function calculateCounterStat(guild, counter, redis = null, guildId
       const rawMeta = await redis.get(`guild_cache:${targetGuildId}`).catch(() => null);
       if (rawMeta) {
         const meta = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
+        const channels = Array.isArray(meta.channels) ? meta.channels : [];
         switch (type) {
           case 'members': return meta.memberCount || 0;
-          case 'roles': return meta.roleCount || 0;
-          case 'channels': return meta.channelCount || 0;
+          case 'roles': return meta.roleCount ?? meta.roles?.length ?? 0;
+          case 'channels': return meta.channelCount ?? channels.length ?? 0;
+          case 'textChannels': return channels.filter(c => c.type === ChannelType.GuildText || c.type === 0).length;
+          case 'voiceChannels': return channels.filter(c => c.type === ChannelType.GuildVoice || c.type === 2).length;
+          case 'categoryChannels': return channels.filter(c => c.type === ChannelType.GuildCategory || c.type === 4).length;
+          case 'announcementChannels': return channels.filter(c => c.type === ChannelType.GuildNews || c.type === ChannelType.GuildAnnouncement || c.type === 5).length;
+          case 'stageChannels': return channels.filter(c => c.type === ChannelType.GuildStageVoice || c.type === 13).length;
           case 'nitroBoosts': return meta.premiumSubscriptionCount || 0;
           case 'nitroBoostTier': return meta.premiumTier || 0;
+          case 'static': return counter.staticValue ?? 0;
           default: return meta.memberCount || 0;
         }
       }
@@ -422,7 +429,7 @@ export function startCounterRefreshLoop(client, configStore, intervalMs = 30 * 6
 
   console.log('[countersEngine] Counter name-refresh loop started (every 30 min, rename only).');
 
-  setInterval(async () => {
+  const timer = setInterval(async () => {
     try {
       for (const [, guild] of client.guilds.cache) {
         await refreshCounterNames(guild, configStore).catch(() => null);
@@ -431,4 +438,6 @@ export function startCounterRefreshLoop(client, configStore, intervalMs = 30 * 6
       console.error('[countersEngine] Error in name-refresh loop:', err.message);
     }
   }, intervalMs);
+  timer.unref();
+  return timer;
 }

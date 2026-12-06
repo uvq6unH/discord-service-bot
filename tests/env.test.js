@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   validateBotEnvironment,
   validateServerEnvironment,
-  validateEnvironment,
 } from '../src/env.js';
 
 describe('Environment Validation (src/env.js)', () => {
@@ -15,11 +14,6 @@ describe('Environment Validation (src/env.js)', () => {
     DISCORD_CLIENT_SECRET: 'valid_client_secret_xyz',
     DISCORD_REDIRECT_URI: 'https://example.com/auth/callback',
     SESSION_SECRET: 'super_secret_session_key_that_is_at_least_32_characters_long',
-  };
-
-  const validFullEnv = {
-    ...validBotEnv,
-    ...validServerEnv,
   };
 
   describe('validateBotEnvironment', () => {
@@ -106,13 +100,6 @@ describe('Environment Validation (src/env.js)', () => {
       expect(() => validateServerEnvironment(placeholderEnv)).not.toThrow();
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Placeholder/weak values'));
       warnSpy.mockRestore();
-    });
-  });
-
-  describe('validateEnvironment (monolith legacy)', () => {
-    it('validates both bot and server variables together', () => {
-      expect(() => validateEnvironment(validFullEnv)).not.toThrow();
-      expect(() => validateEnvironment(validBotEnv)).toThrow(/Missing required env: DISCORD_CLIENT_ID/);
     });
   });
 });

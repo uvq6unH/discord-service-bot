@@ -6,18 +6,19 @@ RUN corepack enable && corepack prepare pnpm@9.15.4 --activate \
 
 WORKDIR /app
 
-# ── Root (bot) ────────────────────────────────────────────────────────────────
-COPY package.json .npmrc ./
-RUN pnpm install
+# ── Workspace manifests & lockfile ────────────────────────────────────────────
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY dashboard/package.json ./dashboard/package.json
+RUN pnpm install --frozen-lockfile
 
-# ── Dashboard: COPY source trước, install sau ─────────────────────────────────
+# ── Dashboard build ───────────────────────────────────────────────────────────
 COPY dashboard/ ./dashboard/
-RUN cd dashboard && npm install
-RUN cd dashboard && npm run build
+RUN pnpm build:ui
 
-# ── Bot source ────────────────────────────────────────────────────────────────
+# ── Bot & assets ──────────────────────────────────────────────────────────────
 COPY src/ ./src/
-COPY pnpm-workspace.yaml ./
+COPY assets/ ./assets/
+COPY scripts/ ./scripts/
 
 RUN mkdir -p logs data
 

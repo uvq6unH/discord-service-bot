@@ -1,5 +1,5 @@
 import React from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { Bot, Shield, Music, Trophy, Coins, ArrowRight, ExternalLink, Activity, Lock, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.jsx';
 
@@ -62,11 +62,11 @@ export default function LandingPage() {
       <div style={{ backgroundColor: 'var(--surface-1)', borderBottom: '1px solid var(--border)', padding: '6px 24px', fontSize: '10px', fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: 'var(--text-3)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <div className="pulse-led" />
-          <span style={{ color: 'var(--green)', fontWeight: 'bold' }}>SYSTEM STATUS: OPERATIONAL</span>
+          <span style={{ color: 'var(--green)', fontWeight: 'bold' }}>PORTAL: READY</span>
           <span>|</span>
-          <span>LATENCY: 12ms</span>
+          <span>OAUTH2 DISCORD AUTH</span>
           <span>|</span>
-          <span>SHARDS: 4/4 ACTIVE</span>
+          <span>CONTROL PLANE</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
           <button 
@@ -229,8 +229,8 @@ export default function LandingPage() {
           © 2026 DISCORD SERVICE BOT. ALL RIGHTS RESERVED.
         </div>
         <div style={{ display: 'flex', gap: '24px' }}>
-          <a href="/terms" style={{ color: 'var(--text-2)', textDecoration: 'none' }}>Điều khoản dịch vụ (Terms)</a>
-          <a href="/privacy" style={{ color: 'var(--text-2)', textDecoration: 'none' }}>Chính sách bảo mật (Privacy)</a>
+          <Link to="/terms" style={{ color: 'var(--text-2)', textDecoration: 'none' }}>Điều khoản dịch vụ (Terms)</Link>
+          <Link to="/privacy" style={{ color: 'var(--text-2)', textDecoration: 'none' }}>Chính sách bảo mật (Privacy)</Link>
         </div>
       </footer>
     </div>

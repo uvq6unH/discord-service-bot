@@ -38,6 +38,42 @@ import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig, builtInTypesByName } from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
 
+export function extractApplicationOwnerIds(botClient) {
+  const owner = botClient?.application?.owner;
+  if (!owner) return [];
+
+  if (owner.members) {
+    const ids = new Set();
+    if (owner.ownerId) ids.add(String(owner.ownerId));
+    if (typeof owner.members.keys === 'function') {
+      for (const memberId of owner.members.keys()) {
+        if (memberId) ids.add(String(memberId));
+      }
+    } else if (Array.isArray(owner.members)) {
+      for (const m of owner.members) {
+        const id = m?.id ?? m?.user?.id;
+        if (id) ids.add(String(id));
+      }
+    } else if (typeof owner.members === 'object') {
+      for (const memberId of Object.keys(owner.members)) {
+        if (memberId) ids.add(String(memberId));
+      }
+    }
+    return [...ids];
+  }
+
+  return owner.id ? [String(owner.id)] : [];
+}
+
+function isCommandDisabled(config, name, type = null) {
+  const list = config?.disabledCommands;
+  if (!Array.isArray(list) || list.length === 0) return false;
+  const disabledSet = new Set(list.map((c) => String(c).trim().toLowerCase()).filter(Boolean));
+  if (name && disabledSet.has(String(name).trim().toLowerCase())) return true;
+  if (type && disabledSet.has(String(type).trim().toLowerCase())) return true;
+  return false;
+}
+
 // ── Guild Cache ───────────────────────────────────────────────────────────────
 // Hai key tách biệt để tránh Upstash 1 MB REST limit trên guild lớn:
 //   guild_cache:{id}         → meta (name, iconURL, channels[], roles[], memberCount)
@@ -50,7 +86,7 @@ const GUILD_CACHE_TTL_S       = 900;
 const GUILD_CACHE_REFRESH_MS  = 10 * 60_000;
 
 export async function writeGuildMetaCache(guild, redis, retries = 2) {
-  if (!redis || !guild) return;
+  if (!redis || !guild) return { ok: false, metaBytes: 0 };
   try {
     let fetchedChannels;
     try {
@@ -58,7 +94,9 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
     } catch (err) {
       fetchedChannels = guild.channels.cache;
     }
-    const channels = [...(fetchedChannels?.values?.() || [])].map((c) => ({ id: c.id, name: c.name, type: c.type }));
+    const channels = [...(fetchedChannels?.values?.() || [])]
+      .filter((c) => c && c.id)
+      .map((c) => ({ id: c.id, name: c.name, type: c.type }));
 
     let fetchedRoles;
     try {
@@ -68,6 +106,7 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
     }
 
     const roles = [...(fetchedRoles?.values?.() || [])]
+      .filter((r) => r && r.id)
       .map((r) => ({
         id: r.id, name: r.name, rawPosition: r.rawPosition,
         color: r.color ? `#${r.color.toString(16).padStart(6, '0')}` : null,
@@ -82,13 +121,15 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
       roles,
       memberCount: guild.memberCount,
       ownerId:     guild.ownerId,
+      premiumSubscriptionCount: guild.premiumSubscriptionCount ?? 0,
+      premiumTier: guild.premiumTier ?? 0,
       updatedAt:   new Date().toISOString(),
     });
     await redis.set(GUILD_CACHE_KEY(guild.id), metaPayload, 'EX', GUILD_CACHE_TTL_S);
     pendingReconcileGuilds.delete(guild.id);
     redis.srem?.(REDIS_PENDING_RECONCILE_KEY, guild.id).catch?.(() => null);
     console.log(`[guild-cache] ⚡ Meta updated for ${guild.name} (${guild.id}): ${channels.length} channels, ${roles.length} roles`);
-    return true;
+    return { ok: true, metaBytes: Buffer.byteLength(metaPayload) };
   } catch (err) {
     console.error(`[guild-cache] ❌ Failed to write meta cache for ${guild.id}:`, err.message);
     if (retries > 0) {
@@ -97,7 +138,7 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
       pendingReconcileGuilds.add(guild.id);
       redis.sadd?.(REDIS_PENDING_RECONCILE_KEY, guild.id).catch?.(() => null);
     }
-    return false;
+    return { ok: false, metaBytes: 0 };
   }
 }
 
@@ -119,8 +160,8 @@ export async function reconcilePendingGuilds(client, redis) {
   for (const guildId of [...pendingReconcileGuilds]) {
     const guild = client.guilds.cache.get(guildId);
     if (guild) {
-      const ok = await writeGuildMetaCache(guild, redis, 0);
-      if (ok) {
+      const res = await writeGuildMetaCache(guild, redis, 0);
+      if (res?.ok) {
         recovered++;
       }
     } else {
@@ -147,10 +188,10 @@ export function scheduleGuildMetaRefresh(guild, redis, delayMs = 2000) {
   return timer;
 }
 
-async function writeGuildCache(guild, redis) {
+export async function writeGuildCache(guild, redis) {
   if (!redis) return;
   try {
-    await writeGuildMetaCache(guild, redis);
+    const metaRes = await writeGuildMetaCache(guild, redis);
 
     // Key 2: members — scale theo kích thước guild, dùng cho /api/members
     let membersFetched;
@@ -164,6 +205,7 @@ async function writeGuildCache(guild, redis) {
     }
 
     const members = [...membersFetched.values()]
+      .filter((m) => m?.user?.id)
       .map((m) => ({
         id:          m.user.id,
         username:    m.user.username,
@@ -179,7 +221,7 @@ async function writeGuildCache(guild, redis) {
 
     console.log(
       `[guild-cache] ✅ ${guild.name} (${guild.id})` +
-      ` — meta ${Math.round(Buffer.byteLength(metaPayload) / 1024)}KB,` +
+      ` — meta ${Math.round((metaRes?.metaBytes ?? 0) / 1024)}KB,` +
       ` members ${members.length} (${Math.round(Buffer.byteLength(membersPayload) / 1024)}KB)`
     );
   } catch (err) {
@@ -212,6 +254,7 @@ export function createBot(configStore, stateStore, redis = null) {
   });
   client.stateStore = stateStore;
   client.configStore = configStore;
+  client.redis = redis;
 
   // ── Reaction Roles (Add & Remove) ──────────────────────────────────────────────
   const handleReactionRoleToggle = async (reaction, user, isAdd) => {
@@ -228,7 +271,14 @@ export function createBot(configStore, stateStore, redis = null) {
 
       const panels = config.selfRolePanels ?? [];
       const legacyRoles = config.selfRoles ?? [];
-      const allRoles = panels.flatMap(p => p.roles ?? []).concat(legacyRoles);
+      const messageId = reaction.message.id;
+      const hasScopedPanels = panels.some((p) => Boolean(p.messageId));
+      const matchingPanelRoles = panels.flatMap((p) => {
+        if (p.messageId && p.messageId !== messageId) return [];
+        if (hasScopedPanels && !p.messageId) return [];
+        return p.roles ?? [];
+      });
+      const allRoles = hasScopedPanels ? matchingPanelRoles : matchingPanelRoles.concat(legacyRoles);
 
       const emojiName = reaction.emoji.name;
       const emojiId = reaction.emoji.id;
@@ -281,6 +331,14 @@ export function createBot(configStore, stateStore, redis = null) {
     (async () => {
       await configStore.ready;
       await stateStore.ready;
+
+      await readyClient.application?.fetch().catch(() => null);
+      if (redis) {
+        const ownerIds = extractApplicationOwnerIds(readyClient);
+        if (ownerIds.length > 0) {
+          await redis.set('bot:app_owner_ids', JSON.stringify(ownerIds), 'EX', 86400).catch(() => null);
+        }
+      }
 
       await initLavalink(readyClient).catch((err) =>
         console.error('[bot] Failed to init Lavalink:', err.message)
@@ -443,15 +501,16 @@ export function createBot(configStore, stateStore, redis = null) {
     }
     
     // Auto-initialize config for new guild
+    let config = null;
     try {
-      await configStore.getGuildConfig(guild.id);
+      config = await configStore.getGuildConfig(guild.id);
     } catch (err) {
       console.error(`[bot] Error initializing config for guild ${guild.id}:`, err.message);
     }
 
     // Auto-register slash commands for newly joined server
     try {
-      const res = await registerGuildCommands(guild);
+      const res = await client.syncGuildCommands(guild.id, config);
       console.log(`[bot] Registered ${res.count} slash commands for new guild "${guild.name}" (${guild.id})`);
     } catch (err) {
       console.error(`[bot] Error syncing commands for new guild "${guild.name}":`, err.message);
@@ -549,6 +608,11 @@ export function createBot(configStore, stateStore, redis = null) {
           await handleQuizModalSubmit(interaction);
           return;
         }
+        if (interaction.customId.startsWith('vm:modal:') && interaction.guild) {
+          const config = await configStore.getGuildConfig(interaction.guild.id);
+          await handleComponentInteraction(interaction, { client, config, stateStore });
+          return;
+        }
       }
 
       // Component interactions (buttons, select menus)
@@ -566,7 +630,9 @@ export function createBot(configStore, stateStore, redis = null) {
         return;
       }
 
-      const command = config.commands.find((item) => item.enabled && item.name === interaction.commandName);
+      const command = config.commands.find(
+        (item) => item.enabled && item.name === interaction.commandName && !isCommandDisabled(config, item.name, item.type)
+      );
       if (!command) {
         await interaction.reply({ content: 'Command is not enabled.', ephemeral: true });
         return;
@@ -594,6 +660,8 @@ export function createBot(configStore, stateStore, redis = null) {
         client,
         config,
         configStore,
+        stateStore,
+        redis,
         command,
         source: interaction,
         args: interaction.options.getString('args') ?? '',
@@ -639,8 +707,37 @@ export function createBot(configStore, stateStore, redis = null) {
           const subLower = (subcommand || '').toLowerCase();
 
           if (subLower === 'setup' || subLower === 'voice') {
+            if (subLower === 'voice' && config.tempVcEnabled === false) {
+              await message.reply('❌ VoiceMaster đang bị tắt trên server này.').catch(() => null);
+              return;
+            }
+            const matchedCmd = config.commands?.find((item) => item.name === subLower || item.type === subLower);
+            if (isCommandDisabled(config, subLower, matchedCmd?.type || subLower) || (matchedCmd && !matchedCmd.enabled)) {
+              await message.reply('❌ Lệnh này đã bị vô hiệu hóa.').catch(() => null);
+              return;
+            }
+            if (matchedCmd && !memberCanUseCommand(message.member, matchedCmd)) {
+              await message.reply('❌ Bạn không có quyền sử dụng lệnh này.').catch(() => null);
+              return;
+            }
+            const bypassCooldown =
+              message.member?.permissions?.has(PermissionFlagsBits.Administrator) ||
+              message.member?.permissions?.has(PermissionFlagsBits.ManageGuild);
+            const cooldown = commandCooldowns.check({
+              guildId:     message.guild.id,
+              userId:      message.author.id,
+              commandType: matchedCmd?.type || subLower,
+              bypass:      bypassCooldown,
+            });
+            if (!cooldown.allowed) {
+              await message.reply(
+                `Please wait ${formatRetryAfter(cooldown.retryAfterMs)} before using this command again.`
+              ).catch(() => null);
+              return;
+            }
             const { handleVoiceControl } = await import('./bot/commands/handlers/tempVcSetup.js');
             await handleVoiceControl({
+              client,
               command: { name: subLower, type: subLower },
               reply: (p) => message.reply(p),
               args: musicArgParts,
@@ -665,8 +762,9 @@ export function createBot(configStore, stateStore, redis = null) {
       if (content.startsWith(prefix)) {
         const body = content.slice(prefix.length).trim();
         const [commandName, ...argParts] = body.split(/\s+/);
+        const cmdLower = commandName?.toLowerCase();
         const command = config.commands.find(
-          (item) => item.enabled && item.name === commandName?.toLowerCase()
+          (item) => item.enabled && item.name === cmdLower && !isCommandDisabled(config, item.name, item.type)
         );
 
         if (command) {
@@ -687,7 +785,7 @@ export function createBot(configStore, stateStore, redis = null) {
             return;
           }
 
-          await runBuiltInCommand({ client, config, configStore, command, source: message, args: argParts.join(' ') });
+          await runBuiltInCommand({ client, config, configStore, stateStore, redis, command, source: message, args: argParts.join(' ') });
           return;
         }
         // Unknown prefix → fall through to XP + autoReply
@@ -697,7 +795,7 @@ export function createBot(configStore, stateStore, redis = null) {
       await handleXp(message, config, stateStore);
 
       // 6. AutoReply
-      const isAutoReplyActive = (config.autoReplyEnabled !== false || (Array.isArray(config.autoReplies) && config.autoReplies.length > 0));
+      const isAutoReplyActive = config.autoReplyEnabled !== false;
       if (isAutoReplyActive && Array.isArray(config.autoReplies) && config.autoReplies.length > 0) {
         const lowerContent = content.toLowerCase();
         const match = config.autoReplies.find((r) => r.keyword && lowerContent.includes(r.keyword.toLowerCase()));
@@ -811,7 +909,6 @@ function _startEventQueueWorker(client, configStore, redis) {
             if (res?.success) created++;
           }
         }
-        const { writeGuildCache } = await import('./stateStore.js');
         await writeGuildCache(guild, redis).catch(() => null);
         console.log(`[event-queue] Created ${created} counter channel(s) for guild ${guildId}`);
       } else {
@@ -837,6 +934,16 @@ function _startEventQueueWorker(client, configStore, redis) {
     } else if (type === 'purge_sessions') {
       await stateStore.purgeStaleGameSessions().catch(() => null);
       console.log('[event-queue] Purged stale game sessions');
+    } else if (type === 'update_presence') {
+      const [dbText, dbType, dbStreamUrl] = await redis.mget(
+        'config:global:bot_status_text',
+        'config:global:bot_status_type',
+        'config:global:bot_status_stream_url'
+      ).catch(() => [null, null, null]);
+      if (dbText !== null) process.env.BOT_STATUS_TEXT = dbText;
+      if (dbType !== null) process.env.BOT_STATUS_TYPE = dbType;
+      if (dbStreamUrl !== null) process.env.BOT_STATUS_STREAM_URL = dbStreamUrl;
+      _updatePresence(client);
     } else if (type === 'esports_test_notify') {
       if (!guildId || !job.channelId) return;
       const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
@@ -932,6 +1039,10 @@ function _startEventQueueWorker(client, configStore, redis) {
 
       try {
         const msg = await channel.send({ embeds: [embed] });
+        if (panel.id && msg?.id) {
+          const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
+          await configStore.updateGuildConfig(guildId, { selfRolePanels: updatedPanels }).catch(() => null);
+        }
         console.log(`[event-queue] Posted reaction self-role panel "${panel.title}" to ${panel.channelId}`);
 
         // React with each configured emoji
@@ -946,7 +1057,9 @@ function _startEventQueueWorker(client, configStore, redis) {
     }
   };
 
-  const SLOW_POLL_MS = 60000;  // 60s idle poll (~1440 LPOP calls/day to protect Upstash quota)
+  const SLOW_POLL_MS = 10_000;  // 10s idle poll (~8.6k LPOP/day)
+  const FAST_POLL_MS = 2_000;   // 2s burst poll for 30s after activity
+  let lastActiveAt = 0;
 
   const loop = async () => {
     while (isRunning) {
@@ -954,6 +1067,7 @@ function _startEventQueueWorker(client, configStore, redis) {
         const raw = await redis.lpop(EVENT_QUEUE).catch(() => null);
 
         if (raw) {
+          lastActiveAt = Date.now();
           let job;
           try {
             job = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -966,12 +1080,13 @@ function _startEventQueueWorker(client, configStore, redis) {
           // Drain remaining jobs immediately
           await new Promise(resolve => setImmediate(resolve));
         } else {
-          // Slow idle poll — strictly protects Upstash Redis daily quota (< 1500 calls/day)
-          await new Promise(resolve => setTimeout(resolve, SLOW_POLL_MS));
+          const inBurst = Date.now() - lastActiveAt < 30_000;
+          const waitMs = inBurst ? FAST_POLL_MS : SLOW_POLL_MS;
+          await new Promise(resolve => setTimeout(resolve, waitMs));
         }
       } catch (err) {
         console.error('[event-queue] Worker error:', err.message);
-        await new Promise(resolve => setTimeout(resolve, 60000));
+        await new Promise(resolve => setTimeout(resolve, SLOW_POLL_MS));
       }
     }
   };
@@ -1008,8 +1123,12 @@ function _startHeartbeat(client, redis) {
         tftApiKeyConfigured:   Boolean(process.env.TFT_API_KEY),
       });
 
-      await redis.set('heartbeat:bot', payload);
-      await redis.expire('heartbeat:bot', 180).catch(() => null);
+      await redis.set('heartbeat:bot', payload, 'EX', 600);
+
+      const ownerIds = extractApplicationOwnerIds(client);
+      if (ownerIds.length > 0) {
+        await redis.set('bot:app_owner_ids', JSON.stringify(ownerIds), 'EX', 86400).catch(() => null);
+      }
 
       // Periodically sync global bot presence from Redis if available
       try {
@@ -1031,9 +1150,9 @@ function _startHeartbeat(client, redis) {
   };
 
   write();
-  const handle = setInterval(write, 900_000);
+  const handle = setInterval(write, 300_000);
   handle.unref();
-  console.log('[heartbeat] Bot heartbeat started — writing every 900 s');
+  console.log('[heartbeat] Bot heartbeat started — writing every 300 s');
 }
 
 function _updatePresence(client) {

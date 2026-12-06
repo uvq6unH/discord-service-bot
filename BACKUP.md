@@ -38,18 +38,18 @@ Kiểm tra plan hiện tại tại [console.upstash.com](https://console.upstash
 
 ## Export thủ công (config per guild)
 
-Thêm endpoint này vào dashboard để export config của một guild ra JSON:
+Dashboard đã cung cấp sẵn endpoint đọc cấu hình guild (để lưu snapshot JSON trước khi thay đổi):
 
 ```
-GET /api/config/export?guildId={id}
-→ trả về JSON config object
-→ download về máy, lưu như file backup
+GET /api/config?guildId={id}
+→ trả về JSON config object hiện tại của guild (đã redact secret keys)
+→ lưu thành file backup JSON
 ```
 
-Cách thực hiện đơn giản nhất (trong browser):
+Cách thực hiện đơn giản nhất (trong browser hoặc DevTools):
 1. Mở dashboard → chọn guild
-2. Gọi `GET /api/config?guildId={id}` (đã có sẵn)
-3. Copy JSON từ browser → lưu file
+2. Mở tab Network hoặc gọi `GET /api/config?guildId={id}` trong cùng phiên đăng nhập
+3. Copy JSON phản hồi → lưu file backup (lưu ý thêm `"guildId": "{id}"` hoặc điền lại thủ công các secret bị redact nếu cần restore toàn phần)
 
 Tần suất khuyến nghị: backup config trước mỗi lần thay đổi lớn.
 

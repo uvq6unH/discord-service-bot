@@ -37,7 +37,7 @@ const resolveItemKey = (child, idx, itemKeyFn) => {
     return k.startsWith('.$') ? k.slice(2) : k;
   }
 
-  if (process.env.NODE_ENV !== 'production' && typeof console !== 'undefined') {
+  if (/** @type {any} */ (import.meta).env?.MODE !== 'production' && typeof console !== 'undefined') {
     console.warn(
       `[MasonryGrid Warning]: Child at index ${idx} is missing a stable 'id' or 'key' prop. ` +
         `Using fallback index may cause re-order issues during dynamic insertions or deletions.`
@@ -195,8 +195,8 @@ export const computeLayout = ({
   };
 
   if (typeof layoutStrategy === 'function') {
-    orderedItems = layoutStrategy(ruleResolvedItems, ctxMeta);
-  } else if (defaultStrategyHandlers[layoutStrategy]) {
+    orderedItems = /** @type {(items: any[], ctx: any) => any[]} */ (layoutStrategy)(ruleResolvedItems, ctxMeta);
+  } else if (typeof layoutStrategy === 'string' && defaultStrategyHandlers[layoutStrategy]) {
     orderedItems = defaultStrategyHandlers[layoutStrategy](ruleResolvedItems);
   }
 
@@ -216,6 +216,9 @@ export const computeLayout = ({
   };
 };
 
+/**
+ * @type {React.ForwardRefExoticComponent<Record<string, any> & React.RefAttributes<any>>}
+ */
 const MasonryGrid = forwardRef(function MasonryGrid(
   {
     children,
@@ -358,7 +361,8 @@ const MasonryGrid = forwardRef(function MasonryGrid(
     });
   };
 
-  const calculateLayoutRef = useRef();
+  /** @type {React.MutableRefObject<(() => void) | null>} */
+  const calculateLayoutRef = useRef(null);
   calculateLayoutRef.current = calculateLayout;
 
   const debouncedCalculateLayout = () => {
@@ -416,7 +420,7 @@ const safeSerialize = (obj) => {
         if (entry.target === containerRef.current) {
           shouldUpdate = true;
         } else {
-          const targetKey = entry.target.dataset.key;
+          const targetKey = /** @type {HTMLElement} */ (entry.target).dataset?.key;
           if (targetKey !== undefined) {
             const newH = entry.target.getBoundingClientRect().height;
             if (Math.abs((heightsRef.current[targetKey] || 0) - newH) > 1) {

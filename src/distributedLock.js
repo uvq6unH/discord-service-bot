@@ -35,18 +35,24 @@ export async function withRedisLock(
 
   let renewalTimer = null;
   let leaseLost = false;
+  let lastRenewedAt = Date.now();
 
   if (autoRenew && ttlSec > 1) {
     const intervalMs = Math.max(500, Math.min(Math.floor((ttlSec * 1000) / 2), 2000));
     renewalTimer = setInterval(async () => {
       try {
         const res = await redis.eval(LUA_RENEW, 1, lockKey, token, String(ttlSec));
-        if (res !== 1) {
+        if (res === 1) {
+          lastRenewedAt = Date.now();
+        } else {
           leaseLost = true;
           if (renewalTimer) clearInterval(renewalTimer);
         }
       } catch {
-        // network error
+        if (Date.now() - lastRenewedAt >= ttlSec * 1000) {
+          leaseLost = true;
+          if (renewalTimer) clearInterval(renewalTimer);
+        }
       }
     }, intervalMs);
     renewalTimer.unref?.();

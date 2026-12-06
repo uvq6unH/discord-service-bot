@@ -38,7 +38,7 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
       getCachedGuilds: vi.fn().mockResolvedValue(null),
     };
 
-    const auth = createAuthRouter({ user: { id: 'bot_id' } }, mockRedis, mockGuildService);
+    const auth = createAuthRouter(mockRedis, mockGuildService);
     routes = {};
     for (const layer of auth.router.stack) {
       if (layer.route) {
@@ -620,8 +620,8 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
 
       // Create two independent Router instances simulating two separate Node.js processes (Process 1 & Process 2)
       // They do NOT share memory (distinct inFlightExchanges Maps), but DO share Redis!
-      const proc1 = createAuthRouter({ user: { id: 'bot_proc_1' } }, sharedRedis, mockGuildService);
-      const proc2 = createAuthRouter({ user: { id: 'bot_proc_2' } }, sharedRedis, mockGuildService);
+      const proc1 = createAuthRouter(sharedRedis, mockGuildService);
+      const proc2 = createAuthRouter(sharedRedis, mockGuildService);
 
       const getCallbackHandler = (routerInstance) => {
         for (const layer of routerInstance.router.stack) {
@@ -706,7 +706,7 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
         eval: vi.fn(async () => -1), // Returns -1 (not found / consumed)
       };
 
-      const authInstance = createAuthRouter({ user: { id: 'bot_proc' } }, sharedRedis, mockGuildService);
+      const authInstance = createAuthRouter(sharedRedis, mockGuildService);
       let callbackHandler;
       for (const layer of authInstance.router.stack) {
         if (layer.route && layer.route.path === '/auth/callback') {
