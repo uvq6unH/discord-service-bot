@@ -1,4 +1,5 @@
 import { ChannelType, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { getTempChannelOwner, setTempChannelOwner } from '../../tempVoice.js';
 
 /**
  * /setup default — Create the Master "Join to Create" voice channel.
@@ -170,9 +171,44 @@ export async function handleVoiceControl(ctx) {
       value = argList.slice(1).join(' ');
     }
 
+    const store = configStore || ctx.client?.configStore;
+    const config = ctx.config || (guild?.id && store?.getGuildConfig ? await store.getGuildConfig(guild.id).catch(() => null) : null);
+    if (config?.tempVcEnabled === false) {
+      return reply({ content: '❌ VoiceMaster đang bị tắt trên server này.', ephemeral: true });
+    }
+
     const vc = actorMember?.voice?.channel;
     if (!vc) {
       return reply({ content: '❌ Bạn cần ở trong phòng thoại tạm thời để dùng lệnh này.', ephemeral: true });
+    }
+
+    if (config?.tempVcMasterChannelId && vc.id === config.tempVcMasterChannelId) {
+      return reply({ content: '❌ Không thể dùng lệnh điều khiển phòng tạm trên kênh Master Join-to-Create.', ephemeral: true });
+    }
+
+    const redis = ctx.redis ?? ctx.client?.redis ?? ctx.client?.sharedRedis ?? null;
+    const trackedOwner = await getTempChannelOwner(guild?.id, vc.id, redis);
+    const isAdmin = Boolean(
+      actorMember?.permissions?.has?.(PermissionFlagsBits.Administrator) ||
+      ctx.permissions?.has?.(PermissionFlagsBits.Administrator)
+    );
+    const isAdminCategoryFallback = Boolean(
+      !trackedOwner &&
+      isAdmin &&
+      config?.tempVcCategoryId &&
+      vc.parentId === config.tempVcCategoryId &&
+      action !== 'claim'
+    );
+
+    if (!trackedOwner && !isAdminCategoryFallback) {
+      return reply({ content: '❌ Kênh thoại này không phải phòng thoại tạm thời hợp lệ để bạn điều khiển.', ephemeral: true });
+    }
+
+    if (action !== 'claim') {
+      const canManage = isAdmin || (trackedOwner && actorMember?.id === trackedOwner);
+      if (!canManage) {
+        return reply({ content: '❌ Chỉ chủ phòng hoặc Administrator mới có quyền điều chỉnh kênh này.', ephemeral: true });
+      }
     }
 
     try {
@@ -238,10 +274,28 @@ export async function handleVoiceControl(ctx) {
         const id = value?.replace(/[<@!>]/g, '');
         if (!id) return reply({ content: '❌ Nhập @user hoặc ID.', ephemeral: true });
         await vc.permissionOverwrites.edit(id, { Connect: true, Speak: true, ManageChannels: true, MoveMembers: true });
+        if (trackedOwner && trackedOwner !== id) {
+          await vc.permissionOverwrites.edit(trackedOwner, { ManageChannels: false, MoveMembers: false }).catch(() => null);
+        }
+        await setTempChannelOwner(guild?.id, vc.id, id, redis);
         return reply({ content: `👑 Đã chuyển quyền chủ phòng cho <@${id}>.` });
       }
       if (action === 'claim') {
+        if (!trackedOwner) {
+          return reply({ content: '❌ Kênh này không phải phòng thoại tạm thời hợp lệ.', ephemeral: true });
+        }
+        if (trackedOwner !== actorMember.id) {
+          const ownerStillInChannel = Boolean(
+            vc.members?.has?.(trackedOwner) ||
+            guild?.members?.cache?.get?.(trackedOwner)?.voice?.channelId === vc.id
+          );
+          if (ownerStillInChannel) {
+            return reply({ content: '👑 Chủ phòng vẫn còn ở trong kênh.', ephemeral: true });
+          }
+          await vc.permissionOverwrites.edit(trackedOwner, { ManageChannels: false, MoveMembers: false }).catch(() => null);
+        }
         await vc.permissionOverwrites.edit(actorMember.id, { Connect: true, Speak: true, ManageChannels: true, MoveMembers: true });
+        await setTempChannelOwner(guild?.id, vc.id, actorMember.id, redis);
         return reply({ content: `👑 <@${actorMember.id}> đã trở thành chủ phòng mới!` });
       }
       if (action === 'hide') {

@@ -73,6 +73,15 @@ export function buildMusicStatusEmbed(player, targetTrack, title, color, extra =
   return embed;
 }
 
+function checkSameVoiceChannel(message, player) {
+  const memberVoiceId = message.member?.voice?.channel?.id ?? message.member?.voice?.channelId ?? null;
+  const botVoiceId = player?.voiceChannelId ?? message.guild?.members?.me?.voice?.channelId ?? null;
+  if (!memberVoiceId || (botVoiceId && memberVoiceId !== botVoiceId)) {
+    return '❌ Bạn cần ở trong cùng **Voice Channel** với Bot để điều khiển nhạc!';
+  }
+  return null;
+}
+
 // ── Main export ───────────────────────────────────────────────────────────────
 
 export async function handleMusicCommand({ message, subcommand, args, config }) {
@@ -165,6 +174,12 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
     const voiceChannel = message.member?.voice?.channel;
     if (!voiceChannel) return message.reply('❌ Bạn cần vào một **Voice Channel** trước!');
+
+    const existingPlayer = manager.getPlayer(guildId);
+    const activeBotVcId = existingPlayer?.voiceChannelId ?? message.guild?.members?.me?.voice?.channelId ?? null;
+    if (existingPlayer && (existingPlayer.connected || existingPlayer.playing || existingPlayer.paused) && activeBotVcId && activeBotVcId !== voiceChannel.id) {
+      return message.reply('❌ Bot đang phát nhạc ở **Voice Channel** khác. Hãy vào cùng kênh thoại với Bot!');
+    }
 
     // Check Lavalink node is actually connected
     // manager.nodes là MiniMap (extends Map) — dùng .values() thay .filter()
@@ -313,6 +328,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── skip / s ──────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicskip') {
     if (!player?.playing) return message.reply('❌ Không có bài nhạc nào đang phát!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     await player.skip();
     return message.reply('⏭️ Đã bỏ qua bài hiện tại.');
   }
@@ -320,6 +337,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── stop ──────────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicstop') {
     if (!player) return message.reply('❌ Bot đang không phát nhạc!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     await player.destroy();
     return message.reply('⏹️ Đã dừng phát nhạc và rời Voice Channel.');
   }
@@ -327,6 +346,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── pause ─────────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicpause') {
     if (!player)          return message.reply('❌ Không có bài nhạc nào đang phát!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     if (player.paused)    return message.reply('⏸️ Đã tạm dừng rồi.');
     if (typeof player.pause === 'function') {
       await player.pause();
@@ -339,6 +360,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── resume / r ────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicresume') {
     if (!player)          return message.reply('❌ Không có hàng nhạc nào!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     if (!player.paused)   return message.reply('▶️ Đang phát rồi!');
     if (typeof player.resume === 'function') {
       await player.resume();
@@ -351,6 +374,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── loop / l ──────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicloop') {
     if (!player) return message.reply('❌ Không có hàng nhạc nào!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     // Cycle: off → track → queue → off
     const modes = ['off', 'track', 'queue'];
     const current = player.repeatMode ?? 'off';
@@ -403,9 +428,11 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
   // ── volume / vol ──────────────────────────────────────────────────────────
   if (cmd?.type === 'musicvolume') {
+    if (!player) return message.reply('❌ Không có hàng nhạc nào!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     const vol = parseInt(args, 10);
     if (isNaN(vol) || vol < 0 || vol > 200) return message.reply('❌ Volume phải từ **0–200**');
-    if (!player) return message.reply('❌ Không có hàng nhạc nào!');
     await player.setVolume(vol);
     return message.reply(`🔊 Volume: **${vol}%**`);
   }
@@ -413,6 +440,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── remove ────────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicremove') {
     if (!player) return message.reply('❌ Không có hàng nhạc nào!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     const upcoming = player.queue.tracks ?? [];
     if (!upcoming.length) return message.reply('📭 Hàng chờ hiện tại đang trống!');
 
@@ -435,6 +464,8 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   // ── autoplay ──────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicautoplay') {
     if (!player) return message.reply('❌ Bot đang không ở trong Voice Channel!');
+    const vcErr = checkSameVoiceChannel(message, player);
+    if (vcErr) return message.reply(vcErr);
     const nextState = !(player.get('autoplay') ?? false);
     player.set('autoplay', nextState);
     return message.reply(

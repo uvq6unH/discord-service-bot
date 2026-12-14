@@ -299,7 +299,7 @@ export async function handleDuolingo(ctx) {
       .setColor(0x2ecc71)
       .setTimestamp();
 
-    const desc = entries.map((entry, idx) => {
+    let desc = entries.map((entry, idx) => {
       const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
       return `${medal} <@${entry.userId}> - **${entry.xp} XP** (Streak: ${entry.streak} 🔥)`;
     }).join('\n');

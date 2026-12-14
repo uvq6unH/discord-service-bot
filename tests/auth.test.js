@@ -735,6 +735,156 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
       // Discord token endpoint was NOT called
       expect(discordFetchCount).toBe(0);
     });
+
+    it('classifies invalid_client (401) as error=invalid_client and records sanitized debug:last_auth_error without leaking secrets', async () => {
+      const callbackHandler = routes['GET /auth/callback'];
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        status: 401,
+        ok: false,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify({ error: 'invalid_client', error_description: 'Client authentication failed' }),
+      });
+
+      try {
+        const testState = 'state_invalid_client_0123456789';
+        const req = {
+          headers: {},
+          session: { id: 'sess_ic', oauthState: testState, save: (cb) => cb?.() },
+          query: { code: 'code_ic_1', state: testState },
+        };
+        let redirectUrl = '';
+        const res = { redirect: (url) => { redirectUrl = url; } };
+
+        await callbackHandler(req, res);
+
+        expect(redirectUrl).toBe('/login?error=invalid_client');
+        const debugCall = mockRedis.set.mock.calls.find(([k]) => k === 'debug:last_auth_error');
+        expect(debugCall).toBeDefined();
+        const recorded = JSON.parse(debugCall[1]);
+        expect(recorded.endpoint).toBe('oauth2/token');
+        expect(recorded.status).toBe(401);
+        expect(recorded.errorCode).toBe('invalid_client');
+        expect(debugCall[1]).not.toContain('test_client_secret');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('classifies HTTP 403 block on token exchange as error=discord_blocked', async () => {
+      const callbackHandler = routes['GET /auth/callback'];
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        status: 403,
+        ok: false,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '<html>Cloudflare Forbidden</html>',
+      });
+
+      try {
+        const testState = 'state_blocked_403_0123456789';
+        const req = {
+          headers: {},
+          session: { id: 'sess_403', oauthState: testState, save: (cb) => cb?.() },
+          query: { code: 'code_403_1', state: testState },
+        };
+        let redirectUrl = '';
+        const res = { redirect: (url) => { redirectUrl = url; } };
+
+        await callbackHandler(req, res);
+
+        expect(redirectUrl).toBe('/login?error=discord_blocked');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('classifies upstream 5xx on token exchange as error=discord_upstream_error', async () => {
+      const callbackHandler = routes['GET /auth/callback'];
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        status: 502,
+        ok: false,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        text: async () => 'Bad Gateway',
+      });
+
+      try {
+        const testState = 'state_upstream_502_0123456789';
+        const req = {
+          headers: {},
+          session: { id: 'sess_502', oauthState: testState, save: (cb) => cb?.() },
+          query: { code: 'code_502_1', state: testState },
+        };
+        let redirectUrl = '';
+        const res = { redirect: (url) => { redirectUrl = url; } };
+
+        await callbackHandler(req, res);
+
+        expect(redirectUrl).toBe('/login?error=discord_upstream_error');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('classifies AbortError timeout during OAuth exchange as error=discord_timeout', async () => {
+      const callbackHandler = routes['GET /auth/callback'];
+      const origFetch = global.fetch;
+      const abortErr = new Error('The operation was aborted due to timeout');
+      abortErr.name = 'AbortError';
+      global.fetch = vi.fn().mockRejectedValue(abortErr);
+
+      try {
+        const testState = 'state_timeout_0123456789abcdef';
+        const req = {
+          headers: {},
+          session: { id: 'sess_to', oauthState: testState, save: (cb) => cb?.() },
+          query: { code: 'code_to_1', state: testState },
+        };
+        let redirectUrl = '';
+        const res = { redirect: (url) => { redirectUrl = url; } };
+
+        await callbackHandler(req, res);
+
+        expect(redirectUrl).toBe('/login?error=discord_timeout');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it('classifies /users/@me 401 failure after token exchange as error=user_fetch_failed', async () => {
+      const callbackHandler = routes['GET /auth/callback'];
+      const origFetch = global.fetch;
+      global.fetch = vi.fn()
+        .mockResolvedValueOnce({
+          status: 200,
+          ok: true,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({ access_token: 'acc_tok', refresh_token: 'ref_tok', expires_in: 604800 }),
+        })
+        .mockResolvedValueOnce({
+          status: 401,
+          ok: false,
+          headers: new Headers({ 'content-type': 'application/json' }),
+        });
+
+      try {
+        const testState = 'state_user_fetch_401_0123456789';
+        const req = {
+          headers: {},
+          session: { id: 'sess_uf', oauthState: testState, save: (cb) => cb?.() },
+          query: { code: 'code_uf_1', state: testState },
+        };
+        let redirectUrl = '';
+        const res = { redirect: (url) => { redirectUrl = url; } };
+
+        await callbackHandler(req, res);
+
+        expect(redirectUrl).toBe('/login?error=user_fetch_failed');
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
   });
 });
 

@@ -42,7 +42,11 @@ export function validateBotEnvironment(env = process.env) {
     missing.push('UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
   }
 
-  checkWeak(env, ['DISCORD_TOKEN', 'RIOT_API_KEY', 'TFT_API_KEY'], weak);
+  if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {
+    weak.push('CONFIG_ENCRYPTION_KEY (missing in production — falling back to UPSTASH_REDIS_REST_TOKEN; Bot and Dashboard must share the same value)');
+  }
+
+  checkWeak(env, ['DISCORD_TOKEN', 'RIOT_API_KEY', 'TFT_API_KEY', 'CONFIG_ENCRYPTION_KEY'], weak);
 
   if (missing.length) {
     throw new Error(`[bot] Missing required env: ${[...new Set(missing)].join(', ')}`);
@@ -74,11 +78,15 @@ export function validateServerEnvironment(env = process.env) {
     missing.push('UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
   }
 
+  if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {
+    weak.push('CONFIG_ENCRYPTION_KEY (missing in production — falling back to UPSTASH_REDIS_REST_TOKEN; Bot and Dashboard must share the same value)');
+  }
+
   if (!isBlank(env.SESSION_SECRET) && String(env.SESSION_SECRET).trim().length < 32) {
     weak.push('SESSION_SECRET (quá ngắn, cần ≥32 ký tự)');
   }
 
-  checkWeak(env, [...required], weak);
+  checkWeak(env, [...required, 'CONFIG_ENCRYPTION_KEY'], weak);
 
   if (missing.length) {
     throw new Error(`[server] Missing required env: ${[...new Set(missing)].join(', ')}`);

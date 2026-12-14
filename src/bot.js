@@ -231,6 +231,30 @@ export async function writeGuildCache(guild, redis) {
 
 // ── Bot factory ───────────────────────────────────────────────────────────────
 
+const ECONOMY_GC_INTERVAL_MS = Math.max(
+  60_000,
+  Number.parseInt(process.env.ECONOMY_GC_INTERVAL_MS, 10) || (60 * 60 * 1000)
+);
+
+/**
+ * Starts the periodic, bounded economy _ops garbage collector loop.
+ */
+export function startEconomyGcScheduler(stateStore, intervalMs = ECONOMY_GC_INTERVAL_MS) {
+  if (typeof stateStore?.runEconomyOpsGarbageCollection !== 'function') {
+    return null;
+  }
+  const runPass = async () => {
+    try {
+      await stateStore.runEconomyOpsGarbageCollection({ maxUsersPerPass: 100 });
+    } catch (err) {
+      console.error('[bot] Economy GC scheduler error:', err?.message ?? err);
+    }
+  };
+  const timer = setInterval(runPass, Math.max(10, Number(intervalMs) || ECONOMY_GC_INTERVAL_MS));
+  timer.unref?.();
+  return timer;
+}
+
 export function createBot(configStore, stateStore, redis = null) {
   // Per-instance cooldown tracker — không phải module-scope singleton.
   // Đặt trong factory để mỗi bot instance có state riêng (dễ test, đúng với multiple instance).
@@ -344,9 +368,33 @@ export function createBot(configStore, stateStore, redis = null) {
         console.error('[bot] Failed to init Lavalink:', err.message)
       );
 
-      await stateStore.purgeStaleGameSessions().catch((err) =>
-        console.error('[bot] Failed to purge stale game sessions:', err.message)
-      );
+      const runGameRecoveryPass = async (isInitialBoot = false) => {
+        try {
+          const stats = await stateStore.purgeStaleGameSessions(
+            undefined,
+            isInitialBoot ? { recoverTxAgeMs: 0 } : {}
+          );
+          if (stats?.failed > 0) {
+            const retryTimer = setTimeout(() => {
+              runGameRecoveryPass(isInitialBoot).catch(() => null);
+            }, 30_000);
+            retryTimer.unref?.();
+          }
+        } catch (err) {
+          console.error('[bot] Failed to purge stale game sessions:', err.message);
+          const retryTimer = setTimeout(() => {
+            runGameRecoveryPass(isInitialBoot).catch(() => null);
+          }, 30_000);
+          retryTimer.unref?.();
+        }
+      };
+      await runGameRecoveryPass(true);
+      const gameRecoveryTimer = setInterval(() => {
+        runGameRecoveryPass(false).catch(() => null);
+      }, 15 * 60 * 1000);
+      gameRecoveryTimer.unref?.();
+
+      startEconomyGcScheduler(stateStore);
 
       // Sync global slash commands once
       console.log(`[bot] Syncing global slash commands...`);

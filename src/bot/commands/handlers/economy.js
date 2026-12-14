@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { sendLog } from '../../logging.js';
 import { resolveMentionedUser } from '../../embeds.js';
@@ -5,8 +6,43 @@ import {
   CURRENCIES, GAME_CURRENCY, blackjackSessions, pokerSessions, createDeck, createBlackjackPlayer,
   validateGameBet, parseBetCommand, parseBet, formatCurrency, currencyMeta, normalizeCurrency,
   isCurrencyToken, playCoinflip, playDice, playSlots, buildBlackjackPayload, buildPokerPayload,
-  persistGameSession, scheduleSessionExpiry
+  persistGameSession, scheduleSessionExpiry, expireSession, serializeSession
 } from '../../games.js';
+
+async function startDurableGameBet({ client, guildId, userId, config, currency, bet, game, disabledMessage, reply, isInteraction, source }) {
+  const store = client.stateStore;
+  if (typeof store?.createPendingGameTransaction !== 'function') {
+    const balance = await validateGameBet({
+      client, guildId, userId, config, currency, bet, game, disabledMessage, reply, isInteraction
+    });
+    return balance ? { balance, opId: null } : null;
+  }
+
+  if (!config.economyEnabled || config[`${game}Enabled`] === false) {
+    await reply(isInteraction ? { content: disabledMessage, ephemeral: true } : disabledMessage);
+    return null;
+  }
+
+  const min = config[`${game}MinBet`] ?? config.blackjackMinBet;
+  const max = config[`${game}MaxBet`] ?? config.blackjackMaxBet;
+  if (!Number.isInteger(bet) || bet < min || bet > max) {
+    const message = `Bet must be between ${min} and ${max}.`;
+    await reply(isInteraction ? { content: message, ephemeral: true } : message);
+    return null;
+  }
+
+  const opId = source?.id ? `${game}:${source.id}` : crypto.randomUUID();
+  await store.createPendingGameTransaction({ guildId, opId, type: game, userId, currency, amount: bet });
+  const debit = await store.debitGameTransactionAtomic(guildId, opId);
+  if (!debit.ok) {
+    await store.refundGameTransactionAtomic(guildId, opId).catch(() => null);
+    const message = `Not enough ${currencyMeta(config, currency).name}.`;
+    await reply(isInteraction ? { content: message, ephemeral: true } : message);
+    return null;
+  }
+
+  return { balance: debit.user, opId };
+}
 
 /** @returns {Promise<unknown>|undefined} */
 export async function handleEconomy(ctx) {
@@ -79,7 +115,7 @@ export async function handleEconomy(ctx) {
 
   if (command.type === 'blackjack') {
     const { bet, currency } = parseBetCommand({ isInteraction, source, args });
-    const balance = await validateGameBet({
+    const started = await startDurableGameBet({
       client,
       guildId: guild.id,
       userId: user.id,
@@ -89,13 +125,15 @@ export async function handleEconomy(ctx) {
       game: 'blackjack',
       disabledMessage: 'Blackjack is disabled.',
       reply,
-      isInteraction
+      isInteraction,
+      source
     });
-    if (!balance) return;
-    // validateGameBet already deducted bet via tryDebitBalance -- do NOT deduct again
+    if (!started) return;
+    const { balance, opId } = started;
     const deck = createDeck();
     const session = {
       guildId: guild.id,
+      opId,
       currency,
       bet,
       deck,
@@ -103,23 +141,48 @@ export async function handleEconomy(ctx) {
       players: [createBlackjackPlayer(user, bet, deck, balance[currency] ?? 0)],
       activePlayerIndex: 0,
       status: 'active',
+      settlementState: 'ACTIVE',
       createdAt: Date.now()
     };
 
-    const sent = await reply(buildBlackjackPayload(config, session));
-    const message = isInteraction ? await source.fetchReply().catch(() => null) : sent;
-    if (message?.id) {
+    let message = null;
+    try {
+      const sent = await reply(buildBlackjackPayload(config, session));
+      message = isInteraction ? await source.fetchReply().catch(() => null) : sent;
+      if (!message?.id) {
+        if (opId && typeof client.stateStore?.refundGameTransactionAtomic === 'function') {
+          await client.stateStore.refundGameTransactionAtomic(guild.id, opId).catch(() => null);
+        } else {
+          await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
+        }
+        return;
+      }
+      if (opId && typeof client.stateStore?.markGameTransactionMessageCreated === 'function') {
+        await client.stateStore.markGameTransactionMessageCreated(guild.id, opId, message.id).catch(() => null);
+      }
       session.messageId = message.id;
       session.timeout = scheduleSessionExpiry(client, 'blackjack', blackjackSessions, message.id);
       blackjackSessions.set(message.id, session);
-      await persistGameSession(client, 'blackjack', message.id, session);
+      if (opId && typeof client.stateStore?.activateGameSessionFromTransaction === 'function') {
+        await client.stateStore.activateGameSessionFromTransaction(guild.id, opId, 'blackjack', message.id, serializeSession(session));
+      } else {
+        await persistGameSession(client, 'blackjack', message.id, session);
+      }
+    } catch (err) {
+      if (message?.id) expireSession(blackjackSessions, message.id);
+      if (opId && typeof client.stateStore?.refundGameTransactionAtomic === 'function') {
+        await client.stateStore.refundGameTransactionAtomic(guild.id, opId).catch(() => null);
+      } else {
+        await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
+      }
+      throw err;
     }
     return;
   }
 
   if (command.type === 'poker') {
     const { bet, currency } = parseBetCommand({ isInteraction, source, args });
-    const balance = await validateGameBet({
+    const started = await startDurableGameBet({
       client,
       guildId: guild.id,
       userId: user.id,
@@ -129,14 +192,16 @@ export async function handleEconomy(ctx) {
       game: 'poker',
       disabledMessage: 'Poker is disabled.',
       reply,
-      isInteraction
+      isInteraction,
+      source
     });
-    if (!balance) return;
+    if (!started) return;
+    const { balance, opId } = started;
 
-    // validateGameBet already deducted bet via tryDebitBalance -- do NOT deduct again
     const deck = createDeck();
     const session = {
       guildId: guild.id,
+      opId,
       userId: user.id,
       currency,
       bet,
@@ -144,15 +209,40 @@ export async function handleEconomy(ctx) {
       hand: [deck.pop(), deck.pop(), deck.pop(), deck.pop(), deck.pop()],
       held: new Set(),
       status: 'active',
+      settlementState: 'ACTIVE',
       createdAt: Date.now()
     };
-    const sent = await reply(buildPokerPayload(config, session));
-    const message = isInteraction ? await source.fetchReply().catch(() => null) : sent;
-    if (message?.id) {
+    let message = null;
+    try {
+      const sent = await reply(buildPokerPayload(config, session));
+      message = isInteraction ? await source.fetchReply().catch(() => null) : sent;
+      if (!message?.id) {
+        if (opId && typeof client.stateStore?.refundGameTransactionAtomic === 'function') {
+          await client.stateStore.refundGameTransactionAtomic(guild.id, opId).catch(() => null);
+        } else {
+          await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
+        }
+        return;
+      }
+      if (opId && typeof client.stateStore?.markGameTransactionMessageCreated === 'function') {
+        await client.stateStore.markGameTransactionMessageCreated(guild.id, opId, message.id).catch(() => null);
+      }
       session.messageId = message.id;
       session.timeout = scheduleSessionExpiry(client, 'poker', pokerSessions, message.id);
       pokerSessions.set(message.id, session);
-      await persistGameSession(client, 'poker', message.id, session);
+      if (opId && typeof client.stateStore?.activateGameSessionFromTransaction === 'function') {
+        await client.stateStore.activateGameSessionFromTransaction(guild.id, opId, 'poker', message.id, serializeSession(session));
+      } else {
+        await persistGameSession(client, 'poker', message.id, session);
+      }
+    } catch (err) {
+      if (message?.id) expireSession(pokerSessions, message.id);
+      if (opId && typeof client.stateStore?.refundGameTransactionAtomic === 'function') {
+        await client.stateStore.refundGameTransactionAtomic(guild.id, opId).catch(() => null);
+      } else {
+        await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
+      }
+      throw err;
     }
     return;
   }

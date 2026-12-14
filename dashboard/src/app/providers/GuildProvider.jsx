@@ -2,27 +2,7 @@ import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api/index.js';
 import { GuildContext } from '../../shared/context/GuildContext.js';
-
-const SERVER_ONLY_FIELDS = ['guildId', 'riotApiKeyConfigured', 'tftApiKeyConfigured', 'slashSync'];
-
-function stripServerFields(config) {
-  const patch = { ...config };
-  for (const field of SERVER_ONLY_FIELDS) {
-    delete patch[field];
-  }
-  return patch;
-}
-
-/** Stable deep-equal for JSON-serializable config objects */
-function configsEqual(a, b) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  try {
-    return JSON.stringify(stripServerFields(a)) === JSON.stringify(stripServerFields(b));
-  } catch {
-    return false;
-  }
-}
+import { configsEqual, executeConfigSavePlan } from './configDiff.js';
 
 export function GuildProvider({ children }) {
   const [selectedGuild, setSelectedGuild] = useState(null);
@@ -75,22 +55,46 @@ export function GuildProvider({ children }) {
   const [saveError, setSaveError] = useState(null);
 
   const saveMutation = useMutation({
-    mutationFn: async (patch) => {
-      return api.saveConfig(selectedGuildId, patch);
+    mutationFn: async (currentDraft) => {
+      return executeConfigSavePlan({
+        guildId: selectedGuildId,
+        serverSnapshot: serverSnapshotRef.current,
+        currentDraft,
+        api,
+      });
     },
-    onSuccess: () => {
+    onSuccess: (savedConfig) => {
+      if (savedConfig && selectedGuildId) {
+        queryClient.setQueryData(['config', selectedGuildId], savedConfig);
+        serverSnapshotRef.current = structuredClone(savedConfig);
+      }
       queryClient.invalidateQueries({ queryKey: ['config', selectedGuildId] });
-      // Update snapshot to current config so dirty resets correctly
-      serverSnapshotRef.current = config ? structuredClone(config) : null;
       setDirty(false);
       setSaveError(null);
       setSaveStatus('saved');
       setTimeout(() => setSaveStatus('idle'), 2000);
     },
     onError: (err) => {
-      setSaveError(err?.message || 'Error committing config');
+      /** @type {any} */
+      const apiErr = err;
+      if (apiErr?.syncedSnapshot && selectedGuildId) {
+        serverSnapshotRef.current = structuredClone(apiErr.syncedSnapshot);
+      }
+      if (apiErr?.syncedDraft && selectedGuildId) {
+        queryClient.setQueryData(['config', selectedGuildId], structuredClone(apiErr.syncedDraft));
+        setDirty(!configsEqual(apiErr.syncedDraft, serverSnapshotRef.current));
+      } else if (apiErr?.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ['config', selectedGuildId] });
+      }
+      const completedCount = Array.isArray(apiErr?.completedOps) ? apiErr.completedOps.length : 0;
+      const baseMsg = apiErr?.message || 'Error committing config';
+      setSaveError(
+        completedCount > 0
+          ? `${baseMsg} (${completedCount} thao tác lời nhắc đã được lưu; bấm Lưu lại để tiếp tục phần còn lại.)`
+          : baseMsg
+      );
       setSaveStatus('error');
-      setTimeout(() => setSaveStatus('idle'), 4000);
+      setTimeout(() => setSaveStatus('idle'), 5000);
     },
   });
 
@@ -163,9 +167,8 @@ export function GuildProvider({ children }) {
     if (!selectedGuildId) return;
     const currentConfig = queryClient.getQueryData(['config', selectedGuildId]) || config;
     if (!currentConfig) return;
-    const patch = stripServerFields(currentConfig);
     try {
-      await saveMutation.mutateAsync(patch);
+      await saveMutation.mutateAsync(currentConfig);
     } catch {
       // Error surfaced via saveMutation.onError and saveError state
     }

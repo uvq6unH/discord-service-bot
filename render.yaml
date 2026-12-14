@@ -95,6 +95,8 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
+      - key: CONFIG_ENCRYPTION_KEY
+        sync: false
 
   # ── Lavalink (Docker — tùy chọn, cần cho music commands) ─────────────────
   - type: web

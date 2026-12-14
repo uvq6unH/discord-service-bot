@@ -33,6 +33,46 @@ export default function LandingPage() {
         return language === 'vi'
           ? 'Cấu hình Redirect URI không khớp với Discord Developer Portal.'
           : 'Redirect URI mismatch with Discord Developer Portal.';
+      case 'invalid_client':
+        return language === 'vi'
+          ? 'DISCORD_CLIENT_ID hoặc DISCORD_CLIENT_SECRET không đúng hoặc đã bị reset trên Discord Developer Portal. Hãy cập nhật lại biến môi trường rồi thử lại.'
+          : 'Invalid Discord OAuth client credentials (DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET). Please check your environment configuration and try again.';
+      case 'discord_blocked':
+        return language === 'vi'
+          ? 'Yêu cầu xác thực bị Discord/Cloudflare hoặc proxy trung gian từ chối (HTTP 403). Kiểm tra lại DISCORD_API_BASE_URL / DISCORD_PROXY_SECRET hoặc đổi Region host.'
+          : 'Authentication request was blocked (HTTP 403) by Discord Cloudflare or upstream proxy. Check DISCORD_API_BASE_URL / DISCORD_PROXY_SECRET or host region.';
+      case 'discord_timeout':
+        return language === 'vi'
+          ? 'Kết nối tới Discord OAuth API bị timeout hoặc gián đoạn mạng. Vui lòng thử đăng nhập lại sau vài giây.'
+          : 'Connection to Discord OAuth API timed out or was interrupted. Please try again in a few seconds.';
+      case 'discord_upstream_error':
+        return language === 'vi'
+          ? 'Máy chủ Discord đang gặp sự cố tạm thời (HTTP 5xx). Vui lòng thử lại sau ít phút.'
+          : 'Discord API returned a temporary server error (HTTP 5xx). Please try again shortly.';
+      case 'user_fetch_failed':
+        return language === 'vi'
+          ? 'Đã đổi token thành công nhưng không thể lấy thông tin tài khoản Discord (/users/@me). Vui lòng thử lại.'
+          : 'OAuth token succeeded, but fetching Discord user profile (/users/@me) failed. Please try again.';
+      case 'auth_service_unavailable':
+        return language === 'vi'
+          ? 'Dịch vụ lưu phiên Redis tạm thời không khả dụng. Vui lòng thử lại sau ít phút.'
+          : 'Session Redis service is temporarily unavailable. Please try again shortly.';
+      case 'state_already_consumed':
+        return language === 'vi'
+          ? 'Mã xác thực OAuth đã được sử dụng trước đó (do bấm mở lại link callback cũ hoặc tab trùng). Vui lòng bấm Thử lại.'
+          : 'OAuth state was already consumed (stale callback link or duplicate tab). Please click Retry below.';
+      case 'session_mismatch':
+        return language === 'vi'
+          ? 'Phiên đăng nhập không khớp với trình duyệt đã khởi tạo yêu cầu. Vui lòng mở lại trang đăng nhập và thử lại.'
+          : 'OAuth callback session did not match the initiating browser session. Please retry login.';
+      case 'access_denied':
+        return language === 'vi'
+          ? 'Bạn đã hủy cấp quyền đăng nhập trên Discord.'
+          : 'You cancelled Discord authorization.';
+      case 'consent_required':
+        return language === 'vi'
+          ? 'Cần xác nhận lại quyền truy cập ứng dụng trên Discord. Vui lòng bấm Thử lại.'
+          : 'Discord requires re-consenting to application permissions. Please click Retry.';
       case 'missing_code':
         return language === 'vi'
           ? 'Không nhận được mã xác thực từ Discord. Vui lòng thử lại.'

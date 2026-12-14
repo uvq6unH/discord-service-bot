@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -222,7 +223,7 @@ function revivePokerSession(session) {
   return session;
 }
 
-function serializeSession(session) {
+export function serializeSession(session) {
   const copy = { ...session };
   delete copy.timeout;
   if (copy.held instanceof Set) {
@@ -242,18 +243,38 @@ export function withGameSessionLock(client, gameType, guildId, messageId, fn) {
   return gameSessionMutex(`${gameType}:${guildId}:${messageId}`, fn);
 }
 
-export async function getGameSession(client, type, map, guildId, messageId) {
+export async function getGameSession(client, type, map, guildId, messageId, options = {}) {
   let session = map.get(messageId);
   if (session && session.guildId !== guildId) return null;
-  if (!session) {
-    session = await client.stateStore.getGameSession(guildId, type, messageId);
-    if (type === 'poker') revivePokerSession(session);
-    if (session?.status === 'active') {
+
+  // Verify against durable StateStore whenever available so purged/refunded sessions
+  // cannot be replayed from stale in-memory state.
+  if (typeof client?.stateStore?.getGameSession === 'function') {
+    const persisted = await client.stateStore.getGameSession(guildId, type, messageId);
+    if (!persisted || persisted.status !== 'active') {
+      if (session?.timeout) clearTimeout(session.timeout);
+      map.delete(messageId);
+      return null;
+    }
+    if (remainingSessionTtl(persisted) <= 0) {
+      if (session?.timeout) clearTimeout(session.timeout);
+      map.delete(messageId);
+      if (typeof client.stateStore.refundAndDeleteGameSession === 'function') {
+        await client.stateStore.refundAndDeleteGameSession(guildId, type, messageId, {
+          lockHeld: Boolean(options.lockHeld)
+        }).catch(() => null);
+      }
+      return null;
+    }
+    if (!session) {
+      session = type === 'poker' ? revivePokerSession(persisted) : persisted;
       session.timeout = scheduleSessionExpiry(client, type, map, messageId, session);
       map.set(messageId, session);
     }
+    return session;
   }
-  return session;
+
+  return session ?? null;
 }
 
 function remainingSessionTtl(session) {
@@ -338,6 +359,7 @@ function settleBlackjackSession(client, session) {
     if (handState.outcome === 'canceled') {
       // Refund the original bet on cancel
       handState.payout = handState.bet ?? 0;
+      totalPayout += handState.payout;
       results.push(`${player.username}: ${formatHand(handState.cards)} - canceled (refunded)`);
       continue;
     }
@@ -393,7 +415,7 @@ function shouldDealerHit(session) {
 }
 
 export function buildBlackjackPayload(config, session) {
-  const finished = session.status === 'finished';
+  const finished = session.status !== 'active';
   const activePlayer = activeBlackjackPlayer(session);
   const fields = [
     `Currency: ${currencyMeta(config, session.currency).name}`,
@@ -445,15 +467,68 @@ export function buildBlackjackPayload(config, session) {
 export async function finishBlackjackSession(client, session, config) {
   const result = settleBlackjackSession(client, session);
   session.totalPayout = result.totalPayout;
+  const msgId = session.messageId;
+  const allCanceled = session.players.every((p) => p.hands.every((h) => h.outcome === 'canceled'));
+  const terminalState = allCanceled ? 'SETTLED_CANCELLED' : (result.totalPayout > 0 ? 'SETTLED_WIN' : 'SETTLED_LOSS');
+  const statusMap = {
+    SETTLED_WIN: 'settled_win',
+    SETTLED_LOSS: 'settled_loss',
+    SETTLED_CANCELLED: 'settled_cancelled'
+  };
+  const outcomes = session.players.map((p) => ({
+    userId: p.userId,
+    payout: p.hands.reduce((sum, handState) => sum + (handState.payout ?? 0), 0)
+  }));
+
   if (result.totalPayout > 0) {
+    if (msgId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'blackjack', msgId, 'SETTLEMENT_PENDING', {
+        lockHeld: true,
+        outcomes,
+        totalPayout: result.totalPayout
+      });
+    }
     for (const player of session.players) {
       const playerPayout = player.hands.reduce((sum, handState) => sum + (handState.payout ?? 0), 0);
-      const next = playerPayout > 0
-        ? await client.stateStore.adjustBalance(session.guildId, player.userId, session.currency, playerPayout)
-        : await client.stateStore.getBalance(session.guildId, player.userId);
+      let next;
+      if (playerPayout > 0) {
+        if (msgId && typeof client?.stateStore?.applyGameSettlementAtomic === 'function') {
+          const settled = await client.stateStore.applyGameSettlementAtomic(
+            session.guildId,
+            'blackjack',
+            msgId,
+            player.userId,
+            session.currency,
+            playerPayout
+          );
+          next = settled?.user ?? await client.stateStore.getBalance(session.guildId, player.userId);
+        } else {
+          next = await client.stateStore.adjustBalance(session.guildId, player.userId, session.currency, playerPayout);
+        }
+      } else {
+        next = await client.stateStore.getBalance(session.guildId, player.userId);
+      }
       player.finalBalance = next[session.currency] ?? 0;
     }
+    session.status = statusMap[terminalState];
+    session.settlementState = terminalState;
+    if (msgId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'blackjack', msgId, terminalState, {
+        lockHeld: true,
+        outcomes,
+        totalPayout: result.totalPayout
+      });
+    }
   } else {
+    session.status = 'settled_loss';
+    session.settlementState = 'SETTLED_LOSS';
+    if (msgId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'blackjack', msgId, 'SETTLED_LOSS', {
+        lockHeld: true,
+        outcomes,
+        totalPayout: 0
+      });
+    }
     for (const player of session.players) {
       const balance = await client.stateStore.getBalance(session.guildId, player.userId);
       player.finalBalance = balance[session.currency] ?? 0;
@@ -494,7 +569,7 @@ function evaluateVideoPoker(hand) {
 }
 
 export function buildPokerPayload(config, session) {
-  const finished = session.status === 'finished';
+  const finished = session.status !== 'active';
   const heldText = session.held.size ? [...session.held].map((index) => index + 1).join(', ') : 'none';
   const result = finished ? evaluateVideoPoker(session.hand) : null;
   const embed = new EmbedBuilder()
@@ -530,7 +605,6 @@ export function buildPokerPayload(config, session) {
 }
 
 export async function finishPokerSession(client, session, config, canceled = false) {
-  session.status = 'finished';
   let payout = 0;
   if (canceled) {
     // Refund the full bet on cancel
@@ -544,46 +618,214 @@ export async function finishPokerSession(client, session, config, canceled = fal
     payout = session.bet * evaluateVideoPoker(session.hand).multiplier;
   }
   session.payout = payout;
+  const terminalState = canceled ? 'SETTLED_CANCELLED' : (payout > 0 ? 'SETTLED_WIN' : 'SETTLED_LOSS');
+  const statusMap = {
+    SETTLED_WIN: 'settled_win',
+    SETTLED_LOSS: 'settled_loss',
+    SETTLED_CANCELLED: 'settled_cancelled'
+  };
+  const outcomes = [{ userId: session.userId, payout }];
+
   if (payout > 0) {
-    const next = await client.stateStore.adjustBalance(session.guildId, session.userId, session.currency, payout);
+    if (session.messageId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'poker', session.messageId, 'SETTLEMENT_PENDING', {
+        lockHeld: true,
+        outcomes,
+        totalPayout: payout
+      });
+    }
+    let next;
+    if (session.messageId && typeof client?.stateStore?.applyGameSettlementAtomic === 'function') {
+      const settled = await client.stateStore.applyGameSettlementAtomic(
+        session.guildId,
+        'poker',
+        session.messageId,
+        session.userId,
+        session.currency,
+        payout
+      );
+      next = settled?.user ?? await client.stateStore.getBalance(session.guildId, session.userId);
+    } else {
+      next = await client.stateStore.adjustBalance(session.guildId, session.userId, session.currency, payout);
+    }
+    session.status = statusMap[terminalState];
+    session.settlementState = terminalState;
+    if (session.messageId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'poker', session.messageId, terminalState, {
+        lockHeld: true,
+        outcomes,
+        totalPayout: payout
+      });
+    }
     session.finalBalance = next[session.currency] ?? 0;
   } else {
+    session.status = 'settled_loss';
+    session.settlementState = 'SETTLED_LOSS';
+    if (session.messageId && typeof client?.stateStore?.markGameSessionSettlement === 'function') {
+      await client.stateStore.markGameSessionSettlement(session.guildId, 'poker', session.messageId, 'SETTLED_LOSS', {
+        lockHeld: true,
+        outcomes,
+        totalPayout: 0
+      });
+    }
     const balance = await client.stateStore.getBalance(session.guildId, session.userId);
     session.finalBalance = balance[session.currency] ?? 0;
   }
   return buildPokerPayload(config, session);
 }
 
+async function executeDurableInGameWager({
+  client,
+  interaction,
+  session,
+  userId,
+  amount,
+  action,
+  disabledMessage,
+  insufficientMessage,
+  mutateSession
+}) {
+  const store = client?.stateStore;
+  const messageId = interaction.message.id;
+  const opId = `bj:${action}:${interaction.id ? String(interaction.id) : crypto.randomUUID()}`;
+
+  if (Array.isArray(session.appliedWagerOps) && session.appliedWagerOps.includes(opId)) {
+    return { ok: true, alreadyApplied: true };
+  }
+
+  const canDurableCommit =
+    typeof store?.commitInGameWagerToSession === 'function' &&
+    typeof store?.createPendingGameTransaction === 'function' &&
+    typeof store?.debitGameTransactionAtomic === 'function';
+
+  if (!canDurableCommit) {
+    // Compatibility fallback for mocked StateStore stubs in unit tests
+    if (action === 'join') {
+      const balance = await validateGameBet({
+        client,
+        guildId: session.guildId,
+        userId,
+        config: disabledMessage.config,
+        currency: session.currency,
+        bet: amount,
+        game: 'blackjack',
+        disabledMessage: disabledMessage.text,
+        reply: (payload) => interaction.reply(payload),
+        isInteraction: true
+      });
+      if (!balance) return { ok: false, handled: true };
+      mutateSession(session, balance);
+      return { ok: true, alreadyApplied: false, usedDurable: false };
+    }
+    const debit = await store.tryDebitBalance(session.guildId, userId, session.currency, amount);
+    if (!debit.ok) {
+      await interaction.reply({ content: insufficientMessage, ephemeral: true });
+      return { ok: false, handled: true };
+    }
+    mutateSession(session, debit.balance);
+    return { ok: true, alreadyApplied: false, usedDurable: false };
+  }
+
+  if (action === 'join') {
+    const cfg = disabledMessage.config;
+    if (!cfg.economyEnabled || cfg.blackjackEnabled === false) {
+      await interaction.reply({ content: disabledMessage.text, ephemeral: true });
+      return { ok: false, handled: true };
+    }
+    const limits = getGameBetLimits(cfg, 'blackjack');
+    if (!Number.isInteger(amount) || amount < limits.min || amount > limits.max) {
+      await interaction.reply({ content: `Bet must be between ${limits.min} and ${limits.max}.`, ephemeral: true });
+      return { ok: false, handled: true };
+    }
+  }
+
+  await store.createPendingGameTransaction({
+    guildId: session.guildId,
+    opId,
+    type: 'blackjack',
+    subAction: action,
+    messageId,
+    userId,
+    currency: session.currency,
+    amount
+  });
+
+  const debit = await store.debitGameTransactionAtomic(session.guildId, opId);
+  if (!debit.ok) {
+    await store.refundGameTransactionAtomic(session.guildId, opId).catch(() => null);
+    const msg = action === 'join'
+      ? `Not enough ${currencyMeta(disabledMessage.config, session.currency).name}.`
+      : insufficientMessage;
+    await interaction.reply({ content: msg, ephemeral: true });
+    return { ok: false, handled: true };
+  }
+
+  const candidate = serializeSession(structuredClone(serializeSession(session)));
+  mutateSession(candidate, debit.user ?? {});
+
+  let committed;
+  try {
+    committed = await store.commitInGameWagerToSession(
+      session.guildId,
+      opId,
+      'blackjack',
+      messageId,
+      session.version ?? 0,
+      candidate
+    );
+  } catch (err) {
+    // Immediate best-effort compensation on commit failure; crash-recovery worker handles SIGKILL windows
+    await store.refundGameTransactionAtomic(session.guildId, opId).catch(() => null);
+    throw err;
+  }
+
+  if (committed?.session) {
+    session.players = committed.session.players;
+    session.deck = committed.session.deck;
+    session.version = committed.session.version;
+    session.appliedWagerOps = committed.session.appliedWagerOps;
+  }
+  return { ok: true, alreadyApplied: Boolean(committed?.alreadyApplied), usedDurable: true };
+}
+
 export async function handleBlackjackButton(interaction, { client, config }) {
   return withGameSessionLock(client, 'blackjack', interaction.guild.id, interaction.message.id, async () => {
     const [, action] = interaction.customId.split(':');
-    const session = await getGameSession(client, 'blackjack', blackjackSessions, interaction.guild.id, interaction.message.id);
+    const session = await getGameSession(client, 'blackjack', blackjackSessions, interaction.guild.id, interaction.message.id, { lockHeld: true });
     if (!session || session.status !== 'active') {
       await interaction.reply({ content: 'Blackjack session expired.', ephemeral: true });
       return;
     }
     refreshSessionExpiry(client, 'blackjack', blackjackSessions, interaction.message.id);
 
+    const replayOpId = interaction.id ? `bj:${action}:${String(interaction.id)}` : null;
+    if (replayOpId && ['join', 'double', 'split'].includes(action) && Array.isArray(session.appliedWagerOps) && session.appliedWagerOps.includes(replayOpId)) {
+      await interaction.update(buildBlackjackPayload(config, session));
+      return;
+    }
+
     if (action === 'join') {
       if (session.players.some((player) => player.userId === interaction.user.id)) {
         await interaction.reply({ content: 'You are already at this table.', ephemeral: true });
         return;
       }
-      const balance = await validateGameBet({
+      const res = await executeDurableInGameWager({
         client,
-        guildId: session.guildId,
+        interaction,
+        session,
         userId: interaction.user.id,
-        config,
-        currency: session.currency,
-        bet: session.bet,
-        game: 'blackjack',
-        disabledMessage: 'Blackjack is disabled.',
-        reply: (payload) => interaction.reply(payload),
-        isInteraction: true
+        amount: session.bet,
+        action: 'join',
+        disabledMessage: { config, text: 'Blackjack is disabled.' },
+        insufficientMessage: 'Insufficient balance.',
+        mutateSession: (targetSession, balance) => {
+          targetSession.players.push(createBlackjackPlayer(interaction.user, targetSession.bet, targetSession.deck, balance[targetSession.currency] ?? 0));
+        }
       });
-      if (!balance) return;
-      session.players.push(createBlackjackPlayer(interaction.user, session.bet, session.deck, balance[session.currency] ?? 0));
-      await persistGameSession(client, 'blackjack', interaction.message.id, session);
+      if (!res.ok) return;
+      if (!res.usedDurable) {
+        await persistGameSession(client, 'blackjack', interaction.message.id, session);
+      }
       await interaction.update(buildBlackjackPayload(config, session));
       return;
     }
@@ -612,35 +854,57 @@ export async function handleBlackjackButton(interaction, { client, config }) {
         await interaction.reply({ content: 'Cannot double this hand.', ephemeral: true });
         return;
       }
-      const debit = await client.stateStore.tryDebitBalance(session.guildId, player.userId, session.currency, hand.bet);
-      if (!debit.ok) {
-        await interaction.reply({ content: 'Cannot double this hand: insufficient balance.', ephemeral: true });
-        return;
-      }
-      player.balanceAfterReserved = debit.balance[session.currency] ?? Math.max(0, (player.balanceAfterReserved ?? 0) - hand.bet);
-      hand.bet *= 2;
-      hand.didDouble = true;
-      hand.cards.push(session.deck.pop());
-      hand.done = true;
+      const wagerAmount = hand.bet;
+      const res = await executeDurableInGameWager({
+        client,
+        interaction,
+        session,
+        userId: player.userId,
+        amount: wagerAmount,
+        action: 'double',
+        disabledMessage: { config, text: 'Blackjack is disabled.' },
+        insufficientMessage: 'Cannot double this hand: insufficient balance.',
+        mutateSession: (targetSession, balance) => {
+          const targetPlayer = activeBlackjackPlayer(targetSession);
+          const targetHand = activeBlackjackHand(targetSession);
+          targetPlayer.balanceAfterReserved = balance[targetSession.currency] ?? Math.max(0, (targetPlayer.balanceAfterReserved ?? 0) - targetHand.bet);
+          targetHand.bet *= 2;
+          targetHand.didDouble = true;
+          targetHand.cards.push(targetSession.deck.pop());
+          targetHand.done = true;
+        }
+      });
+      if (!res.ok) return;
     } else if (action === 'split') {
       if (player.hands.length >= 2 || !isPair(hand.cards)) {
         await interaction.reply({ content: 'Cannot split this hand.', ephemeral: true });
         return;
       }
-      const debit = await client.stateStore.tryDebitBalance(session.guildId, player.userId, session.currency, hand.bet);
-      if (!debit.ok) {
-        await interaction.reply({ content: 'Cannot split this hand: insufficient balance.', ephemeral: true });
-        return;
-      }
-      player.balanceAfterReserved = debit.balance[session.currency] ?? Math.max(0, (player.balanceAfterReserved ?? 0) - hand.bet);
-      const secondCard = hand.cards.pop();
-      hand.cards.push(session.deck.pop());
-      player.hands.splice(player.activeHandIndex + 1, 0, {
-        cards: [secondCard, session.deck.pop()],
-        bet: hand.bet,
-        done: false,
-        didDouble: false
+      const wagerAmount = hand.bet;
+      const res = await executeDurableInGameWager({
+        client,
+        interaction,
+        session,
+        userId: player.userId,
+        amount: wagerAmount,
+        action: 'split',
+        disabledMessage: { config, text: 'Blackjack is disabled.' },
+        insufficientMessage: 'Cannot split this hand: insufficient balance.',
+        mutateSession: (targetSession, balance) => {
+          const targetPlayer = activeBlackjackPlayer(targetSession);
+          const targetHand = activeBlackjackHand(targetSession);
+          targetPlayer.balanceAfterReserved = balance[targetSession.currency] ?? Math.max(0, (targetPlayer.balanceAfterReserved ?? 0) - targetHand.bet);
+          const secondCard = targetHand.cards.pop();
+          targetHand.cards.push(targetSession.deck.pop());
+          targetPlayer.hands.splice(targetPlayer.activeHandIndex + 1, 0, {
+            cards: [secondCard, targetSession.deck.pop()],
+            bet: targetHand.bet,
+            done: false,
+            didDouble: false
+          });
+        }
       });
+      if (!res.ok) return;
     } else if (action === 'cancel') {
       for (const handState of player.hands) {
         handState.done = true;
@@ -653,7 +917,7 @@ export async function handleBlackjackButton(interaction, { client, config }) {
     const payload = session.activePlayerIndex >= session.players.length
       ? await finishBlackjackSession(client, session, config)
       : buildBlackjackPayload(config, session);
-    if (session.status === 'finished') {
+    if (session.status !== 'active') {
       expireSession(blackjackSessions, interaction.message.id);
       await deletePersistedSession(client, 'blackjack', session, interaction.message.id);
     } else {
@@ -666,7 +930,7 @@ export async function handleBlackjackButton(interaction, { client, config }) {
 export async function handlePokerButton(interaction, { client, config }) {
   return withGameSessionLock(client, 'poker', interaction.guild.id, interaction.message.id, async () => {
     const [, action, targetUserId, indexValue] = interaction.customId.split(':');
-    const session = await getGameSession(client, 'poker', pokerSessions, interaction.guild.id, interaction.message.id);
+    const session = await getGameSession(client, 'poker', pokerSessions, interaction.guild.id, interaction.message.id, { lockHeld: true });
     if (!session || session.status !== 'active') {
       await interaction.reply({ content: 'Poker session expired.', ephemeral: true });
       return;

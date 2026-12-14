@@ -91,10 +91,28 @@ function normalizeModeration(val) {
   };
 }
 
-function normalizeReminders(reminders) {
+function resolveSyncedModerationFlag(patchModVal, patchFlatVal, curModVal, curFlatVal, fallbackVal) {
+  const modProvided = patchModVal !== undefined;
+  const flatProvided = patchFlatVal !== undefined;
+  const modChanged = modProvided && Boolean(patchModVal) !== Boolean(curModVal);
+  const flatChanged = flatProvided && Boolean(patchFlatVal) !== Boolean(curFlatVal);
+  if (flatChanged && !modChanged) return Boolean(patchFlatVal);
+  if (modChanged && !flatChanged) return Boolean(patchModVal);
+  if (modProvided) return Boolean(patchModVal);
+  if (flatProvided) return Boolean(patchFlatVal);
+  return Boolean(fallbackVal);
+}
+
+function normalizeReminders(reminders, previousReminders = []) {
   if (!Array.isArray(reminders)) {
     return [];
   }
+
+  const prevById = new Map(
+    (Array.isArray(previousReminders) ? previousReminders : [])
+      .filter((r) => r && typeof r === 'object' && r.id)
+      .map((r) => [String(r.id), r])
+  );
 
   const seenIds = new Set();
   const seenContent = new Set();
@@ -126,8 +144,9 @@ function normalizeReminders(reminders) {
     const id = rawId || `rem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const channelId = normalizeSnowflakeId(item?.channelId);
     const message = String(item?.message ?? '').trim();
-    const time = String(item?.time ?? '').trim();
+    let time = String(item?.time ?? '').trim();
     const repeat = ['none', 'hourly', 'daily', 'weekly', 'monthly'].includes(item?.repeat) ? item.repeat : 'none';
+    const enabled = item?.enabled !== false;
 
     const imageUrl = sanitizeHttpUrl(item?.imageUrl);
 
@@ -137,10 +156,43 @@ function normalizeReminders(reminders) {
     if (seenIds.has(id)) continue;
     seenIds.add(id);
 
+    const prev = prevById.get(id);
+    if (prev && Number.isFinite(Number(prev.lastOccurrenceMs))) {
+      const incomingMs = new Date(time).getTime();
+      const prevMs = new Date(prev.time).getTime();
+      // Guard inside distributed lock: if a stale Dashboard PUT carries the exact
+      // pre-tick occurrence timestamp that the worker already fired and advanced,
+      // preserve the worker's advanced `prev.time` so Split Mode cannot roll it back.
+      if (Number.isFinite(incomingMs) && Number.isFinite(prevMs) && incomingMs === Number(prev.lastOccurrenceMs) && prevMs > incomingMs) {
+        time = prev.time;
+      }
+    }
+
     // Deduplicate identical reminder occurrences (same channel, message, time, imageUrl)
     const contentKey = `${channelId}:${message}:${time}:${imageUrl}`;
     if (seenContent.has(contentKey)) continue;
     seenContent.add(contentKey);
+
+    const incomingVersion = Number.isInteger(item?.version) && item.version >= 1 ? item.version : 1;
+    let version = prev ? Math.max(Number(prev.version) || 1, incomingVersion) : incomingVersion;
+    if (prev) {
+      const changed =
+        prev.channelId !== channelId ||
+        prev.message !== message ||
+        prev.time !== time ||
+        prev.repeat !== repeat ||
+        (prev.imageUrl || '') !== (imageUrl || '') ||
+        (prev.enabled !== false) !== enabled ||
+        JSON.stringify(prev.userIds ?? []) !== JSON.stringify(userIds) ||
+        JSON.stringify(prev.roleIds ?? []) !== JSON.stringify(roleIds);
+      if (changed) {
+        version = Math.max(Number(prev.version) || 1, incomingVersion) + 1;
+      }
+    }
+
+    const lastOccurrenceMs = Number.isFinite(Number(item?.lastOccurrenceMs))
+      ? Number(item.lastOccurrenceMs)
+      : (Number.isFinite(Number(prev?.lastOccurrenceMs)) ? Number(prev.lastOccurrenceMs) : undefined);
 
     result.push({
       id,
@@ -151,6 +203,9 @@ function normalizeReminders(reminders) {
       time,
       repeat,
       imageUrl: imageUrl || '',
+      enabled,
+      version,
+      ...(lastOccurrenceMs !== undefined ? { lastOccurrenceMs } : {})
     });
 
     if (result.length >= 50) break;
@@ -496,10 +551,55 @@ function readStoredApiSecrets(stored) {
   };
 }
 
-function getSecretEncryptionKey() {
-  const raw = process.env.CONFIG_ENCRYPTION_KEY?.trim() || process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-  if (!raw) return null;
-  return crypto.createHash('sha256').update(raw).digest();
+function deriveEncryptionKey(rawSecret) {
+  return crypto.createHash('sha256').update(rawSecret).digest();
+}
+
+function getSecretEncryptionKeys() {
+  const configuredPrimary = process.env.CONFIG_ENCRYPTION_KEY?.trim() || '';
+  const redisFallback = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '';
+  const primaryRaw = configuredPrimary || redisFallback;
+  if (!primaryRaw) {
+    return { primaryKey: null, fallbackKeys: [] };
+  }
+
+  const seenSecrets = new Set([primaryRaw]);
+  const previousList = String(process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  const fallbackRaws = [];
+  for (const prev of previousList) {
+    if (!seenSecrets.has(prev)) {
+      seenSecrets.add(prev);
+      fallbackRaws.push(prev);
+    }
+  }
+  if (redisFallback && !seenSecrets.has(redisFallback)) {
+    seenSecrets.add(redisFallback);
+    fallbackRaws.push(redisFallback);
+  }
+
+  return {
+    primaryKey: deriveEncryptionKey(primaryRaw),
+    fallbackKeys: fallbackRaws.map(deriveEncryptionKey)
+  };
+}
+
+function decryptGuildSecretsWithFallback(payload, keys) {
+  if (!keys?.primaryKey) return null;
+  const primaryMatch = decryptGuildSecrets(payload, keys.primaryKey);
+  if (primaryMatch) {
+    return { secrets: primaryMatch, usedFallback: false };
+  }
+  for (const fallbackKey of keys.fallbackKeys ?? []) {
+    const fallbackMatch = decryptGuildSecrets(payload, fallbackKey);
+    if (fallbackMatch) {
+      return { secrets: fallbackMatch, usedFallback: true };
+    }
+  }
+  return null;
 }
 
 function encryptGuildSecrets(secrets, keyBuf) {
@@ -552,7 +652,10 @@ export class ConfigStore {
     /** @type {Map<string, { riotApiKey?: string, tftApiKey?: string }>} */
     this._runtimeSecrets = new Map();
     /** @type {Set<string>} */
+    this._legacyEncryptedGuilds = new Set();
+    /** @type {Set<string>} */
     this._knownIndexIds = new Set();
+    this._indexFetchedAt = 0;
     this._secretsKeyFor = (guildId) => `config:secrets:${guildId}`;
     this._saveQueue = Promise.resolve();
     this._withLock = createMutexPool();
@@ -662,6 +765,7 @@ export class ConfigStore {
 
       this.cache = Object.fromEntries(entries);
       this._knownIndexIds = new Set(guildIds);
+      this._indexFetchedAt = Date.now();
       if (this._migrateSecretsOffDisk()) {
         await this._flushAll();
       }
@@ -691,9 +795,10 @@ export class ConfigStore {
     if (this._knownIndexIds.has(guildId)) return;
 
     // Atomically register new guildId into config:_index under distributed lock
+    let indexErr = null;
     try {
       await withRedisLock(this._redis, 'lock:config:_index', 5, async () => {
-        const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
+        const raw = await this._redis.get(this._KEY_INDEX);
         const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
         if (Array.isArray(ids)) {
           for (const id of ids) this._knownIndexIds.add(id);
@@ -703,26 +808,67 @@ export class ConfigStore {
           await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
         }
         this._knownIndexIds.add(guildId);
+        this._indexFetchedAt = Date.now();
       }, { waitMs: 3000 });
-    } catch {
-      // Best-effort fallback if lock cannot be acquired
-      try {
-        const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
-        const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
-        if (!Array.isArray(ids) || !ids.includes(guildId)) {
-          const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
-          await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
-        }
-        this._knownIndexIds.add(guildId);
-      } catch { /* ignore */ }
+    } catch (lockErr) {
+      indexErr = lockErr;
+      // Fallback only if lock contention/unavailability occurred; still fail if Redis SET itself fails
+      const raw = await this._redis.get(this._KEY_INDEX);
+      const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+      if (!Array.isArray(ids) || !ids.includes(guildId)) {
+        const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
+        await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
+      }
+      this._knownIndexIds.add(guildId);
+      this._indexFetchedAt = Date.now();
+      indexErr = null;
+    }
+    if (indexErr) {
+      throw indexErr;
     }
   }
 
   save(guildId) {
-    this._saveQueue = this._saveQueue
-      .then(() => (guildId ? this._saveGuild(guildId) : this._flushAll()))
-      .catch((err) => console.error('[ConfigStore] Save error:', err));
-    return this._saveQueue;
+    const opPromise = this._saveQueue.then(() =>
+      guildId ? this._saveGuild(guildId) : this._flushAll()
+    );
+    // Keep internal save queue alive so one failure does not poison future writes,
+    // while returning the rejecting opPromise so callers never mistake Redis errors for success.
+    this._saveQueue = opPromise.catch((err) => {
+      console.error('[ConfigStore] Save error:', err);
+    });
+    return opPromise;
+  }
+
+  async _commitGuildState(guildId, nextStored) {
+    const clean = { ...nextStored };
+    delete clean.commands;
+    delete clean.guildId;
+    delete clean.riotApiKey;
+    delete clean.tftApiKey;
+    delete clean.expectedConfigVersion;
+
+    const hasPrev = Object.prototype.hasOwnProperty.call(this.cache, guildId);
+    const prevCache = hasPrev ? this.cache[guildId] : undefined;
+    const prevTs = this._cacheTimestamps.get(guildId);
+
+    this.cache[guildId] = clean;
+    try {
+      await this.save(guildId);
+    } catch (err) {
+      // Roll back in-memory cache so process memory never diverges from Redis
+      if (hasPrev) {
+        this.cache[guildId] = prevCache;
+      } else {
+        delete this.cache[guildId];
+      }
+      if (prevTs !== undefined) {
+        this._cacheTimestamps.set(guildId, prevTs);
+      } else {
+        this._cacheTimestamps.delete(guildId);
+      }
+      throw err;
+    }
   }
 
   invalidate(guildId) {
@@ -754,14 +900,19 @@ export class ConfigStore {
         console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
         stored = this.cache[guildId] ?? {};
       }
-      const encKey = getSecretEncryptionKey();
-      if (encKey) {
+      const encKeys = getSecretEncryptionKeys();
+      if (encKeys.primaryKey) {
         try {
           const rawSecrets = await this._redis.get(this._secretsKeyFor(guildId));
           if (rawSecrets) {
-            const dec = decryptGuildSecrets(rawSecrets, encKey);
-            if (dec && (dec.riotApiKey || dec.tftApiKey)) {
-              this._runtimeSecrets.set(guildId, dec);
+            const decrypted = decryptGuildSecretsWithFallback(rawSecrets, encKeys);
+            if (decrypted?.secrets && (decrypted.secrets.riotApiKey || decrypted.secrets.tftApiKey)) {
+              this._runtimeSecrets.set(guildId, decrypted.secrets);
+              if (decrypted.usedFallback) {
+                this._legacyEncryptedGuilds.add(guildId);
+              } else {
+                this._legacyEncryptedGuilds.delete(guildId);
+              }
             }
           }
         } catch { /* non-fatal */ }
@@ -813,6 +964,17 @@ export class ConfigStore {
     }
     const mergedDisabledCommands = Array.from(disabledSet).slice(0, 200);
 
+    const resolvedModeration = {
+      ...normalizeModeration(stored.moderation ?? defaultConfig.moderation),
+      commands: modCmds
+    };
+    if (stored.moderation?.enabled === undefined && stored.autoModEnabled !== undefined) {
+      resolvedModeration.enabled = Boolean(stored.autoModEnabled);
+    }
+    if (stored.moderation?.antiLink === undefined && stored.antiLinkEnabled !== undefined) {
+      resolvedModeration.antiLink = Boolean(stored.antiLinkEnabled);
+    }
+
     const base = {
       guildId,
       ...clone(defaultConfig),
@@ -822,10 +984,7 @@ export class ConfigStore {
         ...(stored.core ?? {}),
         commands: coreCmds
       },
-      moderation: {
-        ...normalizeModeration(stored.moderation ?? defaultConfig.moderation),
-        commands: modCmds
-      },
+      moderation: resolvedModeration,
       levels: {
         ...(defaultConfig.levels ?? {}),
         ...(stored.levels ?? {}),
@@ -859,30 +1018,33 @@ export class ConfigStore {
       selfRolePanels: normalizeSelfRolePanels(stored.selfRolePanels, stored.selfRoles, stored.selfRolePanelTitle, stored.selfRolePanelMessage),
       autoReplies: normalizeAutoReplies(stored.autoReplies ?? defaultConfig.autoReplies),
       reminders: normalizeReminders(stored.reminders ?? defaultConfig.reminders),
-      countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig.countersEnabled ?? true),
+      countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig),
       counters: normalizeCounters(stored.counters),
       quizScoring: normalizeQuizScoring(stored.quizScoring ?? defaultConfig.quizScoring),
-      esportsNotifyEnabled: pickBoolean(stored, 'esportsNotifyEnabled', defaultConfig.esportsNotifyEnabled),
+      esportsNotifyEnabled: pickBoolean(stored, 'esportsNotifyEnabled', defaultConfig),
       esportsChannelId: normalizeSnowflakeId(stored.esportsChannelId ?? defaultConfig.esportsChannelId),
       esportsLeagues: normalizeEsportsLeagues(stored.esportsLeagues ?? defaultConfig.esportsLeagues),
       esportsDailyTime: String(stored.esportsDailyTime ?? defaultConfig.esportsDailyTime ?? '08:00').trim().slice(0, 5),
-      esportsPreMatchAlert: pickBoolean(stored, 'esportsPreMatchAlert', defaultConfig.esportsPreMatchAlert),
-      esportsMatchResultAlert: pickBoolean(stored, 'esportsMatchResultAlert', defaultConfig.esportsMatchResultAlert),
+      esportsPreMatchAlert: pickBoolean(stored, 'esportsPreMatchAlert', defaultConfig),
+      esportsMatchResultAlert: pickBoolean(stored, 'esportsMatchResultAlert', defaultConfig),
       esportsLeagueRoles: normalizeEsportsLeagueRoles(stored.esportsLeagueRoles ?? defaultConfig.esportsLeagueRoles),
       lolEnabled: pickBoolean(stored, 'lolEnabled', defaultConfig),
       tftEnabled: pickBoolean(stored, 'tftEnabled', defaultConfig),
-      autoModEnabled: (stored.moderation ?? defaultConfig.moderation)?.enabled ?? defaultConfig.autoModEnabled,
-      antiLinkEnabled: (stored.moderation ?? defaultConfig.moderation)?.antiLink ?? defaultConfig.antiLinkEnabled,
+      autoModEnabled: resolvedModeration.enabled,
+      antiLinkEnabled: resolvedModeration.antiLink,
       riotApiKey: '',
       tftApiKey: '',
       // musicEnabled defaulted false in older versions — force true unless admin
       // explicitly disabled it after the feature was properly introduced.
       musicEnabled: stored.musicEnabled ?? true,
+      configVersion: Number.isInteger(Number(stored.configVersion)) && Number(stored.configVersion) >= 1
+        ? Number(stored.configVersion)
+        : 1,
     };
     return this._applyRuntimeSecrets(guildId, base);
   }
 
-  async updateGuildConfig(guildId, rawPatch) {
+  async updateGuildConfig(guildId, rawPatch, options = {}) {
     // Guard against prototype pollution from JSON body
     if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
       throw new Error('Invalid patch');
@@ -890,9 +1052,68 @@ export class ConfigStore {
     const patch = Object.fromEntries(
       Object.entries(rawPatch).filter(([k]) => !['__proto__', 'constructor', 'prototype'].includes(k))
     );
+    const expectedVersion = options?.expectedVersion ?? patch.expectedConfigVersion;
+    delete patch.expectedConfigVersion;
+
     return this._withDistributedLock(guildId, async () => {
       await this.ready;
       const current = await this.getGuildConfig(guildId, { fresh: true });
+      const currentVersion = Number.isInteger(current.configVersion) && current.configVersion >= 1
+        ? current.configVersion
+        : 1;
+
+      if (expectedVersion !== undefined && expectedVersion !== null) {
+        const parsedExpected = Number(expectedVersion);
+        if (!Number.isInteger(parsedExpected) || parsedExpected !== currentVersion) {
+          const conflictErr = new Error(
+            `Config version conflict: expected ${expectedVersion}, current is ${currentVersion}.`
+          );
+          conflictErr.code = 'CONFIG_VERSION_CONFLICT';
+          conflictErr.status = 409;
+          conflictErr.currentVersion = currentVersion;
+          conflictErr.serverConfig = current;
+          throw conflictErr;
+        }
+      }
+
+      // Defense-in-depth: prevent stale full-array reminders writes from bypassing per-reminder versions
+      if (Array.isArray(patch.reminders) && Array.isArray(current.reminders) && options?.enforceReminderVersions !== false) {
+        const currentById = new Map(current.reminders.map((r) => [r.id, r]));
+        for (const incoming of patch.reminders) {
+          const existing = incoming?.id ? currentById.get(incoming.id) : null;
+          if (!existing) continue;
+          const existingVer = Number(existing.version) || 1;
+          if (incoming.version !== undefined && Number(incoming.version) < existingVer) {
+            // Allow untouched reminder whose ONLY difference is a Bot schedule advance
+            // (exact match on admin-owned fields + incoming.time === existing.lastOccurrenceMs),
+            // which normalizeReminders transparently upgrades to existing.time.
+            const incomingMs = new Date(incoming.time).getTime();
+            const isOnlyBotScheduleAdvance =
+              Number.isFinite(Number(existing.lastOccurrenceMs)) &&
+              Number.isFinite(incomingMs) &&
+              incomingMs === Number(existing.lastOccurrenceMs) &&
+              String(incoming.channelId ?? '').trim() === existing.channelId &&
+              String(incoming.message ?? '').trim() === existing.message &&
+              (incoming.repeat ?? 'none') === existing.repeat &&
+              String(incoming.imageUrl ?? '').trim() === (existing.imageUrl || '') &&
+              (incoming.enabled !== false) === (existing.enabled !== false) &&
+              JSON.stringify(incoming.userIds ?? []) === JSON.stringify(existing.userIds ?? []) &&
+              JSON.stringify(incoming.roleIds ?? []) === JSON.stringify(existing.roleIds ?? []);
+            if (isOnlyBotScheduleAdvance) {
+              continue;
+            }
+            const remConflictErr = new Error(
+              `Reminder version conflict for ${incoming.id}: expected ${incoming.version}, current is ${existingVer}.`
+            );
+            remConflictErr.code = 'REMINDER_VERSION_CONFLICT';
+            remConflictErr.status = 409;
+            remConflictErr.reminderId = incoming.id;
+            remConflictErr.currentVersion = existingVer;
+            remConflictErr.serverConfig = current;
+            throw remConflictErr;
+          }
+        }
+      }
       const runtimeCurrent = this._runtimeSecrets.get(guildId) ?? {};
       const nextRiotKey = resolveSecretPatch(patch.riotApiKey, runtimeCurrent.riotApiKey ?? '');
       const nextTftKey = resolveSecretPatch(patch.tftApiKey, runtimeCurrent.tftApiKey ?? '');
@@ -910,13 +1131,19 @@ export class ConfigStore {
       } else {
         this._runtimeSecrets.delete(guildId);
       }
-      const encKey = getSecretEncryptionKey();
-      if (encKey && this._redis && (typeof patch.riotApiKey === 'string' || typeof patch.tftApiKey === 'string')) {
+      const { primaryKey: encKey } = getSecretEncryptionKeys();
+      const shouldPersistSecrets = Boolean(
+        encKey &&
+        this._redis &&
+        (typeof patch.riotApiKey === 'string' || typeof patch.tftApiKey === 'string' || this._legacyEncryptedGuilds.has(guildId))
+      );
+      if (shouldPersistSecrets) {
         if (Object.keys(runtimeNext).length) {
           await this._redis.set(this._secretsKeyFor(guildId), encryptGuildSecrets(runtimeNext, encKey)).catch(() => null);
         } else {
           await this._redis.del(this._secretsKeyFor(guildId)).catch(() => null);
         }
+        this._legacyEncryptedGuilds.delete(guildId);
       }
 
       const patchCommands = patch.commands;
@@ -1100,8 +1327,10 @@ export class ConfigStore {
         esportsMatchResultAlert: pickBoolean(patch, 'esportsMatchResultAlert', current),
         esportsLeagueRoles: normalizeEsportsLeagueRoles(patch.esportsLeagueRoles ?? current.esportsLeagueRoles),
         remindersEnabled: pickBoolean(patch, 'remindersEnabled', current),
-        reminders: normalizeReminders(patch.reminders ?? current.reminders),
-        countersEnabled: pickBoolean(patch, 'countersEnabled', current.countersEnabled ?? true),
+        reminders: patch.reminders !== undefined
+          ? normalizeReminders(patch.reminders, current.reminders)
+          : normalizeReminders(current.reminders),
+        countersEnabled: pickBoolean(patch, 'countersEnabled', current),
         counters: normalizeCounters(patch.counters !== undefined ? patch.counters : current.counters, current.counters),
         musicEnabled: pickBoolean(patch, 'musicEnabled', current),
         musicPrefix: String(patch.musicPrefix ?? current.musicPrefix ?? 'hb').trim().slice(0, 10) || 'hb',
@@ -1112,24 +1341,364 @@ export class ConfigStore {
           ...normalizeMusic(patch.music ?? current.music),
           commands: musicCmds
         },
-        moderation: {
-          ...normalizeModeration(patch.moderation ?? current.moderation),
-          commands: modCmds
-        },
-        autoModEnabled: normalizeModeration(patch.moderation ?? current.moderation).enabled,
-        antiLinkEnabled: normalizeModeration(patch.moderation ?? current.moderation).antiLink,
-        archived: pickBoolean(patch, 'archived', current.archived ?? false),
-        archivedAt: patch.archived !== undefined ? (patch.archived ? (current.archivedAt || Date.now()) : null) : (current.archivedAt ?? null)
+        moderation: (() => {
+          const nextMod = normalizeModeration(patch.moderation ?? current.moderation);
+          nextMod.enabled = resolveSyncedModerationFlag(
+            patch.moderation?.enabled,
+            patch.autoModEnabled,
+            current.moderation?.enabled,
+            current.autoModEnabled,
+            nextMod.enabled
+          );
+          nextMod.antiLink = resolveSyncedModerationFlag(
+            patch.moderation?.antiLink,
+            patch.antiLinkEnabled,
+            current.moderation?.antiLink,
+            current.antiLinkEnabled,
+            nextMod.antiLink
+          );
+          return {
+            ...nextMod,
+            commands: modCmds
+          };
+        })(),
+        autoModEnabled: resolveSyncedModerationFlag(
+          patch.moderation?.enabled,
+          patch.autoModEnabled,
+          current.moderation?.enabled,
+          current.autoModEnabled,
+          current.moderation?.enabled ?? current.autoModEnabled
+        ),
+        antiLinkEnabled: resolveSyncedModerationFlag(
+          patch.moderation?.antiLink,
+          patch.antiLinkEnabled,
+          current.moderation?.antiLink,
+          current.antiLinkEnabled,
+          current.moderation?.antiLink ?? current.antiLinkEnabled
+        ),
+        archived: pickBoolean(patch, 'archived', current),
+        archivedAt: patch.archived !== undefined ? (patch.archived ? (current.archivedAt || Date.now()) : null) : (current.archivedAt ?? null),
+        configVersion: currentVersion + 1
       };
 
-      delete next.commands;
-      delete next.guildId;
-      delete next.riotApiKey;
-      delete next.tftApiKey;
-      this.cache[guildId] = next;
-      await this.save(guildId);
+      await this._commitGuildState(guildId, next);
       return this.getGuildConfig(guildId);
     }); // end _withLock
+  }
+
+  /**
+   * Atomic per-reminder mutation executed inside a short guild config lock.
+   * Never overwrites concurrent creations, edits, deletions, or disables on other reminders
+   * or admin-owned fields of the target reminder.
+   */
+  async mutateReminder(guildId, reminderId, options = {}) {
+    if (!guildId || !reminderId) {
+      throw new Error('guildId and reminderId are required');
+    }
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const list = Array.isArray(current.reminders) ? [...current.reminders] : [];
+      const idx = list.findIndex((r) => r.id === reminderId);
+      if (idx === -1) {
+        return { ok: false, reason: 'NOT_FOUND', reminders: list };
+      }
+
+      const existing = list[idx];
+      const existingVersion = Number(existing.version) || 1;
+
+      if (options.expectedVersion !== undefined && existingVersion !== Number(options.expectedVersion)) {
+        return { ok: false, reason: 'VERSION_CONFLICT', currentVersion: existingVersion, reminder: existing, reminders: list };
+      }
+
+      // Optional claim fencing verification (ensures expired/superseded workers cannot commit)
+      if (this._redis && options.claimKey && options.expectedFencingToken) {
+        try {
+          const rawClaim = await this._redis.get(options.claimKey);
+          if (rawClaim) {
+            const claim = typeof rawClaim === 'string' ? JSON.parse(rawClaim) : rawClaim;
+            if (claim?.token && claim.token !== options.expectedFencingToken) {
+              return { ok: false, reason: 'FENCING_TOKEN_MISMATCH', reminder: existing, reminders: list };
+            }
+          }
+        } catch (err) {
+          console.warn(`[ConfigStore] mutateReminder claim check warning for ${reminderId}: ${err.message}`);
+        }
+      }
+
+      let action = 'updated';
+      let updatedReminder = null;
+      let nextList;
+
+      if (options.mode === 'worker_schedule') {
+        if (options.expectedScheduledTime !== undefined) {
+          const expectedMs = new Date(options.expectedScheduledTime).getTime();
+          const currentMs = new Date(existing.time).getTime();
+          if (!Number.isNaN(expectedMs) && !Number.isNaN(currentMs) && currentMs !== expectedMs) {
+            return { ok: false, reason: 'SCHEDULE_CHANGED', reminder: existing, reminders: list };
+          }
+        }
+
+        const nextTime = typeof options.computeNextTime === 'function'
+          ? options.computeNextTime({ ...existing })
+          : (options.nextTime ?? null);
+
+        if (!nextTime) {
+          action = 'deleted';
+          nextList = list.filter((r) => r.id !== reminderId);
+        } else {
+          // Preserve ALL admin-owned fields from fresh `existing`; update scheduling fields only!
+          const prevMs = new Date(existing.time).getTime();
+          updatedReminder = {
+            ...existing,
+            time: String(nextTime),
+            version: existingVersion + 1,
+            ...(Number.isFinite(prevMs) ? { lastOccurrenceMs: prevMs } : {})
+          };
+          nextList = list.map((r, i) => (i === idx ? updatedReminder : r));
+        }
+      } else if (typeof options.mutation === 'function') {
+        const mutated = options.mutation({ ...existing });
+        if (mutated === null) {
+          action = 'deleted';
+          nextList = list.filter((r) => r.id !== reminderId);
+        } else {
+          const normalized = normalizeReminders([{ ...existing, ...mutated, id: existing.id, version: existingVersion }], [existing])[0];
+          if (!normalized) {
+            return { ok: false, reason: 'INVALID_MUTATION', reminder: existing, reminders: list };
+          }
+          updatedReminder = {
+            ...normalized,
+            version: Math.max(normalized.version ?? 1, existingVersion + 1)
+          };
+          nextList = list.map((r, i) => (i === idx ? updatedReminder : r));
+        }
+      } else {
+        throw new Error('mutateReminder requires mode="worker_schedule" or mutation function');
+      }
+
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+
+      return {
+        ok: true,
+        action,
+        reminder: updatedReminder,
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+    });
+  }
+
+  /**
+   * Atomically append a single new reminder inside a short guild config lock.
+   * Prevents Dashboard-vs-Dashboard Lost Update when multiple admins create reminders.
+   */
+  async createReminder(guildId, rawReminder) {
+    if (!guildId || !rawReminder || typeof rawReminder !== 'object') {
+      throw new Error('guildId and reminder object are required');
+    }
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const list = Array.isArray(current.reminders) ? [...current.reminders] : [];
+      if (list.length >= 50) {
+        return { ok: false, reason: 'LIMIT_EXCEEDED', limit: 50, reminders: list };
+      }
+
+      const requestedId = String(rawReminder.id ?? '').trim();
+      if (requestedId && list.some((r) => r.id === requestedId)) {
+        return { ok: false, reason: 'DUPLICATE_ID', reminders: list };
+      }
+
+      const [normalized] = normalizeReminders([{ ...rawReminder, version: 1 }], []);
+      if (!normalized) {
+        return { ok: false, reason: 'INVALID_REMINDER', reminders: list };
+      }
+      if (list.some((r) => r.id === normalized.id)) {
+        return { ok: false, reason: 'DUPLICATE_ID', reminders: list };
+      }
+
+      const nextList = [...list, normalized];
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+
+      return {
+        ok: true,
+        reminder: normalized,
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+    });
+  }
+
+  /**
+   * Atomically delete a single reminder by ID inside a short guild config lock.
+   * Supports optional expectedVersion for optimistic concurrency control.
+   */
+  async deleteReminder(guildId, reminderId, options = {}) {
+    if (!guildId || !reminderId) {
+      throw new Error('guildId and reminderId are required');
+    }
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const list = Array.isArray(current.reminders) ? [...current.reminders] : [];
+      const idx = list.findIndex((r) => r.id === reminderId);
+      if (idx === -1) {
+        return { ok: false, reason: 'NOT_FOUND', reminders: list };
+      }
+
+      const existing = list[idx];
+      const existingVersion = Number(existing.version) || 1;
+      if (options.expectedVersion !== undefined && options.expectedVersion !== null && existingVersion !== Number(options.expectedVersion)) {
+        return { ok: false, reason: 'VERSION_CONFLICT', currentVersion: existingVersion, reminder: existing, reminders: list };
+      }
+
+      const nextList = list.filter((r) => r.id !== reminderId);
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+
+      return {
+        ok: true,
+        deleted: existing,
+        reminders: nextList,
+        configVersion: nextConfigVersion
+      };
+    });
+  }
+
+  /**
+   * Atomically toggle a single command in disabledCommands inside a short guild config lock.
+   */
+  async toggleCommand(guildId, commandName, enabled) {
+    const normalizedCmd = String(commandName ?? '').trim().toLowerCase().replace(/^!+/, '');
+    if (!guildId || !normalizedCmd || typeof enabled !== 'boolean') {
+      throw new Error('guildId, commandName, and boolean enabled are required');
+    }
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const disabledSet = new Set(
+        (current.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+      );
+      if (enabled) {
+        disabledSet.delete(normalizedCmd);
+      } else {
+        disabledSet.add(normalizedCmd);
+      }
+
+      const nextDisabled = Array.from(disabledSet);
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        disabledCommands: nextDisabled,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+      const updated = await this.getGuildConfig(guildId);
+      return { config: updated, disabledCommands: updated.disabledCommands, configVersion: nextConfigVersion };
+    });
+  }
+
+  /**
+   * Atomically upsert counters / countersEnabled inside a short guild config lock.
+   * Preserves explicit countersEnabled: false instead of forcing true.
+   */
+  async upsertCounter(guildId, { mode = null, counter = null, countersEnabled = undefined } = {}) {
+    if (!guildId) throw new Error('guildId is required');
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      let updatedCounters = Array.isArray(current.counters) ? [...current.counters] : [];
+
+      if (mode === 'default') {
+        const defaultCounters = [
+          {
+            id: `counter_mem_${Date.now()}_1`,
+            type: 'members',
+            channelNameTemplate: '👥 Members: {count}',
+            enabled: true,
+            isGoal: false
+          },
+          {
+            id: `counter_usr_${Date.now()}_2`,
+            type: 'users',
+            channelNameTemplate: '👤 Users: {count}',
+            enabled: true,
+            isGoal: false
+          }
+        ];
+        const nonDefaults = updatedCounters.filter((c) => c.type !== 'members' && c.type !== 'users');
+        updatedCounters = [...nonDefaults, ...defaultCounters];
+      } else if (counter) {
+        const counterObj = { ...counter };
+        if (!counterObj.id) {
+          counterObj.id = `counter_${counterObj.type}_${Date.now()}`;
+        }
+        const idx = updatedCounters.findIndex((c) => c.id === counterObj.id);
+        if (idx >= 0) {
+          updatedCounters[idx] = { ...updatedCounters[idx], ...counterObj };
+        } else {
+          updatedCounters.push(counterObj);
+        }
+      }
+
+      const normalizedCounters = normalizeCounters(updatedCounters, current.counters);
+      const nextEnabled = typeof countersEnabled === 'boolean'
+        ? countersEnabled
+        : (mode === 'default' || Boolean(counter) ? true : (current.countersEnabled !== false));
+
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        countersEnabled: nextEnabled,
+        counters: normalizedCounters,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+      const updated = await this.getGuildConfig(guildId);
+      return { config: updated, counters: updated.counters, countersEnabled: updated.countersEnabled, configVersion: nextConfigVersion };
+    });
+  }
+
+  /**
+   * Atomically delete a counter by ID inside a short guild config lock.
+   */
+  async deleteCounter(guildId, counterId) {
+    if (!guildId || !counterId) throw new Error('guildId and counterId are required');
+    return this._withDistributedLock(guildId, async () => {
+      await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const list = Array.isArray(current.counters) ? [...current.counters] : [];
+      const targetCounter = list.find((c) => c.id === counterId) ?? null;
+      const updatedCounters = list.filter((c) => c.id !== counterId);
+
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
+      const nextStored = {
+        ...(this.cache[guildId] ?? current),
+        counters: updatedCounters,
+        configVersion: nextConfigVersion
+      };
+      await this._commitGuildState(guildId, nextStored);
+      const updated = await this.getGuildConfig(guildId);
+      return { deletedCounter: targetCounter, counters: updated.counters, config: updated, configVersion: nextConfigVersion };
+    });
   }
 
   async archiveGuildConfig(guildId) {
@@ -1143,31 +1712,36 @@ export class ConfigStore {
   async resetGuildConfig(guildId) {
     return this._withDistributedLock(guildId, async () => {
       await this.ready;
+      const current = await this.getGuildConfig(guildId, { fresh: true });
+      const nextConfigVersion = (Number.isInteger(current.configVersion) && current.configVersion >= 1 ? current.configVersion : 1) + 1;
       this._runtimeSecrets.delete(guildId);
       if (this._redis) {
         await this._redis.del(this._secretsKeyFor(guildId)).catch(() => null);
       }
       const clean = clone(defaultConfig);
-      clean.guildId = guildId;
-      delete clean.commands;
-      delete clean.riotApiKey;
-      delete clean.tftApiKey;
-      this.cache[guildId] = clean;
-      await this.save(guildId);
+      clean.configVersion = nextConfigVersion;
+      await this._commitGuildState(guildId, clean);
       return this.getGuildConfig(guildId, { fresh: true });
     });
   }
 
-  async listGuildIds() {
+  async listGuildIds(options = {}) {
     await this.ready;
-    if (this.cache && Object.keys(this.cache).length > 0) {
-      return Object.keys(this.cache);
-    }
-    if (this._redis) {
+    const now = Date.now();
+    const isStale = (now - this._indexFetchedAt) > 5000;
+    if (this._redis && (options?.fresh || isStale || Object.keys(this.cache ?? {}).length === 0)) {
       try {
-        const raw = await this._redis.get(this._KEY_INDEX).catch(() => null);
-        if (raw) return JSON.parse(raw);
-      } catch {}
+        const raw = await this._redis.get(this._KEY_INDEX);
+        if (raw) {
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (Array.isArray(parsed)) {
+            this._indexFetchedAt = now;
+            for (const id of parsed) this._knownIndexIds.add(id);
+            return Array.from(new Set([...parsed, ...Object.keys(this.cache ?? {})]));
+          }
+        }
+        this._indexFetchedAt = now;
+      } catch { /* fall back to local cache */ }
     }
     return Object.keys(this.cache ?? {});
   }

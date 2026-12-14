@@ -84,8 +84,11 @@ export async function apiFetch(url, init = {}, { allowNotOk = false } = {}) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     const msg = body?.error ?? body?.message ?? `HTTP ${res.status} ${res.statusText}`;
     console.error('[apiFetch] error', res.status, url, body);
+    /** @type {Error & { status?: number, code?: string, data?: any }} */
     const err = new Error(msg);
     err.status = res.status;
+    err.code = body?.code;
+    err.data = body;
     throw err;
   }
 
@@ -163,4 +166,30 @@ export const api = {
       method: 'POST',
       body: { panelId }
     }).then(r => r.json()),
+
+  /** Atomic per-reminder CRUD (prevents Dashboard-vs-Dashboard Lost Update) */
+  createReminder: (guildId, reminder) =>
+    apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminders`, {
+      method: 'POST',
+      body: reminder,
+    }).then(r => r.json()),
+
+  updateReminder: (guildId, reminderId, patch, expectedVersion) =>
+    apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminders/${encodeURIComponent(reminderId)}`, {
+      method: 'PATCH',
+      body: {
+        ...patch,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      },
+    }).then(r => r.json()),
+
+  deleteReminder: (guildId, reminderId, expectedVersion) => {
+    const ver = Number.isInteger(Number(expectedVersion)) && Number(expectedVersion) >= 1 ? Number(expectedVersion) : undefined;
+    const qs = ver !== undefined ? `?expectedVersion=${encodeURIComponent(ver)}` : '';
+    const headers = ver !== undefined ? { 'If-Match': String(ver) } : {};
+    return apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminders/${encodeURIComponent(reminderId)}${qs}`, {
+      method: 'DELETE',
+      headers,
+    }).then(r => r.json());
+  },
 };

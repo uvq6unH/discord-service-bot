@@ -60,6 +60,7 @@ export function createAuthRouter(redis = null, guildService = null, options = {}
   const clientId = process.env.DISCORD_CLIENT_ID;
   const clientSecret = process.env.DISCORD_CLIENT_SECRET;
   const redirectUri = process.env.DISCORD_REDIRECT_URI;
+  const discordApi = getDiscordApiBaseUrl();
   const isProduction = process.env.NODE_ENV === 'production';
 
   const allowDevAuth = process.env.ALLOW_DEV_AUTH === 'true';
@@ -262,6 +263,23 @@ return 1
     });
   });
 
+  async function recordAuthError(endpoint, status, errorCode) {
+    if (!redis || typeof redis.set !== 'function') return;
+    try {
+      await redis.set(
+        'debug:last_auth_error',
+        JSON.stringify({
+          endpoint,
+          status: typeof status === 'number' ? status : null,
+          errorCode: String(errorCode || 'unknown').slice(0, 120),
+          time: new Date().toISOString(),
+        }),
+        'EX',
+        3600
+      );
+    } catch { /* non-fatal */ }
+  }
+
   // In-flight authorization code exchange cache to prevent race conditions & duplicate token burn
   const inFlightExchanges = new Map();
 
@@ -420,7 +438,7 @@ function timingSafeEqualStr(a, b) {
             const tokenController = new AbortController();
             const tokenTimeout = setTimeout(() => tokenController.abort(), 12_000);
             try {
-              tokenRes = await fetch(`${DISCORD_API}/oauth2/token`, {
+              tokenRes = await fetch(`${discordApi}/oauth2/token`, {
                 method: 'POST',
                 headers: getDiscordFetchHeaders({
                   'Content-Type': 'application/x-www-form-urlencoded',
@@ -488,13 +506,28 @@ function timingSafeEqualStr(a, b) {
           }
 
           if (!tokenRes.ok || !tokens) {
-            console.error('[auth] token exchange failed:', tokenRes.status, rawTokenText);
+            console.error('[auth] token exchange failed:', tokenRes.status, tokens?.error || 'no_json');
             if (tokens?.error === 'invalid_grant') {
+              await recordAuthError('oauth2/token', tokenRes.status, 'invalid_grant');
               throw new Error('INVALID_GRANT');
             }
             if (tokens?.error === 'redirect_uri_mismatch') {
+              await recordAuthError('oauth2/token', tokenRes.status, 'redirect_uri_mismatch');
               throw new Error('REDIRECT_URI_MISMATCH');
             }
+            if (tokens?.error === 'invalid_client' || tokens?.error === 'unauthorized_client' || tokenRes.status === 401) {
+              await recordAuthError('oauth2/token', tokenRes.status, tokens?.error || 'invalid_client');
+              throw new Error('INVALID_CLIENT');
+            }
+            if (tokenRes.status === 403) {
+              await recordAuthError('oauth2/token', tokenRes.status, 'discord_blocked');
+              throw new Error('DISCORD_BLOCKED');
+            }
+            if (tokenRes.status >= 500) {
+              await recordAuthError('oauth2/token', tokenRes.status, 'discord_upstream_error');
+              throw new Error('DISCORD_UPSTREAM_ERROR');
+            }
+            await recordAuthError('oauth2/token', tokenRes.status, tokens?.error || 'token_exchange_failed');
             throw new Error(tokens?.error_description ?? tokens?.error ?? 'TOKEN_EXCHANGE_FAILED');
           }
 
@@ -508,7 +541,7 @@ function timingSafeEqualStr(a, b) {
             const userController = new AbortController();
             const userTimeout = setTimeout(() => userController.abort(), 12_000);
             try {
-              userRes = await fetch(`${DISCORD_API}/users/@me`, {
+              userRes = await fetch(`${discordApi}/users/@me`, {
                 headers: getDiscordFetchHeaders({
                   Authorization: `Bearer ${tokens.access_token}`,
                 }),
@@ -561,6 +594,15 @@ function timingSafeEqualStr(a, b) {
 
           if (!userRes.ok) {
             console.error('[auth] user fetch failed:', userRes.status);
+            if (userRes.status === 403) {
+              await recordAuthError('users/@me', userRes.status, 'discord_blocked');
+              throw new Error('DISCORD_BLOCKED');
+            }
+            if (userRes.status >= 500) {
+              await recordAuthError('users/@me', userRes.status, 'discord_upstream_error');
+              throw new Error('DISCORD_UPSTREAM_ERROR');
+            }
+            await recordAuthError('users/@me', userRes.status, 'user_fetch_failed');
             throw new Error('USER_FETCH_FAILED');
           }
 
@@ -619,6 +661,22 @@ function timingSafeEqualStr(a, b) {
       if (err.message === 'REDIRECT_URI_MISMATCH') {
         return res.redirect('/login?error=redirect_uri_mismatch');
       }
+      if (err.message === 'INVALID_CLIENT') {
+        return res.redirect('/login?error=invalid_client');
+      }
+      if (err.message === 'DISCORD_BLOCKED') {
+        return res.redirect('/login?error=discord_blocked');
+      }
+      if (err.message === 'DISCORD_UPSTREAM_ERROR') {
+        return res.redirect('/login?error=discord_upstream_error');
+      }
+      if (err.message === 'USER_FETCH_FAILED') {
+        return res.redirect('/login?error=user_fetch_failed');
+      }
+      if (err.name === 'AbortError' || /fetch failed|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(err.message ?? '')) {
+        await recordAuthError('oauth2/network', null, 'discord_timeout');
+        return res.redirect('/login?error=discord_timeout');
+      }
       return res.redirect('/login?error=login_failed');
     }
   });
@@ -637,7 +695,7 @@ function timingSafeEqualStr(a, b) {
       const timeout = setTimeout(() => controller.abort(), 10_000);
       let discordRes;
       try {
-        discordRes = await fetch(`${DISCORD_API}/oauth2/token`, {
+        discordRes = await fetch(`${discordApi}/oauth2/token`, {
           method: 'POST',
           headers: getDiscordFetchHeaders({
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -663,19 +721,21 @@ function timingSafeEqualStr(a, b) {
         parsedBody = bodyText.slice(0, 500);
       }
 
-      const last429 = redis ? await redis.get('debug:last_auth_429').catch(() => null) : null;
-      let parsedLast429 = null;
-      if (last429) {
-        if (typeof last429 === 'string') {
-          try {
-            parsedLast429 = JSON.parse(last429);
-          } catch {
-            parsedLast429 = last429;
-          }
-        } else {
-          parsedLast429 = last429;
+      const [last429, lastErr] = redis
+        ? await Promise.all([
+            redis.get('debug:last_auth_429').catch(() => null),
+            redis.get('debug:last_auth_error').catch(() => null),
+          ])
+        : [null, null];
+      const parseDebugJson = (val) => {
+        if (!val) return null;
+        if (typeof val === 'string') {
+          try { return JSON.parse(val); } catch { return val; }
         }
-      }
+        return val;
+      };
+      const parsedLast429 = parseDebugJson(last429);
+      const parsedLastError = parseDebugJson(lastErr);
 
       res.json({
         ok: true,
@@ -690,6 +750,7 @@ function timingSafeEqualStr(a, b) {
         },
         discordBody: parsedBody,
         lastRecorded429: parsedLast429,
+        lastRecordedError: parsedLastError,
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });
@@ -744,7 +805,7 @@ function timingSafeEqualStr(a, b) {
     const refreshToken = req.session?.user?.refreshToken;
     if (!refreshToken) return null;
     try {
-      const res = await fetch(`${DISCORD_API}/oauth2/token`, {
+      const res = await fetch(`${discordApi}/oauth2/token`, {
         method: 'POST',
         headers: getDiscordFetchHeaders({
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -789,7 +850,9 @@ function timingSafeEqualStr(a, b) {
     }
 
     const guildId = String(req.guildId ?? req.params?.guildId ?? req.query.guildId ?? req.body?.guildId ?? '').trim();
-    if (!guildId) return next();
+    if (!guildId) {
+      return res.status(400).json({ error: 'guildId is required' });
+    }
 
     try {
       if (!req.session.user.accessToken && !req.session.user.refreshToken) {

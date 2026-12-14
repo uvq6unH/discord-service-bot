@@ -1,7 +1,8 @@
 /** Preserve current values when API patch omits a field (avoids accidental false/empty overwrites). */
 
 export function pickBoolean(patch, key, current) {
-  return patch[key] === undefined ? Boolean(current[key]) : Boolean(patch[key]);
+  if (patch?.[key] !== undefined) return Boolean(patch[key]);
+  return typeof current === 'boolean' ? current : Boolean(current?.[key]);
 }
 
 export function pickFlag(patch, key, current, { defaultTrue = true } = {}) {

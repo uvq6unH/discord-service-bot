@@ -26,22 +26,145 @@ function sanitizeConfigForClient(config) {
   };
 }
 
-async function addAuditLog(redis, guildId, entry) {
-  if (!redis || !guildId) return;
+const SENSITIVE_AUDIT_PATTERN = /secret|token|password|apikey|api_key|privatekey|private_key|encryptionkey|authorization/i;
+const SAFE_AUDIT_FLAG_KEYS = new Set([
+  'riotapikeyupdated', 'riotapikeyconfigured', 'tftapikeyupdated', 'tftapikeyconfigured'
+]);
+
+export function sanitizeAuditValue(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => sanitizeAuditValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const lower = k.toLowerCase();
+      if (!SAFE_AUDIT_FLAG_KEYS.has(lower) && SENSITIVE_AUDIT_PATTERN.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeAuditValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function getAuditActor(req) {
+  return {
+    user: req.session?.user?.username ?? 'Admin',
+    userId: req.session?.user?.id ?? null,
+  };
+}
+
+/**
+ * Best-effort audit log writer (non-transactional).
+ * Config mutations succeed independently of audit log Redis persistence;
+ * failures are surfaced via `metrics` and structured `WRITE_FAILED` logs.
+ */
+async function writeAuditLog(redis, guildId, entry, metrics = null) {
+  if (!redis || !guildId) return { ok: false, skipped: true };
   try {
-    const key = `guild:${guildId}:audit_logs`;
+    const key = guildId === 'system' ? 'system:audit_logs' : `guild:${guildId}:audit_logs`;
     const payload = JSON.stringify({
       id: Date.now().toString(36) + Math.random().toString(36).substring(2, 5),
       timestamp: new Date().toISOString(),
+      guildId,
       user: entry.user ?? 'Admin',
+      userId: entry.userId ?? null,
       action: entry.action ?? 'UPDATE_CONFIG',
-      details: entry.details ?? {},
+      details: sanitizeAuditValue(entry.details ?? {}),
     });
     await redis.lpush(key, payload);
     await redis.ltrim(key, 0, 99);
+    if (metrics) metrics.written += 1;
+    return { ok: true };
   } catch (err) {
-    console.error('[audit-log] Error writing log:', err.message);
+    if (metrics) {
+      metrics.failed += 1;
+      metrics.lastError = err.message;
+      metrics.lastFailureAt = new Date().toISOString();
+    }
+    console.error(`[audit-log] WRITE_FAILED guildId=${guildId} action=${entry?.action ?? 'UNKNOWN'} userId=${entry?.userId ?? 'unknown'}: ${err.message}`);
+    return { ok: false, error: err.message };
   }
+}
+
+const ALLOWED_REMINDER_REPEATS = new Set(['none', 'hourly', 'daily', 'weekly', 'monthly']);
+const ALLOWED_COUNTER_TYPES = new Set([
+  'members', 'users', 'bots', 'roles', 'channels',
+  'textChannels', 'voiceChannels', 'categoryChannels', 'announcementChannels', 'stageChannels',
+  'membersWithRole', 'membersWithoutRole', 'emojis', 'nitroBoosts', 'nitroBoostTier',
+  'onlineMembers', 'offlineMembers', 'static'
+]);
+
+function isValidHttpUrl(raw) {
+  if (!raw) return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function validateReminderPayload(item, { partial = false, label = 'Lời nhắc' } = {}) {
+  const errors = [];
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    return [`${label} không hợp lệ.`];
+  }
+  if (!partial || item.channelId !== undefined) {
+    const chId = String(item.channelId ?? '').trim();
+    if (!chId || !snowflakePattern.test(chId)) {
+      errors.push(`${label}: Kênh phát sóng chưa được chọn hoặc không hợp lệ.`);
+    }
+  }
+  if (!partial || item.message !== undefined) {
+    const msg = String(item.message ?? '').trim();
+    if (!msg) {
+      errors.push(`${label}: Nội dung thông báo không được để trống.`);
+    } else if (msg.length > 500) {
+      errors.push(`${label}: Nội dung thông báo vượt quá 500 ký tự.`);
+    }
+  }
+  if (!partial || item.time !== undefined) {
+    const t = String(item.time ?? '').trim();
+    if (!t || Number.isNaN(new Date(t).getTime())) {
+      errors.push(`${label}: Thời gian không hợp lệ.`);
+    }
+  }
+  if (item.repeat !== undefined && !ALLOWED_REMINDER_REPEATS.has(item.repeat)) {
+    errors.push(`${label}: Chu kỳ lặp lại không hợp lệ.`);
+  }
+  if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
+    errors.push(`${label}: Trạng thái enabled phải là boolean.`);
+  }
+  if (item.imageUrl !== undefined && !isValidHttpUrl(item.imageUrl)) {
+    errors.push(`${label}: imageUrl phải là URL http/https hợp lệ (tối đa 500 ký tự).`);
+  }
+  if (item.userIds !== undefined) {
+    if (!Array.isArray(item.userIds) || item.userIds.length > 25 || item.userIds.some((u) => !snowflakePattern.test(String(u ?? '').trim()))) {
+      errors.push(`${label}: userIds phải là mảng tối đa 25 Discord ID hợp lệ.`);
+    }
+  }
+  if (item.roleIds !== undefined) {
+    if (!Array.isArray(item.roleIds) || item.roleIds.length > 25 || item.roleIds.some((r) => !snowflakePattern.test(String(r ?? '').trim()))) {
+      errors.push(`${label}: roleIds phải là mảng tối đa 25 Role ID hợp lệ.`);
+    }
+  }
+  return errors;
+}
+
+function parseOptionalVersion(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const cleaned = typeof raw === 'string' ? raw.replace(/^W\//i, '').replace(/^"|"$/g, '').trim() : raw;
+  const num = Number(cleaned);
+  return Number.isInteger(num) && num >= 1 ? num : NaN;
 }
 
 /**
@@ -70,7 +193,23 @@ async function mapWithConcurrency(items, limit, mapper) {
 }
 
 function requireGuildId(req, res, next) {
-  const guildId = String(req.params.guildId ?? req.query.guildId ?? req.body?.guildId ?? '').trim();
+  const paramGuildId = String(req.params.guildId ?? '').trim();
+  const queryGuildId = String(req.query.guildId ?? '').trim();
+  const bodyGuildId = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+    ? String(req.body.guildId ?? '').trim()
+    : '';
+  const urlGuildId = paramGuildId || queryGuildId;
+
+  if (paramGuildId && queryGuildId && paramGuildId !== queryGuildId) {
+    res.status(400).json({ error: 'guildId mismatch between path and query.' });
+    return;
+  }
+  if (urlGuildId && bodyGuildId && urlGuildId !== bodyGuildId) {
+    res.status(400).json({ error: 'guildId mismatch between URL and request body.' });
+    return;
+  }
+
+  const guildId = urlGuildId || bodyGuildId;
   if (!guildId) {
     res.status(400).json({ error: 'guildId is required' });
     return;
@@ -241,7 +380,17 @@ async function fetchAnalytics(guildId, range, redis, stateStore) {
 
 export function createServer({ configStore, stateStore, redis = null }) {
   const app = express();
+  const auditLogMetrics = {
+    deliverySemantics: 'best-effort',
+    written: 0,
+    failed: 0,
+    lastError: null,
+    lastFailureAt: null,
+  };
+  app.locals.auditLogMetrics = auditLogMetrics;
+  const addAuditLog = (r, gid, entry) => writeAuditLog(r, gid, entry, auditLogMetrics);
   const isProduction = process.env.NODE_ENV === 'production';
+  const isLocalHttp = !isProduction || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(process.env.DISCORD_REDIRECT_URI ?? '');
   const sessionSecret = process.env.SESSION_SECRET;
   const csrf = createCsrfProtection();
 
@@ -263,6 +412,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
         connectSrc: ["'self'", 'https://cdn.jsdelivr.net'],
         frameSrc: ["'none'"],
         objectSrc: ["'none'"],
+        upgradeInsecureRequests: isLocalHttp ? null : [],
       },
     },
   }));
@@ -314,10 +464,13 @@ export function createServer({ configStore, stateStore, redis = null }) {
   if (auth.attachTo) auth.attachTo(app);
 
   // GET /api/invite-url?guildId=xxx — trả về link mời bot vào server cụ thể
-  app.get('/api/invite-url', auth.requireAuth, (req, res) => {
+  app.get('/api/invite-url', auth.requireAuth, readRateLimit, (req, res) => {
     const clientId = process.env.DISCORD_CLIENT_ID;
     if (!clientId) return res.status(500).json({ error: 'DISCORD_CLIENT_ID chưa được cấu hình.' });
     const guildId = String(req.query.guildId ?? '').trim();
+    if (guildId && !snowflakePattern.test(guildId)) {
+      return res.status(400).json({ error: 'guildId must be a Discord snowflake' });
+    }
     const params = new URLSearchParams({
       client_id: clientId,
       permissions: '8', // Administrator — có thể giới hạn hơn nếu cần
@@ -700,6 +853,9 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.post('/api/system/presence', auth.requireAuth, auth.requireBotAdmin, writeRateLimit, async (req, res) => {
     try {
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Request body must be a JSON object.' });
+      }
       const { text, type, streamUrl } = req.body;
       if (typeof text !== 'string' || typeof type !== 'string') {
         return res.status(400).json({ error: 'Invalid parameters: text and type are required strings.' });
@@ -707,30 +863,44 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
       const cleanText = text.trim().slice(0, 100);
       const cleanType = type.trim().toUpperCase();
-      const cleanStreamUrl = (streamUrl ?? '').trim().slice(0, 200);
+      const cleanStreamUrl = typeof streamUrl === 'string' ? streamUrl.trim().slice(0, 200) : '';
 
       const validTypes = ['PLAYING', 'STREAMING', 'LISTENING', 'WATCHING', 'COMPETING'];
       if (!validTypes.includes(cleanType)) {
         return res.status(400).json({ error: 'Invalid activity type. Supported types: PLAYING, STREAMING, LISTENING, WATCHING, COMPETING.' });
       }
+      if (cleanStreamUrl && !isValidHttpUrl(cleanStreamUrl)) {
+        return res.status(400).json({ error: 'streamUrl must be a valid http/https URL.' });
+      }
 
+      let queued = false;
       if (redis) {
         await Promise.all([
           redis.set('config:global:bot_status_text', cleanText),
           redis.set('config:global:bot_status_type', cleanType),
           redis.set('config:global:bot_status_stream_url', cleanStreamUrl)
         ]);
-        await pushEventQueue(redis, {
-          type: 'update_presence',
-          requestedAt: new Date().toISOString(),
-        }).catch(() => null);
+        try {
+          await pushEventQueue(redis, {
+            type: 'update_presence',
+            requestedAt: new Date().toISOString(),
+          });
+          queued = true;
+        } catch (queueErr) {
+          console.warn('[server] Failed to enqueue update_presence event:', queueErr.message);
+        }
+        await addAuditLog(redis, 'system', {
+          ...getAuditActor(req),
+          action: 'UPDATE_SYSTEM_PRESENCE',
+          details: { type: cleanType, textLength: cleanText.length, queued }
+        });
       } else {
         process.env.BOT_STATUS_TEXT = cleanText;
         process.env.BOT_STATUS_TYPE = cleanType;
         process.env.BOT_STATUS_STREAM_URL = cleanStreamUrl;
       }
 
-      res.json({ success: true });
+      res.json({ success: true, queued });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -803,7 +973,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
   });
 
   app.get('/api/config', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    const config = await configStore.getGuildConfig(req.guildId);
+    const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
     const sanitized = sanitizeConfigForClient(config);
     // Split mode: riotApiKey có thể từ env var của bot process.
     // Dashboard process không có env đó → tính sai riotApiKeyConfigured.
@@ -823,8 +993,6 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.put('/api/config', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     // ── API-layer validation — fail fast với lỗi rõ ràng trước khi vào configStore ──
-    // configStore.updateGuildConfig sanitize từng field kỹ, nhưng validation ở đây
-    // giúp client nhận 400 với message cụ thể thay vì lỗi generic từ store.
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return res.status(400).json({ error: 'Request body phải là object.' });
@@ -832,8 +1000,26 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
     const errors = [];
 
-    // Array length limits
-    const arrayLimits = { commands: 100, autoReplies: 100, reminders: 100, esportsLeagues: 20 };
+    // Optimistic Concurrency Control version validation
+    const rawExpectedVersion = body.expectedConfigVersion !== undefined
+      ? body.expectedConfigVersion
+      : req.headers['if-match'];
+    const expectedConfigVersion = parseOptionalVersion(rawExpectedVersion);
+    if (Number.isNaN(expectedConfigVersion)) {
+      errors.push('expectedConfigVersion phải là số nguyên dương.');
+    }
+
+    // Array length limits (aligned with ConfigStore normalization limits)
+    const arrayLimits = {
+      commands: 100,
+      autoReplies: 100,
+      reminders: 50,
+      counters: 30,
+      selfRoles: 25,
+      selfRolePanels: 10,
+      badWords: 100,
+      esportsLeagues: 20,
+    };
     for (const [key, limit] of Object.entries(arrayLimits)) {
       if (body[key] !== undefined && !Array.isArray(body[key])) {
         errors.push(`${key} phải là array.`);
@@ -845,37 +1031,57 @@ export function createServer({ configStore, stateStore, redis = null }) {
     // Reminders validation (prevent silent omission of incomplete reminders)
     if (Array.isArray(body.reminders)) {
       for (const [idx, item] of body.reminders.entries()) {
-        if (!item || typeof item !== 'object') {
-          errors.push(`Lời nhắc #${idx + 1} không hợp lệ.`);
-          continue;
-        }
-        const chId = String(item.channelId ?? '').trim();
-        const msg = String(item.message ?? '').trim();
-        const t = String(item.time ?? '').trim();
-        if (!chId || !/^\d{17,20}$/.test(chId)) {
-          errors.push(`Lời nhắc #${idx + 1}: Kênh phát sóng chưa được chọn hoặc không hợp lệ.`);
-        }
-        if (!msg) {
-          errors.push(`Lời nhắc #${idx + 1}: Nội dung thông báo không được để trống.`);
-        }
-        if (!t || isNaN(new Date(t).getTime())) {
-          errors.push(`Lời nhắc #${idx + 1}: Thời gian không hợp lệ.`);
-        }
-        if (item.repeat && !['none', 'hourly', 'daily', 'weekly', 'monthly'].includes(item.repeat)) {
-          errors.push(`Lời nhắc #${idx + 1}: Chu kỳ lặp lại không hợp lệ.`);
+        errors.push(...validateReminderPayload(item, { partial: false, label: `Lời nhắc #${idx + 1}` }));
+      }
+    }
+
+    // String field type & length limits (enforced cleanly before store)
+    const strLimits = {
+      prefix: 5,
+      musicPrefix: 10,
+      blockedMessage: 500,
+      welcomeMessage: 500,
+      levelUpMessage: 500,
+      announcementMention: 100,
+      selfRolePanelTitle: 100,
+      selfRolePanelMessage: 1000,
+      ticketPanelTitle: 100,
+      ticketPanelMessage: 1000,
+    };
+    for (const [key, max] of Object.entries(strLimits)) {
+      if (body[key] !== undefined) {
+        if (typeof body[key] !== 'string') {
+          errors.push(`${key} phải là string.`);
+        } else if (body[key].trim().length > max) {
+          errors.push(`${key} vượt quá giới hạn ${max} ký tự.`);
         }
       }
     }
 
-    // String field length limits (fast pre-check trước khi store slice)
-    const strLimits = {
-      prefix: 5, blockedMessage: 500, levelUpMessage: 500,
-      selfRolePanelTitle: 100, selfRolePanelMessage: 1000,
-      ticketPanelTitle: 100, ticketPanelMessage: 1000,
-    };
-    for (const [key, max] of Object.entries(strLimits)) {
-      if (body[key] !== undefined && typeof body[key] !== 'string') {
-        errors.push(`${key} phải là string.`);
+    // Optional Discord snowflake channel/role ID fields (allow empty string to clear)
+    const snowflakeFields = [
+      'welcomeChannelId',
+      'logChannelId',
+      'announcementChannelId',
+      'esportsChannelId',
+      'autoRoleId',
+      'ticketCategoryId',
+      'ticketLogChannelId',
+      'levelUpAnnouncementChannelId',
+      'tempVcMasterChannelId',
+      'tempVcCategoryId',
+      'tempVcControlChannelId',
+    ];
+    for (const field of snowflakeFields) {
+      if (body[field] !== undefined) {
+        if (typeof body[field] !== 'string') {
+          errors.push(`${field} phải là string.`);
+        } else {
+          const trimmed = body[field].trim();
+          if (trimmed !== '' && !snowflakePattern.test(trimmed)) {
+            errors.push(`${field} phải là Discord snowflake hợp lệ hoặc chuỗi rỗng.`);
+          }
+        }
       }
     }
 
@@ -899,27 +1105,53 @@ export function createServer({ configStore, stateStore, redis = null }) {
     if (body.levelUpAnnouncementEnabled !== undefined && typeof body.levelUpAnnouncementEnabled !== 'boolean') {
       errors.push('levelUpAnnouncementEnabled phải là boolean.');
     }
-    if (body.levelUpAnnouncementChannelId !== undefined && typeof body.levelUpAnnouncementChannelId !== 'string') {
-      errors.push('levelUpAnnouncementChannelId phải là string.');
+
+    // Economy min/max bet bounds validation
+    const betPairs = [
+      ['blackjackMinBet', 'blackjackMaxBet'],
+      ['pokerMinBet', 'pokerMaxBet'],
+      ['coinflipMinBet', 'coinflipMaxBet'],
+      ['diceMinBet', 'diceMaxBet'],
+      ['slotsMinBet', 'slotsMaxBet'],
+    ];
+    for (const [minKey, maxKey] of betPairs) {
+      const minVal = body[minKey] !== undefined ? Number(body[minKey]) : undefined;
+      const maxVal = body[maxKey] !== undefined ? Number(body[maxKey]) : undefined;
+      if (minVal !== undefined && (!Number.isInteger(minVal) || minVal < 1 || minVal > 1_000_000)) {
+        errors.push(`${minKey} phải là số nguyên từ 1 đến 1.000.000.`);
+      }
+      if (maxVal !== undefined && (!Number.isInteger(maxVal) || maxVal < 1 || maxVal > 1_000_000)) {
+        errors.push(`${maxKey} phải là số nguyên từ 1 đến 1.000.000.`);
+      }
+      if (minVal !== undefined && maxVal !== undefined && minVal > maxVal) {
+        errors.push(`${minKey} không được lớn hơn ${maxKey}.`);
+      }
     }
 
     if (errors.length) {
       return res.status(400).json({ error: errors.join(' ') });
     }
 
+    // Require explicit OCC version on PUT /api/config so legacy/stale clients cannot
+    // perform silent last-write-wins overwrites or bypass per-reminder version checks.
+    if (expectedConfigVersion === undefined) {
+      return res.status(428).json({
+        error: 'expectedConfigVersion (hoặc header If-Match) là bắt buộc để cập nhật cấu hình an toàn.',
+        code: 'VERSION_REQUIRED',
+      });
+    }
+
     const oldConfig = await configStore.getGuildConfig(req.guildId, { fresh: true }).catch(() => ({}));
 
     // ── Protect reminder times from being overwritten by stale dashboard state ──
-    // The reminder worker reschedules reminders by advancing their `time` field in DB.
-    // Dashboard React state may hold stale `time` values if page was open for minutes/hours.
-    // When user commits changes, prevent rolling back already-rescheduled future reminders into the past.
-    if (Array.isArray(body.reminders) && Array.isArray(oldConfig.reminders)) {
+    const updateBody = { ...body };
+    delete updateBody.expectedConfigVersion;
+    if (Array.isArray(updateBody.reminders) && Array.isArray(oldConfig.reminders)) {
       const dbTimeMap = new Map(oldConfig.reminders.map(r => [r.id, r.time]));
-      body.reminders = body.reminders.map(r => {
+      updateBody.reminders = updateBody.reminders.map(r => {
         if (r.id && dbTimeMap.has(r.id)) {
           const dbTime = new Date(dbTimeMap.get(r.id)).getTime();
           const bodyTime = new Date(r.time).getTime();
-          // If DB has already advanced to the future and body is stale in the past, preserve DB time
           if (!isNaN(dbTime) && !isNaN(bodyTime) && dbTime > bodyTime) {
             return { ...r, time: dbTimeMap.get(r.id) };
           }
@@ -928,24 +1160,55 @@ export function createServer({ configStore, stateStore, redis = null }) {
       });
     }
 
-    const config = await configStore.updateGuildConfig(req.guildId, body);
+    let config;
+    try {
+      config = await configStore.updateGuildConfig(req.guildId, updateBody, {
+        expectedVersion: expectedConfigVersion,
+      });
+    } catch (err) {
+      if (err?.code === 'CONFIG_VERSION_CONFLICT' || err?.code === 'REMINDER_VERSION_CONFLICT' || err?.status === 409) {
+        return res.status(409).json({
+          error: err?.code === 'REMINDER_VERSION_CONFLICT'
+            ? 'Lời nhắc trong cấu hình đã được cập nhật ở nơi khác. Vui lòng tải lại trước khi lưu.'
+            : 'Cấu hình đã được cập nhật bởi quản trị viên hoặc tiến trình khác. Vui lòng tải lại trước khi lưu.',
+          code: err?.code || 'CONFIG_VERSION_CONFLICT',
+          ...(err?.reminderId ? { reminderId: err.reminderId } : {}),
+          currentVersion: err.currentVersion,
+          serverConfig: err.serverConfig ? sanitizeConfigForClient(err.serverConfig) : undefined,
+        });
+      }
+      throw err;
+    }
 
     if (redis) {
-      addAuditLog(redis, req.guildId, {
-        user: req.session?.user?.username ?? 'Admin',
+      const changedFields = Object.keys(updateBody).filter((key) => {
+        if (key === 'riotApiKey' || key === 'tftApiKey') return Boolean(updateBody[key]);
+        try {
+          return JSON.stringify(oldConfig?.[key]) !== JSON.stringify(config?.[key]);
+        } catch {
+          return true;
+        }
+      });
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
         action: 'UPDATE_GUILD_CONFIG',
-        details: { fields: Object.keys(body) }
+        details: {
+          fields: changedFields.length ? changedFields : Object.keys(updateBody),
+          previousVersion: oldConfig?.configVersion ?? 1,
+          newVersion: config?.configVersion ?? 1,
+          ...(typeof updateBody.riotApiKey === 'string' && updateBody.riotApiKey ? { riotApiKeyUpdated: true } : {}),
+          ...(typeof updateBody.tftApiKey === 'string' && updateBody.tftApiKey ? { tftApiKeyUpdated: true } : {}),
+        }
       });
     }
 
     // Sync counter channels with Discord via Redis event_queue if counters were updated
-    if (Array.isArray(body.counters) || body.countersEnabled !== undefined) {
+    if (Array.isArray(updateBody.counters) || updateBody.countersEnabled !== undefined) {
       try {
         const oldCounters = Array.isArray(oldConfig.counters) ? oldConfig.counters : [];
         const newCounters = Array.isArray(config.counters) ? config.counters : [];
         const newChannelIds = new Set(newCounters.map(c => c.channelId).filter(Boolean));
 
-        // 1. Delete Discord channels for counters removed from config
         const deletedCounters = oldCounters.filter(c => c.channelId && !newChannelIds.has(c.channelId));
         for (const dc of deletedCounters) {
           if (redis) {
@@ -958,7 +1221,6 @@ export function createServer({ configStore, stateStore, redis = null }) {
           }
         }
 
-        // 2. Create Discord channels for counters missing channelId
         const missingChannels = newCounters.filter(c => !c.channelId && c.enabled !== false && config.countersEnabled !== false);
         if (missingChannels.length > 0 && redis) {
           await pushEventQueue(redis, {
@@ -974,9 +1236,13 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
     let slashSync;
     if (redis) {
-      // Split mode: đẩy vào event_queue để bot worker xử lý tức thì
-      await pushEventQueue(redis, { type: 'sync_commands', guildId: req.guildId, requestedAt: new Date().toISOString() });
-      slashSync = { synced: false, queued: true, reason: 'bot_not_in_process' };
+      try {
+        await pushEventQueue(redis, { type: 'sync_commands', guildId: req.guildId, requestedAt: new Date().toISOString() });
+        slashSync = { synced: false, queued: true, reason: 'bot_not_in_process' };
+      } catch (queueErr) {
+        console.warn('[server] Config saved but failed to enqueue sync_commands:', queueErr.message);
+        slashSync = { synced: false, queued: false, reason: 'queue_unavailable' };
+      }
     } else {
       slashSync = { synced: false, reason: 'bot_not_available' };
     }
@@ -984,22 +1250,178 @@ export function createServer({ configStore, stateStore, redis = null }) {
     res.json({ config: sanitizeConfigForClient(config), slashSync });
   });
 
+  // ── Per-Reminder Atomic CRUD Endpoints (prevents Dashboard-vs-Dashboard Lost Update) ──
+  app.post('/api/guilds/:guildId/reminders', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    const errors = validateReminderPayload(req.body, { partial: false, label: 'Lời nhắc' });
+    if (errors.length) {
+      return res.status(400).json({ error: errors.join(' ') });
+    }
+    const result = await configStore.createReminder(req.guildId, req.body);
+    if (!result.ok) {
+      if (result.reason === 'DUPLICATE_ID') {
+        return res.status(409).json({ error: 'ID lời nhắc đã tồn tại.', code: 'DUPLICATE_ID' });
+      }
+      if (result.reason === 'LIMIT_EXCEEDED') {
+        return res.status(400).json({ error: `Đã đạt giới hạn tối đa ${result.limit ?? 50} lời nhắc.`, code: 'LIMIT_EXCEEDED' });
+      }
+      return res.status(400).json({ error: 'Dữ liệu lời nhắc không hợp lệ.', code: result.reason });
+    }
+    if (redis) {
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
+        action: 'CREATE_REMINDER',
+        details: { reminderId: result.reminder.id, channelId: result.reminder.channelId, repeat: result.reminder.repeat }
+      });
+    }
+    return res.status(201).json({
+      reminder: result.reminder,
+      reminders: result.reminders,
+      configVersion: result.configVersion,
+    });
+  });
+
+  app.patch('/api/guilds/:guildId/reminders/:reminderId', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    const reminderId = String(req.params.reminderId ?? '').trim();
+    if (!reminderId || reminderId.length > 128) {
+      return res.status(400).json({ error: 'reminderId không hợp lệ.' });
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ error: 'Request body phải là object.' });
+    }
+
+    const expectedVersion = parseOptionalVersion(
+      req.body.expectedVersion !== undefined ? req.body.expectedVersion : req.headers['if-match']
+    );
+    if (Number.isNaN(expectedVersion)) {
+      return res.status(400).json({ error: 'expectedVersion phải là số nguyên dương.' });
+    }
+    if (expectedVersion === undefined) {
+      return res.status(428).json({
+        error: 'expectedVersion (hoặc header If-Match) là bắt buộc để cập nhật lời nhắc an toàn.',
+        code: 'VERSION_REQUIRED',
+      });
+    }
+
+    const patch = { ...req.body };
+    delete patch.expectedVersion;
+    delete patch.id;
+    delete patch.version;
+
+    const errors = validateReminderPayload(patch, { partial: true, label: 'Lời nhắc' });
+    if (errors.length) {
+      return res.status(400).json({ error: errors.join(' ') });
+    }
+
+    const result = await configStore.mutateReminder(req.guildId, reminderId, {
+      expectedVersion,
+      mutation: (existing) => ({ ...existing, ...patch }),
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'NOT_FOUND') {
+        return res.status(404).json({ error: 'Không tìm thấy lời nhắc.', code: 'NOT_FOUND' });
+      }
+      if (result.reason === 'VERSION_CONFLICT') {
+        return res.status(409).json({
+          error: 'Lời nhắc đã được chỉnh sửa bởi quản trị viên hoặc bot khác. Vui lòng tải lại.',
+          code: 'VERSION_CONFLICT',
+          currentVersion: result.currentVersion,
+          reminder: result.reminder,
+          reminders: result.reminders,
+        });
+      }
+      return res.status(400).json({ error: 'Không thể cập nhật lời nhắc.', code: result.reason });
+    }
+
+    if (redis) {
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
+        action: 'UPDATE_REMINDER',
+        details: { reminderId, fields: Object.keys(patch), version: result.reminder?.version }
+      });
+    }
+    return res.json({
+      reminder: result.reminder,
+      reminders: result.reminders,
+      configVersion: result.configVersion,
+    });
+  });
+
+  app.delete('/api/guilds/:guildId/reminders/:reminderId', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    const reminderId = String(req.params.reminderId ?? '').trim();
+    if (!reminderId || reminderId.length > 128) {
+      return res.status(400).json({ error: 'reminderId không hợp lệ.' });
+    }
+    const expectedVersion = parseOptionalVersion(
+      req.query.expectedVersion ?? req.body?.expectedVersion ?? req.headers['if-match']
+    );
+    if (Number.isNaN(expectedVersion)) {
+      return res.status(400).json({ error: 'expectedVersion phải là số nguyên dương.' });
+    }
+    if (expectedVersion === undefined) {
+      return res.status(428).json({
+        error: 'expectedVersion (hoặc header If-Match) là bắt buộc để xóa lời nhắc an toàn.',
+        code: 'VERSION_REQUIRED',
+      });
+    }
+
+    const result = await configStore.deleteReminder(req.guildId, reminderId, { expectedVersion });
+    if (!result.ok) {
+      if (result.reason === 'NOT_FOUND') {
+        return res.status(404).json({ error: 'Không tìm thấy lời nhắc để xóa.', code: 'NOT_FOUND' });
+      }
+      if (result.reason === 'VERSION_CONFLICT') {
+        return res.status(409).json({
+          error: 'Lời nhắc đã được chỉnh sửa trước khi xóa. Vui lòng tải lại.',
+          code: 'REMINDER_VERSION_CONFLICT',
+          currentVersion: result.currentVersion,
+          reminder: result.reminder,
+          reminders: result.reminders,
+        });
+      }
+      return res.status(400).json({ error: 'Không thể xóa lời nhắc.', code: result.reason });
+    }
+
+    if (redis) {
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
+        action: 'DELETE_REMINDER',
+        details: { reminderId }
+      });
+    }
+    return res.json({
+      success: true,
+      reminders: result.reminders,
+      configVersion: result.configVersion,
+    });
+  });
+
   app.post('/api/slash-sync', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     if (!redis) {
       return res.status(503).json({ error: 'No Redis queue configured.' });
     }
 
-    await pushEventQueue(redis, { type: 'sync_commands', guildId: req.guildId, requestedAt: new Date().toISOString() });
+    try {
+      await pushEventQueue(redis, { type: 'sync_commands', guildId: req.guildId, requestedAt: new Date().toISOString() });
+    } catch (err) {
+      console.error('[server] slash-sync Redis queue error:', err.message);
+      return res.status(503).json({ error: 'Redis event queue is currently unavailable.' });
+    }
+    await addAuditLog(redis, req.guildId, {
+      ...getAuditActor(req),
+      action: 'SLASH_SYNC',
+      details: { guildId: req.guildId }
+    });
     res.json({ queued: true, message: 'Slash sync event dispatched to real-time IPC queue. Bot will process instantly.' });
   });
 
   app.post('/api/config/post-selfrole-panel', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     const { panelId } = req.body ?? {};
-    if (!panelId) {
+    if (!panelId || typeof panelId !== 'string') {
       return res.status(400).json({ error: 'panelId là bắt buộc.' });
     }
 
-    const config = await configStore.getGuildConfig(req.guildId);
+    const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
     const panels = config.selfRolePanels ?? [];
     const panel = panels.find(p => p.id === panelId);
 
@@ -1016,15 +1438,20 @@ export function createServer({ configStore, stateStore, redis = null }) {
     }
 
     if (redis) {
-      await pushEventQueue(redis, {
-        type: 'post_selfrole_panel',
-        guildId: req.guildId,
-        panelId: panel.id,
-        requestedAt: new Date().toISOString()
-      });
+      try {
+        await pushEventQueue(redis, {
+          type: 'post_selfrole_panel',
+          guildId: req.guildId,
+          panelId: panel.id,
+          requestedAt: new Date().toISOString()
+        });
+      } catch (err) {
+        console.error('[server] post-selfrole-panel queue error:', err.message);
+        return res.status(503).json({ error: 'Redis event queue không khả dụng, không thể gửi yêu cầu đăng Panel.' });
+      }
 
-      addAuditLog(redis, req.guildId, {
-        user: req.session?.user?.username ?? 'Admin',
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
         action: 'QUEUED_POST_SELFROLE_PANEL',
         details: { panelId: panel.id, channelId: panel.channelId }
       });
@@ -1036,17 +1463,27 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.post('/api/esports/test-notify', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const config = await configStore.getGuildConfig(req.guildId);
+      const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
       if (!config.esportsChannelId) {
         return res.status(400).json({ error: 'Chưa cài đặt Kênh nhận thông báo Esports.' });
       }
 
       if (redis) {
-        await pushEventQueue(redis, {
-          type: 'esports_test_notify',
-          guildId: req.guildId,
-          channelId: config.esportsChannelId,
-          requestedAt: new Date().toISOString()
+        try {
+          await pushEventQueue(redis, {
+            type: 'esports_test_notify',
+            guildId: req.guildId,
+            channelId: config.esportsChannelId,
+            requestedAt: new Date().toISOString()
+          });
+        } catch (queueErr) {
+          console.error('[server] esports/test-notify queue error:', queueErr.message);
+          return res.status(503).json({ error: 'Redis event queue không khả dụng.' });
+        }
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'ESPORTS_TEST_NOTIFY',
+          details: { channelId: config.esportsChannelId }
         });
         return res.json({ success: true, message: 'Đã gửi yêu cầu test thông báo tới Bot Worker!' });
       }
@@ -1343,7 +1780,10 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.get('/api/analytics', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const range = req.query.range || '7d';
+      const range = req.query.range !== undefined ? String(req.query.range).trim() : '7d';
+      if (!['7d', '30d', '90d'].includes(range)) {
+        return res.status(400).json({ error: 'range phải là 7d, 30d hoặc 90d.' });
+      }
       const data = await fetchAnalytics(req.guildId, range, redis, stateStore);
       res.json(data);
     } catch (err) {
@@ -1395,11 +1835,12 @@ export function createServer({ configStore, stateStore, redis = null }) {
     }
   });
 
-  app.get('/api/keepalive-status', auth.requireAuth, (_req, res) => {
+  app.get('/api/keepalive-status', auth.requireAuth, readRateLimit, async (req, res) => {
     const channelId = process.env.KEEPALIVE_CHANNEL_ID ?? null;
+    const isBotAdmin = await auth.isBotAdmin(req.session?.user?.id, req.session?.user);
     res.json({
       enabled: Boolean(channelId),
-      channelName: channelId ? `ID: ${channelId}` : null,
+      channelName: isBotAdmin && channelId ? `ID: ${channelId}` : null,
       intervalMinutes: 14,
     });
   });
@@ -1422,31 +1863,34 @@ export function createServer({ configStore, stateStore, redis = null }) {
     const guildId = req.guildId;
     const { commandName, enabled } = req.body ?? {};
     const normalizedCmd = String(commandName ?? '').trim().toLowerCase().replace(/^!+/, '');
-    if (!normalizedCmd || typeof enabled !== 'boolean') {
+    if (!normalizedCmd || normalizedCmd.length > 64 || typeof enabled !== 'boolean') {
       return res.status(400).json({ error: 'Cần truyền commandName và enabled (boolean).' });
     }
 
-    const currentConfig = await configStore.getGuildConfig(guildId);
-    const disabledSet = new Set((currentConfig.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean));
-    if (enabled) {
-      disabledSet.delete(normalizedCmd);
+    let disabledCommands;
+    if (typeof configStore.toggleCommand === 'function') {
+      const result = await configStore.toggleCommand(guildId, normalizedCmd, enabled);
+      disabledCommands = result.disabledCommands;
     } else {
-      disabledSet.add(normalizedCmd);
+      const currentConfig = await configStore.getGuildConfig(guildId, { fresh: true });
+      const disabledSet = new Set((currentConfig.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean));
+      if (enabled) disabledSet.delete(normalizedCmd);
+      else disabledSet.add(normalizedCmd);
+      const updatedConfig = await configStore.updateGuildConfig(guildId, {
+        disabledCommands: Array.from(disabledSet)
+      });
+      disabledCommands = updatedConfig.disabledCommands;
     }
 
-    const updatedConfig = await configStore.updateGuildConfig(guildId, {
-      disabledCommands: Array.from(disabledSet)
-    });
-
     if (redis) {
-      addAuditLog(redis, guildId, {
-        user: req.session?.user?.username ?? 'Admin',
+      await addAuditLog(redis, guildId, {
+        ...getAuditActor(req),
         action: enabled ? 'ENABLE_COMMAND' : 'DISABLE_COMMAND',
         details: { commandName: normalizedCmd }
       });
     }
 
-    res.json({ success: true, disabledCommands: updatedConfig.disabledCommands });
+    res.json({ success: true, disabledCommands });
   });
 
   app.post('/api/guilds/:guildId/temp-vc-setup', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
@@ -1454,6 +1898,14 @@ export function createServer({ configStore, stateStore, redis = null }) {
       await configStore.updateGuildConfig(req.guildId, {
         tempVcEnabled: true
       });
+
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'TEMP_VC_SETUP',
+          details: { tempVcEnabled: true }
+        });
+      }
 
       return res.json({
         success: true,
@@ -1477,6 +1929,13 @@ export function createServer({ configStore, stateStore, redis = null }) {
         tempVcCategoryId: '',
         tempVcControlChannelId: ''
       });
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'TEMP_VC_RESET',
+          details: { tempVcEnabled: false }
+        });
+      }
       return res.json({ success: true, message: 'Đã reset cấu hình VoiceMaster thành công.' });
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -1489,8 +1948,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
       const config = await configStore.archiveGuildConfig(req.guildId);
 
       if (redis) {
-        addAuditLog(redis, req.guildId, {
-          user: req.session?.user?.username ?? 'Admin',
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
           action: 'ARCHIVE_CONFIG',
           details: { guildId: req.guildId }
         });
@@ -1513,8 +1972,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
       const config = await configStore.restoreGuildConfig(req.guildId);
 
       if (redis) {
-        addAuditLog(redis, req.guildId, {
-          user: req.session?.user?.username ?? 'Admin',
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
           action: 'RESTORE_CONFIG',
           details: { guildId: req.guildId }
         });
@@ -1544,8 +2003,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
       const config = await configStore.resetGuildConfig(req.guildId);
 
       if (redis) {
-        addAuditLog(redis, req.guildId, {
-          user: req.session?.user?.username ?? 'Admin',
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
           action: 'RESET_CONFIG',
           details: { guildId: req.guildId }
         });
@@ -1566,7 +2025,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
   app.get('/api/guilds/:guildId/counters', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
       const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
-      const config = await configStore.getGuildConfig(req.guildId);
+      const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
       const rawCounters = config.counters || [];
       const enrichedCounters = await Promise.all(rawCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
 
@@ -1582,9 +2041,6 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.post('/api/guilds/:guildId/counters', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const config = await configStore.getGuildConfig(req.guildId);
-      const existing = config.counters || [];
-
       let bodyData = req.body || {};
       if (typeof bodyData === 'string') {
         try {
@@ -1593,35 +2049,20 @@ export function createServer({ configStore, stateStore, redis = null }) {
           return res.status(400).json({ error: 'Invalid JSON request body.' });
         }
       }
+      if (!bodyData || typeof bodyData !== 'object' || Array.isArray(bodyData)) {
+        return res.status(400).json({ error: 'Request body must be a JSON object.' });
+      }
       const { mode, counter, countersEnabled } = bodyData;
-
-      let updatedCounters = [...existing];
-
-      if (typeof countersEnabled === 'boolean') {
-        await configStore.updateGuildConfig(req.guildId, { countersEnabled });
+      if (mode !== undefined && mode !== null && mode !== 'default') {
+        return res.status(400).json({ error: 'Invalid mode. Supported mode: default.' });
+      }
+      if (countersEnabled !== undefined && typeof countersEnabled !== 'boolean') {
+        return res.status(400).json({ error: 'countersEnabled must be a boolean.' });
       }
 
-      if (mode === 'default') {
-        const defaultCounters = [
-          {
-            id: `counter_mem_${Date.now()}_1`,
-            type: 'members',
-            channelNameTemplate: '👥 Members: {count}',
-            enabled: true,
-            isGoal: false
-          },
-          {
-            id: `counter_usr_${Date.now()}_2`,
-            type: 'users',
-            channelNameTemplate: '👤 Users: {count}',
-            enabled: true,
-            isGoal: false
-          }
-        ];
-        const nonDefaults = updatedCounters.filter(c => c.type !== 'members' && c.type !== 'users');
-        updatedCounters = [...nonDefaults, ...defaultCounters];
-      } else if (counter) {
-        let counterObj = counter;
+      let counterObj = null;
+      if (counter !== undefined && counter !== null) {
+        counterObj = counter;
         if (typeof counter === 'string') {
           try {
             counterObj = JSON.parse(counter);
@@ -1632,41 +2073,80 @@ export function createServer({ configStore, stateStore, redis = null }) {
         if (!counterObj || typeof counterObj !== 'object' || Array.isArray(counterObj) || !counterObj.type) {
           return res.status(400).json({ error: 'Invalid counter object: type is required.' });
         }
-        if (!counterObj.id) {
-          counterObj.id = `counter_${counterObj.type}_${Date.now()}`;
+        if (!ALLOWED_COUNTER_TYPES.has(String(counterObj.type))) {
+          return res.status(400).json({ error: `Invalid counter type: ${counterObj.type}` });
         }
-        const idx = updatedCounters.findIndex(c => c.id === counterObj.id);
-        if (idx >= 0) {
-          updatedCounters[idx] = { ...updatedCounters[idx], ...counterObj };
-        } else {
-          updatedCounters.push(counterObj);
+        if (counterObj.roleId && !snowflakePattern.test(String(counterObj.roleId).trim())) {
+          return res.status(400).json({ error: 'Invalid counter roleId snowflake.' });
         }
       }
 
-      // Save config first
-      await configStore.updateGuildConfig(req.guildId, {
-        countersEnabled: true,
-        counters: updatedCounters
-      });
+      let latestConfig;
+      if (typeof configStore.upsertCounter === 'function') {
+        const upserted = await configStore.upsertCounter(req.guildId, {
+          mode: mode ?? null,
+          counter: counterObj,
+          countersEnabled,
+        });
+        latestConfig = upserted.config;
+      } else {
+        const current = await configStore.getGuildConfig(req.guildId, { fresh: true });
+        let updatedCounters = [...(current.counters || [])];
+        if (counterObj) {
+          if (!counterObj.id) counterObj.id = `counter_${counterObj.type}_${Date.now()}`;
+          const idx = updatedCounters.findIndex(c => c.id === counterObj.id);
+          if (idx >= 0) updatedCounters[idx] = { ...updatedCounters[idx], ...counterObj };
+          else updatedCounters.push(counterObj);
+        }
+        const nextEnabled = typeof countersEnabled === 'boolean'
+          ? countersEnabled
+          : (mode === 'default' || Boolean(counterObj) ? true : (current.countersEnabled !== false));
+        latestConfig = await configStore.updateGuildConfig(req.guildId, {
+          countersEnabled: nextEnabled,
+          counters: updatedCounters,
+        });
+      }
+
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'UPSERT_COUNTER',
+          details: {
+            mode: mode ?? null,
+            counterId: counterObj?.id ?? null,
+            counterType: counterObj?.type ?? null,
+            countersEnabled: latestConfig.countersEnabled,
+          }
+        });
+      }
 
       const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
 
       let queued = false;
-      if (redis) {
-        // Split mode: dispatch asynchronously to bot worker
-        await pushEventQueue(redis, {
-          type: 'create_counter_channels',
-          guildId: req.guildId,
-          requestedAt: new Date().toISOString()
-        }).catch(() => null);
-        queued = true;
+      let queueWarning = null;
+      if (redis && latestConfig.countersEnabled !== false && (mode === 'default' || counterObj)) {
+        try {
+          await pushEventQueue(redis, {
+            type: 'create_counter_channels',
+            guildId: req.guildId,
+            requestedAt: new Date().toISOString()
+          });
+          queued = true;
+        } catch (queueErr) {
+          console.warn('[server] Counter saved but failed to enqueue create_counter_channels:', queueErr.message);
+          queueWarning = 'queue_unavailable';
+        }
       }
 
-      // Return latest state
-      const latestConfig = await configStore.getGuildConfig(req.guildId);
       const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
 
-      return res.status(queued ? 202 : 200).json({ success: true, queued, counters: enrichedCounters });
+      return res.status(queued ? 202 : 200).json({
+        success: true,
+        queued,
+        ...(queueWarning ? { warning: queueWarning } : {}),
+        countersEnabled: latestConfig.countersEnabled !== false,
+        counters: enrichedCounters
+      });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -1674,28 +2154,52 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
   app.delete('/api/guilds/:guildId/counters/:counterId', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const config = await configStore.getGuildConfig(req.guildId);
-      const counterId = req.params.counterId;
-      const targetCounter = (config.counters || []).find(c => c.id === counterId);
-      const updatedCounters = (config.counters || []).filter(c => c.id !== counterId);
+      const counterId = String(req.params.counterId ?? '').trim();
+      if (!counterId || counterId.length > 128) {
+        return res.status(400).json({ error: 'Invalid counterId.' });
+      }
 
-      await configStore.updateGuildConfig(req.guildId, { counters: updatedCounters });
+      let targetCounter = null;
+      let updatedCounters = [];
+      if (typeof configStore.deleteCounter === 'function') {
+        const resDel = await configStore.deleteCounter(req.guildId, counterId);
+        targetCounter = resDel.deletedCounter;
+        updatedCounters = resDel.counters || [];
+      } else {
+        const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
+        targetCounter = (config.counters || []).find(c => c.id === counterId) ?? null;
+        updatedCounters = (config.counters || []).filter(c => c.id !== counterId);
+        await configStore.updateGuildConfig(req.guildId, { counters: updatedCounters });
+      }
 
-      // Delete the Discord channel via bot IPC worker
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'DELETE_COUNTER',
+          details: { counterId, channelId: targetCounter?.channelId ?? null }
+        });
+      }
+
+      let channelDeleteQueued = false;
       if (targetCounter?.channelId && redis) {
-        await pushEventQueue(redis, {
-          type: 'delete_counter_channel',
-          guildId: req.guildId,
-          channelId: targetCounter.channelId,
-          requestedAt: new Date().toISOString()
-        }).catch(() => null);
-        await new Promise(resolve => setTimeout(resolve, 1200));
+        try {
+          await pushEventQueue(redis, {
+            type: 'delete_counter_channel',
+            guildId: req.guildId,
+            channelId: targetCounter.channelId,
+            requestedAt: new Date().toISOString()
+          });
+          channelDeleteQueued = true;
+          await new Promise(resolve => setTimeout(resolve, 1200));
+        } catch (queueErr) {
+          console.warn('[server] Counter deleted from config but failed to enqueue delete_counter_channel:', queueErr.message);
+        }
       }
 
       const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
       const enrichedCounters = await Promise.all(updatedCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
 
-      return res.json({ success: true, counters: enrichedCounters });
+      return res.json({ success: true, channelDeleteQueued, counters: enrichedCounters });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -1705,24 +2209,35 @@ export function createServer({ configStore, stateStore, redis = null }) {
     try {
       const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
 
-      let queued = false;
-      if (redis) {
+      if (!redis) {
+        return res.status(503).json({ error: 'Redis event queue is not configured.' });
+      }
+
+      try {
         await pushEventQueue(redis, {
           type: 'create_counter_channels',
           guildId: req.guildId,
           requestedAt: new Date().toISOString()
-        }).catch(() => null);
-        queued = true;
+        });
+      } catch (queueErr) {
+        console.error('[server] counters/sync queue error:', queueErr.message);
+        return res.status(503).json({ error: 'Redis event queue is currently unavailable.' });
       }
 
-      const latestConfig = await configStore.getGuildConfig(req.guildId);
+      await addAuditLog(redis, req.guildId, {
+        ...getAuditActor(req),
+        action: 'SYNC_COUNTERS',
+        details: { guildId: req.guildId }
+      });
+
+      const latestConfig = await configStore.getGuildConfig(req.guildId, { fresh: true });
       const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
 
-      return res.status(queued ? 202 : 200).json({
+      return res.status(202).json({
         success: true,
-        queued,
+        queued: true,
         counters: enrichedCounters,
-        message: `Đã tạo/cập nhật ${enrichedCounters.length} kênh Counter.`
+        message: `Đã gửi yêu cầu tạo/cập nhật ${enrichedCounters.length} kênh Counter.`
       });
     } catch (err) {
       return res.status(500).json({ error: err.message });

@@ -654,11 +654,23 @@ function withTimeout(promise, timeoutMs = 15_000) {
 /**
  * Xử lý một reminder đến hạn với cơ chế Fencing Token & Tri-State Reliability
  */
-export async function processOneReminder(reminder, guild, referenceNow = Date.now(), redis = null, configStore = null) {
+export async function processOneReminder(reminder, guild, referenceNow = Date.now(), redis = null, configStore = null, context = null) {
+  if (reminder?.enabled === false) {
+    if (context) context.abortedReason = 'DISABLED';
+    return reminder;
+  }
+
   const scheduledTimeMs = new Date(reminder.time).getTime();
   const occurrenceId = `${reminder.id}:${scheduledTimeMs}`;
   const claimKey = `reminder:claim:${occurrenceId}`;
   const cooldownKey = `reminder:cooldown:${reminder.id}`;
+  if (context) {
+    context.claimKey = claimKey;
+    context.scheduledTimeMs = scheduledTimeMs;
+    context.leaseToken = null;
+    context.terminalOutcome = null;
+    context.abortedReason = null;
+  }
 
   // 1. Kiểm tra deduplication các request đang in-flight trong process này
   if (_inFlightSends.has(occurrenceId)) {
@@ -717,6 +729,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
   // 3. Kiểm tra trạng thái kết thúc (Terminal State)
   if (claimData?.status === 'dispatched' || claimData?.status === 'permanent_failure' || claimData?.status === 'dead_letter') {
     console.log(`[reminder] Reminder "${reminder.id}" terminal state is ${claimData.status}. Advancing schedule without duplicate send.`);
+    if (context) context.terminalOutcome = claimData.status;
     const repeat = reminder.repeat ?? 'none';
     const nextTime = calculateNextReminderTime(reminder.time, repeat, referenceNow);
     return nextTime ? { ...reminder, time: nextTime } : null;
@@ -751,6 +764,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
         String(LEASE_TTL_SEC)
       );
       if (res === -1) {
+        if (context) context.terminalOutcome = 'already_terminal';
         const repeat = reminder.repeat ?? 'none';
         const nextTime = calculateNextReminderTime(reminder.time, repeat, referenceNow);
         return nextTime ? { ...reminder, time: nextTime } : null;
@@ -810,6 +824,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
   }
 
   const leaseAcquiredWallTime = Date.now();
+  if (context) context.leaseToken = leaseToken;
 
   logReminderEvent('CLAIM_ACQUIRED', { occurrenceId, reminderId: reminder.id, token: leaseToken, status: isReconciliation ? 'reconciling' : 'pending' });
 
@@ -901,6 +916,41 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
 
   // 10. Gửi Discord có bảo vệ In-Flight tracking & Distributed Circuit Breaker
   if (terminalOutcome !== 'dispatched' && !isReconciliation) {
+    // Pre-send Fresh Config Check (closes concurrent disable / delete / reschedule window before channel.send)
+    if (configStore && guild?.id && typeof configStore.getGuildConfig === 'function') {
+      const freshCfg = await configStore.getGuildConfig(guild.id, { fresh: true }).catch(() => null);
+      if (freshCfg) {
+        if (freshCfg.enabled === false || freshCfg.remindersEnabled === false || freshCfg.archived === true) {
+          console.log(`[reminder] Aborting send for ${reminder.id}: guild reminders disabled/archived concurrently.`);
+          if (context) context.abortedReason = 'GUILD_DISABLED';
+          await releaseLease(redis, claimKey, leaseToken);
+          return reminder;
+        }
+        if (Array.isArray(freshCfg.reminders)) {
+          const freshRem = freshCfg.reminders.find((r) => r.id === reminder.id);
+          if (!freshRem) {
+            console.log(`[reminder] Aborting send for ${reminder.id}: reminder was deleted concurrently.`);
+            if (context) context.abortedReason = 'DELETED';
+            await releaseLease(redis, claimKey, leaseToken);
+            return reminder;
+          }
+          if (freshRem.enabled === false) {
+            console.log(`[reminder] Aborting send for ${reminder.id}: reminder was disabled concurrently.`);
+            if (context) context.abortedReason = 'DISABLED';
+            await releaseLease(redis, claimKey, leaseToken);
+            return freshRem;
+          }
+          const freshTimeMs = new Date(freshRem.time).getTime();
+          if (!Number.isNaN(freshTimeMs) && freshTimeMs !== scheduledTimeMs && freshTimeMs > referenceNow) {
+            console.log(`[reminder] Aborting send for ${reminder.id}: reminder was rescheduled to future (${freshRem.time}).`);
+            if (context) context.abortedReason = 'RESCHEDULED';
+            await releaseLease(redis, claimKey, leaseToken);
+            return freshRem;
+          }
+        }
+      }
+    }
+
     // Atomic transition sang 'dispatching' trong Redis trước khi gọi channel.send()
     if (redis) {
       let markRes = null;
@@ -1229,6 +1279,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
   }
 
   // 12. Reschedule hoặc consume reminder khi đã đạt trạng thái kết thúc (Terminal Outcome)
+  if (context) context.terminalOutcome = terminalOutcome;
   if (!terminalOutcome) {
     return reminder;
   }
@@ -1240,8 +1291,51 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
   return { ...reminder, time: nextTime };
 }
 
+async function _commitSingleReminderSchedule(configStore, guildId, reminder, referenceNowMs, ctx = null, fallbackMutations = null) {
+  if (typeof configStore.mutateReminder === 'function') {
+    return configStore.mutateReminder(guildId, reminder.id, {
+      mode: 'worker_schedule',
+      expectedScheduledTime: reminder.time,
+      expectedFencingToken: ctx?.leaseToken ?? null,
+      claimKey: ctx?.claimKey ?? null,
+      referenceNow: referenceNowMs,
+      computeNextTime: (freshRem) => calculateNextReminderTime(freshRem.time, freshRem.repeat ?? 'none', referenceNowMs)
+    });
+  }
+
+  // Compatibility fallback for minimal unit-test configStore mocks without mutateReminder
+  const latest = await configStore.getGuildConfig(guildId, { fresh: true });
+  const baseList = Array.isArray(latest?.reminders) ? latest.reminders : [];
+  const idx = baseList.findIndex((r) => r.id === reminder.id);
+  if (idx === -1) return { ok: false, reason: 'NOT_FOUND' };
+  const existing = baseList[idx];
+  const expectedMs = new Date(reminder.time).getTime();
+  const existingMs = new Date(existing.time).getTime();
+  if (!Number.isNaN(expectedMs) && !Number.isNaN(existingMs) && existingMs !== expectedMs) {
+    return { ok: false, reason: 'SCHEDULE_CHANGED' };
+  }
+  const nextTime = calculateNextReminderTime(existing.time, existing.repeat ?? 'none', referenceNowMs);
+  if (fallbackMutations) {
+    fallbackMutations.set(reminder.id, nextTime ? { time: nextTime } : { deleted: true });
+  }
+  const nextList = [];
+  for (const r of baseList) {
+    const mut = fallbackMutations?.get(r.id);
+    if (mut?.deleted) continue;
+    if (mut?.time) nextList.push({ ...r, time: mut.time });
+    else if (r.id === reminder.id) {
+      if (nextTime) nextList.push({ ...r, time: nextTime });
+    } else {
+      nextList.push(r);
+    }
+  }
+  await configStore.updateGuildConfig(guildId, { reminders: nextList });
+  return { ok: true, action: nextTime ? 'updated' : 'deleted', reminder: nextTime ? { ...existing, time: nextTime } : null };
+}
+
 async function _executeReminderTick(discordClient, configStore, redis = null) {
   const now = new Date();
+  const nowMs = now.getTime();
   const guildIds = await configStore.listGuildIds();
 
   for (const guildId of guildIds) {
@@ -1256,34 +1350,33 @@ async function _executeReminderTick(discordClient, configStore, redis = null) {
         continue;
       }
 
-      let modified = false;
-      const nextReminders = [];
       const processedOccurrencesInTick = new Set();
+      const fallbackMutations = typeof configStore.mutateReminder === 'function' ? null : new Map();
 
       for (const reminder of config.reminders) {
-        const time = new Date(reminder.time);
-        if (!isNaN(time) && time <= now) {
-          const scheduledMs = time.getTime();
-          const tickOccurrenceKey = `${reminder.id}:${scheduledMs}`;
-          if (processedOccurrencesInTick.has(tickOccurrenceKey)) {
-            console.warn(`[reminder] Duplicate reminder instance ${reminder.id} detected in tick. Skipping duplicate dispatch.`);
-            modified = true;
-            continue;
-          }
-          processedOccurrencesInTick.add(tickOccurrenceKey);
+        if (reminder?.enabled === false) continue;
 
+        const time = new Date(reminder.time);
+        if (isNaN(time) || time > now) continue;
+
+        const scheduledMs = time.getTime();
+        const tickOccurrenceKey = `${reminder.id}:${scheduledMs}`;
+        if (processedOccurrencesInTick.has(tickOccurrenceKey)) {
+          console.warn(`[reminder] Duplicate reminder instance ${reminder.id} detected in tick. Skipping duplicate dispatch.`);
+          continue;
+        }
+        processedOccurrencesInTick.add(tickOccurrenceKey);
+
+        try {
           // Skip reminders that are too stale (e.g. bot was down for more than 1 hour)
-          const staleMs = now.getTime() - scheduledMs;
+          const staleMs = nowMs - scheduledMs;
           const STALE_THRESHOLD_MS = 60 * 60 * 1000; // 60 minutes (1 hour)
 
           if (staleMs > STALE_THRESHOLD_MS) {
-            modified = true;
-            const repeat = reminder.repeat ?? 'none';
-            const nextTime = calculateNextReminderTime(reminder.time, repeat, now.getTime());
-            if (nextTime) {
-              nextReminders.push({ ...reminder, time: nextTime });
-              console.log(`[reminder] Skipped stale recurring reminder ${reminder.id} (was ${Math.round(staleMs / 60000)}m late), rescheduled to ${nextTime}`);
-            } else {
+            const res = await _commitSingleReminderSchedule(configStore, guildId, reminder, nowMs, null, fallbackMutations);
+            if (res?.ok && res.action === 'updated') {
+              console.log(`[reminder] Skipped stale recurring reminder ${reminder.id} (was ${Math.round(staleMs / 60000)}m late), rescheduled to ${res.reminder?.time}`);
+            } else if (res?.ok && res.action === 'deleted') {
               console.log(`[reminder] Discarded stale one-shot reminder ${reminder.id} (was ${Math.round(staleMs / 60000)}m late)`);
             }
             continue;
@@ -1297,7 +1390,7 @@ async function _executeReminderTick(discordClient, configStore, redis = null) {
             if (status === 404 || status === 10004 || status === 403 || status === 50001) {
               console.warn(`[reminder] Guild ${guildId} confirmed inaccessible (HTTP ${status}). Updating lifecycle and skipping reminders.`);
               if (redis) {
-                await setGuildLifecycle(redis, guildId, false, now.getTime(), 'kicked').catch(() => null);
+                await setGuildLifecycle(redis, guildId, false, nowMs, 'kicked').catch(() => null);
               }
             } else {
               console.warn(`[reminder] Transient Discord error fetching guild ${guildId}: ${fetchErr.message}. Preserving reminder ${reminder.id} for next tick.`);
@@ -1305,27 +1398,20 @@ async function _executeReminderTick(discordClient, configStore, redis = null) {
           }
 
           if (!guild) {
-            nextReminders.push(reminder);
             continue;
           }
 
-          const updated = await processOneReminder(reminder, guild, now.getTime(), redis, configStore);
-          if (updated) {
-            nextReminders.push(updated);
-            if (updated !== reminder) {
-              modified = true;
-            }
-          } else {
-            // updated === null: one-shot reminder dispatched, consumed from config
-            modified = true;
+          const ctx = {};
+          const updated = await processOneReminder(reminder, guild, nowMs, redis, configStore, ctx);
+          if (ctx.abortedReason) {
+            continue;
           }
-        } else {
-          nextReminders.push(reminder);
+          if (updated === null || updated !== reminder) {
+            await _commitSingleReminderSchedule(configStore, guildId, reminder, nowMs, ctx, fallbackMutations);
+          }
+        } catch (remErr) {
+          console.error(`[reminder] Error processing reminder ${reminder.id} in guild ${guildId}:`, remErr.message);
         }
-      }
-
-      if (modified) {
-        await configStore.updateGuildConfig(guildId, { reminders: nextReminders });
       }
     } catch (err) {
       console.error(`[reminder] Error processing guild ${guildId}:`, err.message);

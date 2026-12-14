@@ -456,10 +456,26 @@ export async function handleComponentInteraction(interaction, { client, config, 
       await interaction.reply({ content: 'Roles are disabled.', ephemeral: true });
       return;
     }
-    const roleId = interaction.customId.slice('selfrole:'.length);
-    const allRoles = (config.selfRolePanels ?? []).flatMap(p => p.roles ?? []).concat(config.selfRoles ?? []);
-    const roleConfig = allRoles.find((role) => role.roleId === roleId);
-    const roleName = roleConfig?.label || interaction.guild.roles.cache.get(roleId)?.name || 'Role';
+    const roleId = interaction.customId.slice('selfrole:'.length).trim();
+    const allRoles = (config.selfRolePanels ?? [])
+      .flatMap((p) => p?.roles ?? [])
+      .concat(config.selfRoles ?? []);
+    const roleConfig = allRoles.find((role) => role?.roleId === roleId);
+    if (!roleId || !roleConfig || roleId === interaction.guild?.id) {
+      await interaction.reply({ content: 'This self-role is not configured or has been removed.', ephemeral: true });
+      return;
+    }
+    const guildRole = interaction.guild?.roles?.cache?.get(roleId);
+    if (guildRole?.managed) {
+      await interaction.reply({ content: 'This role cannot be self-assigned.', ephemeral: true });
+      return;
+    }
+    const meHighestPos = interaction.guild?.members?.me?.roles?.highest?.position;
+    if (Number.isFinite(guildRole?.position) && Number.isFinite(meHighestPos) && guildRole.position >= meHighestPos) {
+      await interaction.reply({ content: 'Bot cannot manage this role due to role hierarchy.', ephemeral: true });
+      return;
+    }
+    const roleName = roleConfig?.label || guildRole?.name || 'Role';
 
     const member = await interaction.guild.members.fetch(interaction.user.id);
     if (!interaction.guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
