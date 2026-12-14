@@ -255,10 +255,31 @@ export function startEconomyGcScheduler(stateStore, intervalMs = ECONOMY_GC_INTE
   return timer;
 }
 
+/**
+ * Resolve optional Discord REST proxy options for discord.js Client when
+ * DISCORD_API_BASE_URL is configured (e.g. Cloudflare Worker proxy).
+ */
+export function getBotRestOptions(env = process.env) {
+  const raw = env?.DISCORD_API_BASE_URL?.trim();
+  if (!raw) return undefined;
+
+  let api = raw.replace(/\/+$/, '').replace(/\/v\d+$/i, '');
+  if (!api.endsWith('/api')) {
+    api = `${api}/api`;
+  }
+
+  const secret = env?.DISCORD_PROXY_SECRET?.trim();
+  return {
+    api,
+    ...(secret ? { headers: { 'x-proxy-secret': secret } } : {}),
+  };
+}
+
 export function createBot(configStore, stateStore, redis = null) {
   // Per-instance cooldown tracker — không phải module-scope singleton.
   // Đặt trong factory để mỗi bot instance có state riêng (dễ test, đúng với multiple instance).
   const commandCooldowns = new CommandCooldowns();
+  const restOptions = getBotRestOptions();
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -275,6 +296,19 @@ export function createBot(configStore, stateStore, redis = null) {
       Partials.Reaction,
       Partials.User
     ],
+    ...(restOptions ? { rest: restOptions } : {}),
+  });
+  if (restOptions) {
+    try {
+      console.log(`[bot] Using Discord REST proxy: ${new URL(restOptions.api).host}`);
+    } catch {
+      console.log('[bot] Using custom Discord REST proxy.');
+    }
+  }
+  client.rest?.on?.('rateLimited', (info) => {
+    console.warn(
+      `[bot:rest] Rate limited on ${info?.method ?? 'REQ'} ${info?.route ?? ''} (retryAfter=${info?.retryAfter ?? '?'}ms, global=${Boolean(info?.global)})`
+    );
   });
   client.stateStore = stateStore;
   client.configStore = configStore;
@@ -356,6 +390,23 @@ export function createBot(configStore, stateStore, redis = null) {
       await configStore.ready;
       await stateStore.ready;
 
+      const guilds = [...readyClient.guilds.cache.values()];
+
+      // Guild cache initial write immediately after ready so Dashboard /api/members is ready right away
+      if (redis) {
+        console.log(`[guild-cache] Writing initial cache for ${guilds.length} guild(s)...`);
+        for (const guild of guilds) {
+          await setGuildLifecycle(redis, guild.id, true, Date.now(), 'ready');
+          await writeGuildCache(guild, redis);
+        }
+
+        setInterval(async () => {
+          for (const guild of [...readyClient.guilds.cache.values()]) {
+            await writeGuildCache(guild, redis);
+          }
+        }, GUILD_CACHE_REFRESH_MS).unref();
+      }
+
       await readyClient.application?.fetch().catch(() => null);
       if (redis) {
         const ownerIds = extractApplicationOwnerIds(readyClient);
@@ -406,8 +457,7 @@ export function createBot(configStore, stateStore, redis = null) {
       }
 
       // Sync custom slash commands for each guild
-      const guilds  = [...readyClient.guilds.cache.values()];
-      let   synced  = 0;
+      let synced = 0;
       console.log(`[bot] Syncing guild-specific custom commands for ${guilds.length} guild(s)...`);
       for (const guild of guilds) {
         try {
@@ -420,21 +470,6 @@ export function createBot(configStore, stateStore, redis = null) {
         }
       }
       console.log(`[bot] Guild custom command sync complete: ${synced}/${guilds.length} guilds OK`);
-
-      // Guild cache initial write
-      if (redis) {
-        console.log(`[guild-cache] Writing initial cache for ${guilds.length} guild(s)...`);
-        for (const guild of guilds) {
-          await setGuildLifecycle(redis, guild.id, true, Date.now(), 'ready');
-          await writeGuildCache(guild, redis);
-        }
-
-        setInterval(async () => {
-          for (const guild of [...readyClient.guilds.cache.values()]) {
-            await writeGuildCache(guild, redis);
-          }
-        }, GUILD_CACHE_REFRESH_MS).unref();
-      }
 
       // Workers
       startReminderWorker(readyClient, configStore);

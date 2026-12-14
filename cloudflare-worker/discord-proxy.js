@@ -48,13 +48,26 @@ export default {
     }
 
     // 3. Strict Method & Route Whitelisting (v10 only):
-    // Chỉ cho phép đúng các endpoint OAuth2 và Users/Guilds cần thiết cho bot/dashboard.
+    // Cho phép các endpoint OAuth2 và Bot REST API an toàn (với Bot cần Authorization: Bot ...).
     const method = request.method.toUpperCase();
     const isTokenExchange = method === 'POST' && pathname === '/api/v10/oauth2/token';
     const isUserMe = method === 'GET' && pathname === '/api/v10/users/@me';
     const isUserGuilds = method === 'GET' && pathname === '/api/v10/users/@me/guilds';
 
-    if (!isTokenExchange && !isUserMe && !isUserGuilds) {
+    const authHeader = request.headers.get('authorization') || '';
+    const isBotAuth = authHeader.startsWith('Bot ');
+    const BOT_ALLOWED_PREFIXES = [
+      '/api/v10/gateway/bot',
+      '/api/v10/applications/',
+      '/api/v10/guilds/',
+      '/api/v10/channels/',
+      '/api/v10/interactions/',
+      '/api/v10/webhooks/',
+      '/api/v10/users/@me',
+    ];
+    const isBotRoute = isBotAuth && BOT_ALLOWED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
+
+    if (!isTokenExchange && !isUserMe && !isUserGuilds && !isBotRoute) {
       return new Response(JSON.stringify({
         error: `Forbidden: Method '${method}' on path '${pathname}' is not permitted through proxy`,
       }), {

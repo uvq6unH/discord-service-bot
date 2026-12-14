@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createAuthRouter, getDiscordFetchHeaders } from '../src/auth.js';
+import { getBotRestOptions } from '../src/bot.js';
 
 describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
   let mockApp;
@@ -884,6 +885,41 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
       } finally {
         global.fetch = origFetch;
       }
+    });
+  });
+
+  describe('Bot REST Proxy Configuration (getBotRestOptions)', () => {
+    it('returns undefined when DISCORD_API_BASE_URL is empty or unset', () => {
+      expect(getBotRestOptions({})).toBeUndefined();
+      expect(getBotRestOptions({ DISCORD_API_BASE_URL: '   ', DISCORD_PROXY_SECRET: 'sec' })).toBeUndefined();
+    });
+
+    it('appends /api and includes x-proxy-secret header for bare worker URL', () => {
+      expect(getBotRestOptions({
+        DISCORD_API_BASE_URL: 'https://proxy.workers.dev/',
+        DISCORD_PROXY_SECRET: ' sec ',
+      })).toEqual({
+        api: 'https://proxy.workers.dev/api',
+        headers: { 'x-proxy-secret': 'sec' },
+      });
+    });
+
+    it('strips trailing /v10 so @discordjs/rest appends /v10 cleanly without doubling', () => {
+      expect(getBotRestOptions({
+        DISCORD_API_BASE_URL: 'https://proxy.workers.dev/api/v10/',
+        DISCORD_PROXY_SECRET: 'sec',
+      })).toEqual({
+        api: 'https://proxy.workers.dev/api',
+        headers: { 'x-proxy-secret': 'sec' },
+      });
+    });
+
+    it('omits headers when DISCORD_PROXY_SECRET is unset', () => {
+      expect(getBotRestOptions({
+        DISCORD_API_BASE_URL: 'https://proxy.workers.dev/api',
+      })).toEqual({
+        api: 'https://proxy.workers.dev/api',
+      });
     });
   });
 });
