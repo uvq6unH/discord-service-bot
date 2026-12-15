@@ -1091,10 +1091,6 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
             .setColor(0x5865F2)
             .setImage(`attachment://${filename}`);
 
-          if (reminder.repeat && reminder.repeat !== 'none') {
-            embed.setFooter({ text: `⏰ Lặp lại: ${reminder.repeat}` });
-          }
-
           sendPayload = {
             content: finalText,
             embeds: [embed],
@@ -1110,10 +1106,6 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
       const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setImage(cleanImageUrl);
-
-      if (reminder.repeat && reminder.repeat !== 'none') {
-        embed.setFooter({ text: `⏰ Lặp lại: ${reminder.repeat}` });
-      }
 
       sendPayload = {
         content: finalText,
