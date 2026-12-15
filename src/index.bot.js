@@ -26,6 +26,10 @@ import { createBot } from './bot.js';
 import { loginWithRetry } from './utils/loginWithRetry.js';
 import { validateBotEnvironment } from './env.js';
 import { createUpstashFromEnv } from './upstash.js';
+import { cleanupQuizTempDir } from './bot/lolQuiz.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('bot-boot');
 
 // ── Validate ─────────────────────────────────────────────────────────────────
 try {
@@ -38,11 +42,11 @@ try {
 
 // ── Global error guards ───────────────────────────────────────────────────────
 process.on('unhandledRejection', (reason) => {
-  console.error('[bot:unhandledRejection]', reason);
+  log.error('unhandled_rejection', { error: reason });
 });
 
 process.on('uncaughtException', (error) => {
-  console.error('[bot:uncaughtException]', error);
+  log.error('uncaught_exception', { error });
   setTimeout(() => process.exit(1), 500);
 });
 
@@ -57,32 +61,13 @@ const configStore = new ConfigStore(configPath);
 const stateStore  = new StateStore(statePath, { redis: sharedRedis });
 const botClient   = createBot(configStore, stateStore, sharedRedis);
 
-// ── Graceful shutdown ─────────────────────────────────────────────────────────
-let isShuttingDown = false;
-
-async function shutdown(signal) {
-  if (isShuttingDown) return;
-  isShuttingDown = true;
-  console.log(`[bot:shutdown] ${signal} received, shutting down…`);
-  try {
-    botClient?.destroy();
-    console.log('[bot:shutdown] Discord client destroyed.');
-  } catch (err) {
-    console.error('[bot:shutdown] Error during destroy:', err);
-  }
-  process.exit(0);
-}
-
-process.on('SIGINT',  () => shutdown('SIGINT'));
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-
 // ── HTTP server — bind TRƯỚC khi login để Render detect port ngay ─────────────
 // Render zero-downtime deploy scan port ngay sau process start.
 // Nếu bind sau login (~4-5s) → Render không thấy port → deploy fail → SIGTERM.
 //
 // /health trả về bot status thực sau khi login xong.
 // Trước khi login: bot: null, guilds: 0 — vẫn trả 200 để Render pass health check.
-http.createServer((req, res) => {
+const healthServer = http.createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405).end();
     return;
@@ -101,6 +86,49 @@ http.createServer((req, res) => {
 }).listen(botPort, '0.0.0.0', () => {
   console.log(`[bot:health] HTTP health server listening on 0.0.0.0:${botPort}`);
 });
+
+// ── Graceful shutdown ─────────────────────────────────────────────────────────
+let isShuttingDown = false;
+
+async function shutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  log.info('shutdown_started', { signal });
+  const forceExitTimer = setTimeout(() => {
+    log.warn('shutdown_force_timeout');
+    process.exit(1);
+  }, 10_000);
+  forceExitTimer.unref?.();
+
+  try {
+    await botClient?.stopBackgroundWorkers?.();
+    log.info('shutdown_workers_stopped');
+  } catch (err) {
+    log.error('shutdown_workers_error', { error: err });
+  }
+
+  try {
+    await new Promise((resolve) => healthServer.close(() => resolve()));
+    log.info('shutdown_health_closed');
+  } catch (err) {
+    log.error('shutdown_health_error', { error: err });
+  }
+
+  try {
+    botClient?.destroy();
+    log.info('shutdown_discord_destroyed');
+  } catch (err) {
+    log.error('shutdown_discord_error', { error: err });
+  }
+  clearTimeout(forceExitTimer);
+  process.exit(0);
+}
+
+process.on('SIGINT',  () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// ── Clean orphaned quiz temp PNGs before Discord login ──────────────────────
+cleanupQuizTempDir(undefined, 0).catch(() => null);
 
 // ── Login Discord — SAU khi HTTP server đã bind ───────────────────────────────
 await loginWithRetry(botClient, token, { logPrefix: 'bot' });

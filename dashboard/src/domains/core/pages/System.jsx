@@ -313,9 +313,29 @@ export default function SystemPage() {
               </div>
               <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)' }}>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-3)' }}>{t("LAVALINK NODES ONLINE")}</span>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: config?.musicEnabled ? 'var(--yellow)' : 'var(--text-3)' }}>
-                  &gt;&gt;&gt; {t(config?.musicEnabled ? 'MODULE_STANDBY' : 'MODULE_DISABLED')}
-                </div>
+                {(() => {
+                  const lava = status?.lavalink;
+                  if (!config?.musicEnabled) {
+                    return (
+                      <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: 'var(--text-3)' }}>
+                        &gt;&gt;&gt; {t('MODULE_DISABLED')}
+                      </div>
+                    );
+                  }
+                  if (lava?.initialized) {
+                    const isUp = (lava.connectedNodes ?? 0) > 0;
+                    return (
+                      <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: isUp ? 'var(--green)' : 'var(--red)' }}>
+                        &gt;&gt;&gt; {isUp ? `${t('ONLINE')} (${lava.connectedNodes}/${lava.totalNodes})` : `${t('DISCONNECTED')} (0/${lava.totalNodes})`}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: 'var(--yellow)' }}>
+                      &gt;&gt;&gt; {t('MODULE_STANDBY')}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </Panel>

@@ -21,21 +21,20 @@ import {
 
 import { CommandCooldowns, formatRetryAfter } from './cooldowns.js';
 import { buildSlashCommands }                  from './bot/slash.js';
-import { renderCommandResponse }               from './bot/responses.js';
 import { formatMessage, sendLog }              from './bot/logging.js';
 import { runBuiltInCommand }                   from './bot/commands.js';
-import { sanitizeAnnouncementText }            from './commandAccess.js';
+import { sanitizeAnnouncementText, memberCanUseCommand } from './commandAccess.js';
 import { handleComponentInteraction }          from './bot/interactions.js';
 import { handleMusicCommand }                  from './bot/commands/handlers/music.js';
-import { initLavalink, forwardVoiceEvent }     from './bot/music/lavalink.js';
-import { startReminderWorker }                 from './bot/reminderWorker.js';
+import { initLavalink, forwardVoiceEvent, getLavalinkHealthStatus } from './bot/music/lavalink.js';
+import { startReminderWorker, stopReminderWorker } from './bot/reminderWorker.js';
 import { startEsportsWorker }                  from './bot/esportsWorker.js';
 import { startCounterRefreshLoop }              from './bot/services/countersEngine.js';
 import { handleVoiceStateUpdate }             from './bot/tempVoice.js';
 import { handleXp }                            from './bot/xpHandler.js';
 import { runAutoMod, runMentionReact }         from './bot/autoMod.js';
 import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
-import { defaultConfig, builtInTypesByName } from './configDefaults.js';
+import { defaultConfig }                       from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
 
 export function extractApplicationOwnerIds(botClient) {
@@ -80,10 +79,71 @@ function isCommandDisabled(config, name, type = null) {
 //   guild_cache:{id}:members → members[] riêng biệt
 // TTL: 15 phút. Bot refresh mỗi 10 phút + GuildCreate/GuildUpdate.
 
-const GUILD_CACHE_KEY         = (id) => `guild_cache:${id}`;
-const GUILD_CACHE_MEMBERS_KEY = (id) => `guild_cache:${id}:members`;
-const GUILD_CACHE_TTL_S       = 900;
-const GUILD_CACHE_REFRESH_MS  = 10 * 60_000;
+const GUILD_CACHE_KEY               = (id) => `guild_cache:${id}`;
+const GUILD_CACHE_MEMBERS_KEY       = (id) => `guild_cache:${id}:members`;
+const GUILD_CACHE_MEMBERS_META_KEY  = (id) => `guild_cache:${id}:members:meta`;
+const GUILD_CACHE_MEMBERS_CHUNK_KEY = (id, idx) => `guild_cache:${id}:members:p:${idx}`;
+export const GUILD_CACHE_MEMBER_CHUNK_SIZE = 500;
+const GUILD_CACHE_TTL_S             = 900;
+const GUILD_CACHE_REFRESH_MS        = 10 * 60_000;
+
+/**
+ * Persist guild member cache in bounded 500-member chunks to respect Upstash 1 MB limits,
+ * cleaning up any stale higher-indexed chunks and legacy monolithic :members key.
+ */
+export async function writeMemberChunksToRedis(
+  redis,
+  guildId,
+  members,
+  ttlSeconds = GUILD_CACHE_TTL_S,
+  chunkSize = GUILD_CACHE_MEMBER_CHUNK_SIZE
+) {
+  if (!redis || !guildId) return { chunks: 0, total: 0, totalBytes: 0 };
+
+  const safeList = Array.isArray(members) ? members : [];
+  const effectiveChunkSize = Math.max(1, Number(chunkSize) || GUILD_CACHE_MEMBER_CHUNK_SIZE);
+  const chunkCount = safeList.length === 0 ? 0 : Math.ceil(safeList.length / effectiveChunkSize);
+
+  let prevChunks = 0;
+  try {
+    const rawPrevMeta = await redis.get(GUILD_CACHE_MEMBERS_META_KEY(guildId));
+    if (rawPrevMeta) {
+      const parsedPrev = typeof rawPrevMeta === 'string' ? JSON.parse(rawPrevMeta) : rawPrevMeta;
+      if (Number.isInteger(parsedPrev?.chunks) && parsedPrev.chunks > chunkCount) {
+        prevChunks = parsedPrev.chunks;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+
+  let totalBytes = 0;
+  for (let idx = 0; idx < chunkCount; idx += 1) {
+    const slice = safeList.slice(idx * effectiveChunkSize, (idx + 1) * effectiveChunkSize);
+    const payload = JSON.stringify(slice);
+    totalBytes += Buffer.byteLength(payload);
+    await redis.set(GUILD_CACHE_MEMBERS_CHUNK_KEY(guildId, idx), payload, 'EX', ttlSeconds);
+  }
+
+  const metaPayload = JSON.stringify({
+    chunks: chunkCount,
+    total: safeList.length,
+    chunkSize: effectiveChunkSize,
+    updatedAt: new Date().toISOString(),
+  });
+  await redis.set(GUILD_CACHE_MEMBERS_META_KEY(guildId), metaPayload, 'EX', ttlSeconds);
+
+  // Clean up excess chunks if member count shrank, plus legacy monolithic key
+  const staleKeys = [GUILD_CACHE_MEMBERS_KEY(guildId)];
+  for (let idx = chunkCount; idx < prevChunks; idx += 1) {
+    staleKeys.push(GUILD_CACHE_MEMBERS_CHUNK_KEY(guildId, idx));
+  }
+  if (typeof redis.del === 'function') {
+    await Promise.all(staleKeys.map((k) => redis.del(k).catch(() => null)));
+  }
+
+  return { chunks: chunkCount, total: safeList.length, totalBytes };
+}
 
 export async function writeGuildMetaCache(guild, redis, retries = 2) {
   if (!redis || !guild) return { ok: false, metaBytes: 0 };
@@ -91,7 +151,7 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
     let fetchedChannels;
     try {
       fetchedChannels = await guild.channels.fetch();
-    } catch (err) {
+    } catch {
       fetchedChannels = guild.channels.cache;
     }
     const channels = [...(fetchedChannels?.values?.() || [])]
@@ -101,7 +161,7 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
     let fetchedRoles;
     try {
       fetchedRoles = await guild.roles.fetch();
-    } catch (err) {
+    } catch {
       fetchedRoles = guild.roles.cache;
     }
 
@@ -215,14 +275,13 @@ export async function writeGuildCache(guild, redis) {
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
-    const membersPayload = JSON.stringify(members);
-    await redis.set(GUILD_CACHE_MEMBERS_KEY(guild.id), membersPayload, 'EX', GUILD_CACHE_TTL_S);
+    const chunkStats = await writeMemberChunksToRedis(redis, guild.id, members, GUILD_CACHE_TTL_S);
     redis.incr('stats:guild_cache_refresh').catch(() => null);
 
     console.log(
       `[guild-cache] ✅ ${guild.name} (${guild.id})` +
       ` — meta ${Math.round((metaRes?.metaBytes ?? 0) / 1024)}KB,` +
-      ` members ${members.length} (${Math.round(Buffer.byteLength(membersPayload) / 1024)}KB)`
+      ` members ${members.length} in ${chunkStats.chunks} chunk(s) (${Math.round(chunkStats.totalBytes / 1024)}KB)`
     );
   } catch (err) {
     console.error(`[guild-cache] ❌ Failed to write cache for ${guild.id}:`, err.message);
@@ -276,9 +335,8 @@ export function getBotRestOptions(env = process.env) {
 }
 
 export function createBot(configStore, stateStore, redis = null) {
-  // Per-instance cooldown tracker — không phải module-scope singleton.
-  // Đặt trong factory để mỗi bot instance có state riêng (dễ test, đúng với multiple instance).
-  const commandCooldowns = new CommandCooldowns();
+  // Per-instance cooldown tracker — hybrid Map + Redis for heavy commands across instances.
+  const commandCooldowns = new CommandCooldowns({ redis });
   const restOptions = getBotRestOptions();
   const client = new Client({
     intents: [
@@ -313,6 +371,23 @@ export function createBot(configStore, stateStore, redis = null) {
   client.stateStore = stateStore;
   client.configStore = configStore;
   client.redis = redis;
+
+  const cleanupCallbacks = new Set();
+  cleanupCallbacks.add(() => commandCooldowns.destroy?.());
+  let isBotShuttingDown = false;
+
+  client.stopBackgroundWorkers = async () => {
+    isBotShuttingDown = true;
+    for (const stopFn of cleanupCallbacks) {
+      try {
+        stopFn();
+      } catch {
+        // non-fatal cleanup error
+      }
+    }
+    cleanupCallbacks.clear();
+    await stopReminderWorker().catch(() => null);
+  };
 
   // ── Reaction Roles (Add & Remove) ──────────────────────────────────────────────
   const handleReactionRoleToggle = async (reaction, user, isAdd) => {
@@ -383,12 +458,14 @@ export function createBot(configStore, stateStore, redis = null) {
   // ── ClientReady ─────────────────────────────────────────────────────────────
   client.once(Events.ClientReady, (readyClient) => {
     console.log(`Discord bot logged in as ${readyClient.user.tag}`);
-    _startHeartbeat(readyClient, redis);
+    const heartbeatHandle = _startHeartbeat(readyClient, redis);
+    if (heartbeatHandle) cleanupCallbacks.add(() => clearInterval(heartbeatHandle));
     _updatePresence(readyClient);
 
     (async () => {
       await configStore.ready;
       await stateStore.ready;
+      if (isBotShuttingDown) return;
 
       const guilds = [...readyClient.guilds.cache.values()];
 
@@ -400,11 +477,13 @@ export function createBot(configStore, stateStore, redis = null) {
           await writeGuildCache(guild, redis);
         }
 
-        setInterval(async () => {
+        const guildCacheTimer = setInterval(async () => {
           for (const guild of [...readyClient.guilds.cache.values()]) {
             await writeGuildCache(guild, redis);
           }
-        }, GUILD_CACHE_REFRESH_MS).unref();
+        }, GUILD_CACHE_REFRESH_MS);
+        guildCacheTimer.unref();
+        cleanupCallbacks.add(() => clearInterval(guildCacheTimer));
       }
 
       await readyClient.application?.fetch().catch(() => null);
@@ -444,8 +523,10 @@ export function createBot(configStore, stateStore, redis = null) {
         runGameRecoveryPass(false).catch(() => null);
       }, 15 * 60 * 1000);
       gameRecoveryTimer.unref?.();
+      cleanupCallbacks.add(() => clearInterval(gameRecoveryTimer));
 
-      startEconomyGcScheduler(stateStore);
+      const economyGcTimer = startEconomyGcScheduler(stateStore);
+      if (economyGcTimer) cleanupCallbacks.add(() => clearInterval(economyGcTimer));
 
       // Sync global slash commands once
       console.log(`[bot] Syncing global slash commands...`);
@@ -472,10 +553,15 @@ export function createBot(configStore, stateStore, redis = null) {
       console.log(`[bot] Guild custom command sync complete: ${synced}/${guilds.length} guilds OK`);
 
       // Workers
-      startReminderWorker(readyClient, configStore);
-      startEsportsWorker(readyClient, configStore, redis);
-      startCounterRefreshLoop(readyClient, configStore);
-      _startEventQueueWorker(readyClient, configStore, redis);
+      if (!isBotShuttingDown) {
+        startReminderWorker(readyClient, configStore);
+        const esportsHandle = startEsportsWorker(readyClient, configStore, redis);
+        if (esportsHandle) cleanupCallbacks.add(() => clearInterval(esportsHandle));
+        const counterHandle = startCounterRefreshLoop(readyClient, configStore);
+        if (counterHandle) cleanupCallbacks.add(() => clearInterval(counterHandle));
+        const stopQueue = _startEventQueueWorker(readyClient, configStore, redis);
+        if (typeof stopQueue === 'function') cleanupCallbacks.add(stopQueue);
+      }
 
     })().catch((err) => console.error('[bot] Startup error:', err));
   });
@@ -725,7 +811,7 @@ export function createBot(configStore, stateStore, redis = null) {
         interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
         interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
 
-      const cooldown = commandCooldowns.check({
+      const cooldown = await commandCooldowns.checkAsync({
         guildId:     interaction.guild.id,
         userId:      interaction.user.id,
         commandType: command.type,
@@ -806,7 +892,7 @@ export function createBot(configStore, stateStore, redis = null) {
             const bypassCooldown =
               message.member?.permissions?.has(PermissionFlagsBits.Administrator) ||
               message.member?.permissions?.has(PermissionFlagsBits.ManageGuild);
-            const cooldown = commandCooldowns.check({
+            const cooldown = await commandCooldowns.checkAsync({
               guildId:     message.guild.id,
               userId:      message.author.id,
               commandType: matchedCmd?.type || subLower,
@@ -830,6 +916,29 @@ export function createBot(configStore, stateStore, redis = null) {
             });
             return;
           }
+
+          const bypassMusicCooldown =
+            message.member?.permissions?.has(PermissionFlagsBits.Administrator) ||
+            message.member?.permissions?.has(PermissionFlagsBits.ManageGuild);
+          const musicCooldown = await commandCooldowns.checkAsync({
+            guildId:     message.guild.id,
+            userId:      message.author.id,
+            commandType: `music:${subLower || 'help'}`,
+            bypass:      bypassMusicCooldown,
+          });
+          if (!musicCooldown.allowed) {
+            await message.reply(
+              `Please wait ${formatRetryAfter(musicCooldown.retryAfterMs)} before using this command again.`
+            ).catch(() => null);
+            return;
+          }
+
+          stateStore?.recordTelemetryEvent?.(
+            message.guild.id,
+            message.author.id,
+            subLower || 'music',
+            'music'
+          )?.catch?.(() => null);
 
           await handleMusicCommand({
             message,
@@ -855,7 +964,7 @@ export function createBot(configStore, stateStore, redis = null) {
             message.member?.permissions?.has(PermissionFlagsBits.Administrator) ||
             message.member?.permissions?.has(PermissionFlagsBits.ManageGuild);
 
-          const cooldown = commandCooldowns.check({
+          const cooldown = await commandCooldowns.checkAsync({
             guildId:     message.guild.id,
             userId:      message.author.id,
             commandType: command.type,
@@ -940,7 +1049,6 @@ function _startEventQueueWorker(client, configStore, redis) {
   if (!redis) return;
 
   const EVENT_QUEUE = 'event_queue';
-  const LEGACY_SLASH_SYNC_QUEUE = 'slash_sync_queue';
   const MAX_RETRIES = 3;
   let isRunning = true;
 
@@ -1015,7 +1123,7 @@ function _startEventQueueWorker(client, configStore, redis) {
         console.log(`[event-queue] Refreshed guild cache for ${guildId}`);
       }
     } else if (type === 'purge_sessions') {
-      await stateStore.purgeStaleGameSessions().catch(() => null);
+      await client.stateStore?.purgeStaleGameSessions?.().catch(() => null);
       console.log('[event-queue] Purged stale game sessions');
     } else if (type === 'update_presence') {
       const [dbText, dbType, dbStreamUrl] = await redis.mget(
@@ -1031,15 +1139,13 @@ function _startEventQueueWorker(client, configStore, redis) {
       if (!guildId || !job.channelId) return;
       const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
       if (!guild) return;
-      const channel = guild.channels.cache.get(job.channelId);
+      const channel = guild.channels.cache.get(job.channelId) || await guild.channels.fetch(job.channelId).catch(() => null);
       if (!channel || !channel.isTextBased()) return;
 
       const { EmbedBuilder } = await import('discord.js');
       const nowSec = Math.floor(Date.now() / 1000);
       const match1Time = `<t:${nowSec}:t>`;
       const match1Rel = `<t:${nowSec}:R>`;
-      const match2Time = `<t:${nowSec + 7200}:t>`;
-      const match2Rel = `<t:${nowSec + 7200}:R>`;
 
       const embed1 = new EmbedBuilder()
         .setTitle('🇰🇷 LCK KOREA 2026 — TRẬN 1')
@@ -1137,10 +1243,48 @@ function _startEventQueueWorker(client, configStore, redis) {
       } catch (err) {
         console.error('[event-queue] Error posting reaction selfrole panel:', err.message);
       }
+    } else if (type === 'setup_temp_vc') {
+      if (!guildId) return;
+      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+      if (!guild) {
+        console.warn(`[event-queue] Could not fetch guild ${guildId} for VoiceMaster setup`);
+        return;
+      }
+      try {
+        const { executeSetupDefault } = await import('./bot/commands/handlers/tempVcSetup.js');
+        const resSetup = await executeSetupDefault(guild, configStore, {
+          categoryId: job.categoryId,
+          channelName: job.channelName,
+        });
+        await writeGuildCache(guild, redis).catch(() => null);
+        console.log(`[event-queue] VoiceMaster setup completed for ${guildId}: master=${resSetup?.masterChannel?.id}`);
+      } catch (err) {
+        console.error(`[event-queue] VoiceMaster setup failed for ${guildId}:`, err.message);
+      }
+    } else if (type === 'reset_temp_vc') {
+      if (!guildId) return;
+      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
+      if (!guild) {
+        console.warn(`[event-queue] Could not fetch guild ${guildId} for VoiceMaster reset`);
+        return;
+      }
+      try {
+        // Delete previously active Master/Control channels if passed before config fields were cleared
+        for (const chId of [job.masterChannelId, job.controlChannelId].filter(Boolean)) {
+          const ch = guild.channels.cache.get(chId) || await guild.channels.fetch(chId).catch(() => null);
+          if (ch) await ch.delete('VoiceMaster reset via Dashboard').catch(() => null);
+        }
+        const { executeSetupReset } = await import('./bot/commands/handlers/tempVcSetup.js');
+        await executeSetupReset(guild, configStore);
+        await writeGuildCache(guild, redis).catch(() => null);
+        console.log(`[event-queue] VoiceMaster reset completed for ${guildId}`);
+      } catch (err) {
+        console.error(`[event-queue] VoiceMaster reset failed for ${guildId}:`, err.message);
+      }
     }
   };
 
-  const SLOW_POLL_MS = 10_000;  // 10s idle poll (~8.6k LPOP/day)
+  const SLOW_POLL_MS = 30_000;  // 30s idle poll (~2.88k LPOP/day)
   const FAST_POLL_MS = 2_000;   // 2s burst poll for 30s after activity
   let lastActiveAt = 0;
 
@@ -1204,6 +1348,7 @@ function _startHeartbeat(client, redis) {
         version:               process.env.npm_package_version ?? 'unknown',
         riotApiKeyConfigured:  Boolean(process.env.RIOT_API_KEY),
         tftApiKeyConfigured:   Boolean(process.env.TFT_API_KEY),
+        lavalink:              getLavalinkHealthStatus(),
       });
 
       await redis.set('heartbeat:bot', payload, 'EX', 600);
@@ -1236,6 +1381,7 @@ function _startHeartbeat(client, redis) {
   const handle = setInterval(write, 300_000);
   handle.unref();
   console.log('[heartbeat] Bot heartbeat started — writing every 300 s');
+  return handle;
 }
 
 function _updatePresence(client) {

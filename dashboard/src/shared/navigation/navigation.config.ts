@@ -59,12 +59,5 @@ export const NAVIGATION_SCHEMA: DomainConfig[] = [
       { to: "/music", label: "AUDIO CONSOLE", icon: "Music" },
       { to: "/voice", label: "VOICEMASTER VC ENGINE", icon: "Mic" }
     ]
-  },
-  {
-    id: "ai",
-    label: "AI SERVICES",
-    description: "Neural Agent Console",
-    accentColor: "var(--accent-riot)",
-    items: [{ to: "/ai", label: "AI CONSOLE", icon: "Brain" }]
   }
 ];

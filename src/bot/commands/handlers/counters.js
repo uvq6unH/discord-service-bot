@@ -44,12 +44,13 @@ export async function handleCountersCommand(ctx) {
         return reply({ embeds: [embed] });
       }
 
-      // /counter setup — create default counters
+      // /counter setup — create missing default counters idempotently
       if (sub === 'setup') {
         const config = await store.getGuildConfig(guild.id);
-        const existing = config.counters || [];
+        const existing = Array.isArray(config.counters) ? config.counters : [];
+        const existingTypes = new Set(existing.map((c) => c?.type).filter(Boolean));
 
-        const defaultCounters = [
+        const defaultTemplates = [
           {
             id: `counter_mem_${Date.now()}_1`,
             type: 'members',
@@ -66,22 +67,33 @@ export async function handleCountersCommand(ctx) {
           }
         ];
 
-        const updatedCounters = [...existing, ...defaultCounters];
-        await store.updateGuildConfig(guild.id, {
-          countersEnabled: true,
-          counters: updatedCounters
-        });
+        const newDefaults = defaultTemplates.filter((c) => !existingTypes.has(c.type));
+        const updatedCounters = [...existing, ...newDefaults];
 
-        // Create channels immediately
+        if (newDefaults.length > 0 || config.countersEnabled !== true) {
+          await store.updateGuildConfig(guild.id, {
+            countersEnabled: true,
+            ...(newDefaults.length > 0 ? { counters: updatedCounters } : {}),
+          });
+        }
+
+        // Create channels only for counters that don't have a channelId yet
         let created = 0;
-        for (const c of defaultCounters) {
+        const targetsToCreate = newDefaults.length > 0
+          ? newDefaults
+          : existing.filter((c) => !c.channelId && c.enabled !== false && (c.type === 'members' || c.type === 'users'));
+        for (const c of targetsToCreate) {
           const res = await createCounterChannel(guild, c, store).catch(() => null);
           if (res?.success) created++;
         }
 
         const embed = new EmbedBuilder()
           .setTitle('⚡ Default Counters Setup')
-          .setDescription(`Đã tạo **${created}** kênh Counter mặc định (**Members** & **Users**).`)
+          .setDescription(
+            newDefaults.length > 0
+              ? `Đã tạo **${created}** kênh Counter mặc định (**Members** & **Users**).`
+              : `Các Counter mặc định đã tồn tại (**${existing.length}** kênh); đã đồng bộ **${created}** kênh còn thiếu.`
+          )
           .setColor(0x00FF88)
           .setTimestamp();
         return reply({ embeds: [embed] });

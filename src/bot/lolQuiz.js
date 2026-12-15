@@ -1,5 +1,5 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder, AttachmentBuilder } from 'discord.js';
-import { getRandomCandidate, getCandidateAbilities, getEmojiClues, compareAttributes, getQuizCandidates } from './lolQuizData.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, AttachmentBuilder } from 'discord.js';
+import { getCandidateAbilities, getEmojiClues, compareAttributes, getQuizCandidates } from './lolQuizData.js';
 import { findChampion, getChampionDetail, getItemData, getRuneData, getLatestPatch } from '../lolApi.js';
 import { Jimp } from 'jimp';
 import path from 'node:path';
@@ -8,6 +8,9 @@ import fs from 'node:fs';
 // Map to hold active quiz sessions in memory.
 // Keyed by channelId:userId.
 export const activeQuizSessions = new Map();
+export const QUIZ_SESSION_TTL_MS = 30 * 60 * 1000;
+const QUIZ_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_QUIZ_TEMP_DIR = path.join(process.cwd(), 'data', 'temp');
 
 /** Escape special regex characters */
 export function escapeRegex(str) {
@@ -21,10 +24,52 @@ function cleanupTempFile(filePath) {
 
 function cleanupSessionTempFiles(session) {
   if (!session) return;
+  if (session.moveTimeout) {
+    clearTimeout(session.moveTimeout);
+    session.moveTimeout = null;
+  }
   cleanupTempFile(session.connectionsGame?.gridPath);
   cleanupTempFile(session.buildGame?.bannerPath);
   if (session.connectionsGame) session.connectionsGame.gridPath = null;
   if (session.buildGame) session.buildGame.bannerPath = null;
+}
+
+/**
+ * Remove expired `.png` artifacts from the quiz temp directory.
+ * Returns the number of deleted files.
+ */
+export async function cleanupQuizTempDir(tempDir = DEFAULT_QUIZ_TEMP_DIR, maxAgeMs = QUIZ_SESSION_TTL_MS) {
+  let entries;
+  try {
+    entries = await fs.promises.readdir(tempDir, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === 'ENOENT') return 0;
+    return 0;
+  }
+
+  const cutoff = Date.now() - Math.max(0, Number(maxAgeMs) || 0);
+  let removed = 0;
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.png')) continue;
+    const filePath = path.join(tempDir, entry.name);
+    try {
+      if (maxAgeMs <= 0) {
+        await fs.promises.unlink(filePath);
+        removed += 1;
+        continue;
+      }
+      const stat = await fs.promises.stat(filePath);
+      if (stat.mtimeMs <= cutoff) {
+        await fs.promises.unlink(filePath);
+        removed += 1;
+      }
+    } catch {
+      // Ignore already-deleted or unreadable temp files.
+    }
+  }
+
+  return removed;
 }
 
 /** Helper to build session key */
@@ -110,7 +155,7 @@ async function getItemIconUrl(nameString) {
     const itemData = await getItemData('en_US');
     if (!itemData || !itemData.data) return null;
     
-    const foundEntry = Object.entries(itemData.data).find(([id, item]) => 
+    const foundEntry = Object.entries(itemData.data).find(([_id, item]) => 
       item.name.toLowerCase() === engName.toLowerCase()
     );
     
@@ -248,6 +293,7 @@ export async function startQuiz(ctx, mode, options = {}) {
     target = candidates[Math.floor(Math.random() * candidates.length)];
   }
 
+  const now = Date.now();
   const session = {
     guildId,
     channelId,
@@ -256,7 +302,8 @@ export async function startQuiz(ctx, mode, options = {}) {
     target,
     guesses: [],
     maxGuesses: mode === 'classic' ? 8 : 5,
-    createdAt: Date.now(),
+    createdAt: now,
+    lastActivityAt: now,
     status: 'active',
     isDaily,
     dayKey,
@@ -474,6 +521,8 @@ export async function handleQuizButton(interaction) {
     });
   }
 
+  session.lastActivityAt = Date.now();
+
   // Handle Connections selection toggle (button grid click)
   if (customId.startsWith('quiz:connections_toggle:')) {
     const toggleParts = customId.split(':');
@@ -569,7 +618,6 @@ export async function handleQuizButton(interaction) {
       await sendOrUpdateQuizMessage(interaction, session, payload);
       
       const cat = game.categories.find(c => c.idx === firstIdx);
-      const diffIcon = cat.difficulty === 'easy' ? '🟩' : (cat.difficulty === 'medium' ? '🟦' : (cat.difficulty === 'hard' ? '🟪' : '🟨'));
       await interaction.followUp({
         content: `🎉 Chính xác! **${cat.name}:** ${cat.champions.join(', ')}`,
         ephemeral: true
@@ -760,6 +808,9 @@ export async function handleQuizModalSubmit(interaction) {
       ephemeral: true
     });
   }
+
+  session.lastActivityAt = Date.now();
+  resetExpiry(sessionKeyStr);
 
   const guessInput = interaction.fields.getTextInputValue('guess_input');
   if (!guessInput) {
@@ -1377,8 +1428,48 @@ export function buildQuizEmbed(session) {
 // Timeout handlers
 const timeouts = new Map();
 
+function clearExpiry(key) {
+  if (timeouts.has(key)) {
+    clearTimeout(timeouts.get(key));
+    timeouts.delete(key);
+  }
+}
+
+export function pruneExpiredQuizSessions(now = Date.now(), ttlMs = QUIZ_SESSION_TTL_MS) {
+  const effectiveTtl = Math.max(1, Number(ttlMs) || QUIZ_SESSION_TTL_MS);
+  let pruned = 0;
+
+  for (const [key, session] of activeQuizSessions.entries()) {
+    const lastActive = Number(session?.lastActivityAt ?? session?.createdAt ?? 0);
+    if (!Number.isFinite(lastActive) || (now - lastActive) >= effectiveTtl) {
+      activeQuizSessions.delete(key);
+      clearExpiry(key);
+      cleanupSessionTempFiles(session);
+      pruned += 1;
+    }
+  }
+
+  return pruned;
+}
+
+export function _resetQuizSessionsForTest() {
+  for (const [key, session] of activeQuizSessions.entries()) {
+    clearExpiry(key);
+    cleanupSessionTempFiles(session);
+  }
+  for (const timer of timeouts.values()) {
+    clearTimeout(timer);
+  }
+  timeouts.clear();
+  activeQuizSessions.clear();
+}
+
 function scheduleExpiry(key) {
-  if (timeouts.has(key)) clearTimeout(timeouts.get(key));
+  clearExpiry(key);
+  const existing = activeQuizSessions.get(key);
+  if (!existing || existing.status !== 'active') return;
+  existing.lastActivityAt = Date.now();
+
   const t = setTimeout(() => {
     const session = activeQuizSessions.get(key);
     if (session && session.status === 'active') {
@@ -1393,5 +1484,16 @@ function scheduleExpiry(key) {
 }
 
 function resetExpiry(key) {
+  const existing = activeQuizSessions.get(key);
+  if (!existing || existing.status !== 'active') {
+    clearExpiry(key);
+    return;
+  }
   scheduleExpiry(key);
 }
+
+const quizSweepInterval = setInterval(() => {
+  pruneExpiredQuizSessions();
+  cleanupQuizTempDir().catch(() => null);
+}, QUIZ_SWEEP_INTERVAL_MS);
+quizSweepInterval.unref?.();

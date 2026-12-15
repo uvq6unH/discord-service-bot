@@ -213,7 +213,7 @@ export function createGuildService(redis) {
 
   // --- Background Revalidation ---
 
-  async function triggerBackgroundRevalidation(userId, accessToken, currentVersion) {
+  async function triggerBackgroundRevalidation(userId, accessToken, _currentVersion) {
     const revalKey = `revalidate:guilds:${userId}`;
     const token = crypto.randomUUID();
 

@@ -29,6 +29,9 @@ jobs:
       - name: Syntax & Environment Guard Check
         run: pnpm check
 
+      - name: ESLint Static Analysis
+        run: pnpm lint
+
       - name: Dashboard Typecheck & Production Build
         run: pnpm -C dashboard typecheck && pnpm build:ui
 

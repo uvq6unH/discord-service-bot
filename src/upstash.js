@@ -125,6 +125,7 @@ export class UpstashClient {
   incr(key)                         { return this._request(['INCR', key]); }
   expire(key, seconds)              { return this._request(['EXPIRE', key, String(seconds)]); }
   ttl(key)                          { return this._request(['TTL', key]); }
+  pttl(key)                         { return this._request(['PTTL', key]); }
 
   /** Trả về mảng key khớp với pattern (dùng scan khi có; Upstash REST hỗ trợ KEYS). */
   keys(pattern)                     { return this._request(['KEYS', pattern]); }

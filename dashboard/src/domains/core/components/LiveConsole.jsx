@@ -96,7 +96,7 @@ export default function LiveConsole() {
 
   useEffect(() => {
     if (!paused && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      scrollRef.current.scrollTop = 0;
     }
   }, [logs, paused]);
 

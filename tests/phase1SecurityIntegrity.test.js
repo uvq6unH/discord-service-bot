@@ -762,9 +762,9 @@ describe('Phase 1 Group D — Durable Game Session Recovery & Atomic/Idempotent 
       ]
     });
 
-    const origPipeline = mockRedis.pipeline;
+    const origPipeline = mockRedis.pipeline.getMockImplementation();
     let failP2Once = true;
-    vi.spyOn(mockRedis, 'pipeline').mockImplementation(async (cmds) => {
+    mockRedis.pipeline.mockImplementation(async (cmds) => {
       if (failP2Once && cmds.some((c) => c[0] === 'SET' && String(c[1]).includes(':p2'))) {
         failP2Once = false;
         throw new Error('Simulated Redis timeout mid-refund');

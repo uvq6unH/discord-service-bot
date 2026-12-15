@@ -14,6 +14,8 @@
     "build": "pnpm build:ui",
     "test": "vitest run",
     "check": "node scripts/check-syntax.mjs",
+    "lint": "eslint src scripts --max-warnings=0",
+    "backup:redis": "node scripts/backup-redis.mjs",
     "grapuco": "grapuco",
     "grapuco:init": "grapuco init",
     "grapuco:ingest": "grapuco ingest",
@@ -31,23 +33,10 @@
   },
   "devDependencies": {
     "@bitsness/grapuco-cli": "^1.12.3",
-    "@vitest/coverage-v8": "^1.6.0",
-    "vitest": "^1.6.0"
-  },
-  "pnpm": {
-    "overrides": {
-      "proxy-addr@^2.0.0": "2.0.8",
-      "body-parser@^2.0.0": "2.4.0",
-      "undici@^6.0.0": "6.29.2",
-      "ws@^8.0.0": "8.23.0",
-      "qs@^6.0.0": "6.17.1",
-      "cross-spawn@^7.0.0": "7.1.2",
-      "browserslist@^4.0.0": "4.28.7",
-      "nanoid@^3.0.0": "3.3.18",
-      "postcss@^8.0.0": "8.5.23",
-      "source-map-js@^1.0.0": "1.2.2",
-      "brace-expansion@^5.0.0": "5.0.12",
-      "baseline-browser-mapping@^2.0.0": "2.11.0"
-    }
+    "@eslint/js": "^10.0.1",
+    "@vitest/coverage-v8": "^4.1.12",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "vitest": "^4.1.12"
   }
 }

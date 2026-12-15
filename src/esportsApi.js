@@ -13,6 +13,13 @@ const ESPORTS_LEAGUES = {
 };
 
 const _cache = new Map();
+const _inFlight = new Map();
+const RAW_SCHEDULE_TTL_MS = 10 * 60 * 1000;
+
+export function _clearEsportsCacheForTest() {
+  _cache.clear();
+  _inFlight.clear();
+}
 
 function httpGet(url) {
   return new Promise((resolve, reject) => {
@@ -45,22 +52,58 @@ function httpGet(url) {
 }
 
 /**
- * Fetch schedule for a given league key.
- * Returns relevant events sorted: inProgress -> upcoming (closest to now) -> recent completed.
+ * Fetch and cache raw schedule events for a league (shared 10-min TTL + in-flight deduplication).
  */
-export async function getEsportsSchedule(leagueKey = 'lck') {
-  const cacheKey = `esports:schedule:${leagueKey}`;
+export async function fetchRawLeagueEvents(leagueKey = 'lck', fetcher = httpGet) {
+  const normKey = String(leagueKey || 'lck').toLowerCase();
+  const league = ESPORTS_LEAGUES[normKey];
+  if (!league) return [];
+
+  const cacheKey = `esports:raw:${normKey}`;
   const cached = _cache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt) {
     return cached.data;
   }
 
-  const league = ESPORTS_LEAGUES[leagueKey.toLowerCase()] || ESPORTS_LEAGUES.lck;
+  if (_inFlight.has(cacheKey)) {
+    return _inFlight.get(cacheKey);
+  }
+
   const url = `https://esports-api.lolesports.com/persisted/gw/getSchedule?hl=vi-VN&leagueId=${league.id}`;
+  const promise = Promise.resolve()
+    .then(() => fetcher(url))
+    .then((raw) => {
+      const events = raw?.data?.schedule?.events || [];
+      _cache.set(cacheKey, {
+        data: events,
+        expiresAt: Date.now() + RAW_SCHEDULE_TTL_MS,
+      });
+      return events;
+    })
+    .finally(() => {
+      _inFlight.delete(cacheKey);
+    });
+
+  _inFlight.set(cacheKey, promise);
+  return promise;
+}
+
+/**
+ * Fetch schedule for a given league key.
+ * Returns relevant events sorted: inProgress -> upcoming (closest to now) -> recent completed.
+ */
+export async function getEsportsSchedule(leagueKey = 'lck') {
+  const normKey = String(leagueKey || 'lck').toLowerCase();
+  const cacheKey = `esports:schedule:${normKey}`;
+  const cached = _cache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data;
+  }
+
+  const league = ESPORTS_LEAGUES[normKey] || ESPORTS_LEAGUES.lck;
 
   try {
-    const raw = await httpGet(url);
-    const events = raw?.data?.schedule?.events || [];
+    const events = await fetchRawLeagueEvents(normKey in ESPORTS_LEAGUES ? normKey : 'lck');
     const now = Date.now();
 
     // Filter valid matches with team info or state
@@ -168,9 +211,7 @@ export async function getDailyMatchesForLeagues(leagueKeys = ['lck', 'lcp', 'lpl
       const league = ESPORTS_LEAGUES[key.toLowerCase()];
       if (!league) continue;
 
-      const url = `https://esports-api.lolesports.com/persisted/gw/getSchedule?hl=vi-VN&leagueId=${league.id}`;
-      const raw = await httpGet(url).catch(() => null);
-      const events = raw?.data?.schedule?.events || [];
+      const events = await fetchRawLeagueEvents(key).catch(() => []);
 
       const matchesOnDate = events.filter(e => {
         if (!e.startTime) return false;
@@ -235,9 +276,7 @@ export async function getRecentCompletedMatchesForLeagues(leagueKeys = ['lck', '
       const league = ESPORTS_LEAGUES[key.toLowerCase()];
       if (!league) continue;
 
-      const url = `https://esports-api.lolesports.com/persisted/gw/getSchedule?hl=vi-VN&leagueId=${league.id}`;
-      const raw = await httpGet(url).catch(() => null);
-      const events = raw?.data?.schedule?.events || [];
+      const events = await fetchRawLeagueEvents(key).catch(() => []);
 
       const completedMatches = events.filter(evt => {
         if (!evt.startTime || evt.state !== 'completed') return false;

@@ -5,3 +5,17 @@ packages:
 # pnpm 9+: build scripts must be declared explicitly here
 onlyBuiltDependencies:
   - esbuild # Vite build (dashboard)
+
+overrides:
+  'proxy-addr@^2.0.0': '2.0.8'
+  'body-parser@^2.0.0': '2.4.0'
+  'undici@^6.0.0': '6.29.2'
+  'ws@^8.0.0': '8.23.0'
+  'qs@^6.0.0': '6.17.1'
+  'cross-spawn@^7.0.0': '7.1.2'
+  'browserslist@^4.0.0': '4.28.7'
+  'nanoid@^3.0.0': '3.3.18'
+  'postcss@^8.0.0': '8.5.23'
+  'source-map-js@^1.0.0': '1.2.2'
+  'brace-expansion@^5.0.0': '5.0.12'
+  'baseline-browser-mapping@^2.0.0': '2.11.0'

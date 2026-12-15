@@ -87,6 +87,8 @@ class Cache {
 
   delete(key) { this._store.delete(key); }
 
+  clear() { this._store.clear(); }
+
   // Remove all keys matching a prefix (used to invalidate a summoner's data)
   deletePrefix(prefix) {
     for (const key of this._store.keys()) {
@@ -551,10 +553,120 @@ export async function getChampionRuneRecommendations(championId) {
   return champRec.runeRecommendations.filter(r => r.mapId === 11);
 }
 
+export function createEmptyItemBuild() {
+  return {
+    starter_items: { ids: [], names: [] },
+    boots: { ids: [], names: [] },
+    core_items: { ids: [], names: [] },
+    fourth_items: [],
+    fifth_items: [],
+    last_items: [],
+    unavailable: true,
+  };
+}
+
+function convertOpggDslToJson(line) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (/[A-Za-z0-9_]/.test(ch)) {
+      let j = i;
+      while (j < line.length && /[A-Za-z0-9_]/.test(line[j])) j += 1;
+      if (j < line.length && line[j] === '(') {
+        out += '[';
+        i = j;
+        continue;
+      }
+      out += line.slice(i, j);
+      i = j - 1;
+      continue;
+    }
+
+    if (ch === '(') {
+      out += '[';
+    } else if (ch === ')') {
+      out += ']';
+    } else {
+      out += ch;
+    }
+  }
+
+  return out;
+}
+
+export function parseOpggChampionBuildText(text) {
+  if (!text || typeof text !== 'string') {
+    throw new Error('Empty response from OP.GG MCP');
+  }
+
+  const lines = text.split('\n');
+  const mainLine = lines.find(l => l.includes('LolGetChampionAnalysis') && !l.startsWith('class '));
+  if (!mainLine) throw new Error('Failed to find LolGetChampionAnalysis line in response');
+
+  const jsonStr = convertOpggDslToJson(mainLine);
+  const parsed = JSON.parse(jsonStr);
+  const dataArray = Array.isArray(parsed) ? parsed[0] : null;
+
+  if (!Array.isArray(dataArray) || dataArray.length < 6) {
+    throw new Error('Incomplete data array from OP.GG');
+  }
+
+  return {
+    starter_items: {
+      ids: dataArray[0]?.[0] ?? [],
+      names: dataArray[0]?.[1] ?? []
+    },
+    boots: {
+      ids: dataArray[1]?.[0] ?? [],
+      names: dataArray[1]?.[1] ?? []
+    },
+    core_items: {
+      ids: dataArray[2]?.[0] ?? [],
+      names: dataArray[2]?.[1] ?? []
+    },
+    fourth_items: (dataArray[3] || []).map(item => ({
+      ids: item[0],
+      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
+      pick_rate: item[4]
+    })),
+    fifth_items: (dataArray[4] || []).map(item => ({
+      ids: item[0],
+      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
+      pick_rate: item[4]
+    })),
+    last_items: (dataArray[5] || []).map(item => ({
+      ids: item[0],
+      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
+      pick_rate: item[4]
+    }))
+  };
+}
+
 export async function getChampionItemBuild(championAlias, position) {
   const normChamp = championAlias.toUpperCase();
   const cacheKey = `opgg:build:${normChamp}:${position}`;
-  let cached = cache.get(cacheKey);
+  const cached = cache.get(cacheKey);
   if (cached) return cached;
 
   const url = 'https://mcp-api.op.gg/mcp';
@@ -580,93 +692,54 @@ export async function getChampionItemBuild(championAlias, position) {
     id: 1
   };
 
-  const bodyData = JSON.stringify(payload);
-  const responseText = await new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const options = {
-      hostname: parsed.hostname,
-      path: parsed.pathname + parsed.search,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(bodyData),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-      }
-    };
-
-    const req = https.request(options, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        if (res.statusCode >= 400) {
-          reject(new Error(`OP.GG API HTTP ${res.statusCode}: ${body}`));
-        } else {
-          resolve(body);
+  try {
+    const bodyData = JSON.stringify(payload);
+    const responseText = await new Promise((resolve, reject) => {
+      const parsed = new URL(url);
+      const options = {
+        hostname: parsed.hostname,
+        path: parsed.pathname + parsed.search,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyData),
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         }
+      };
+
+      const req = https.request(options, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode >= 400) {
+            reject(new Error(`OP.GG API HTTP ${res.statusCode}: ${body}`));
+          } else {
+            resolve(body);
+          }
+        });
       });
+
+      req.setTimeout(10_000, () => {
+        req.destroy(new Error('OP.GG MCP request timed out'));
+      });
+      req.on('error', reject);
+      req.write(bodyData);
+      req.end();
     });
 
-    req.setTimeout(10_000, () => {
-      req.destroy(new Error('OP.GG MCP request timed out'));
-    });
-    req.on('error', reject);
-    req.write(bodyData);
-    req.end();
-  });
+    const resJson = JSON.parse(responseText);
+    if (resJson.error) {
+      throw new Error(`OP.GG MCP error: ${JSON.stringify(resJson.error.message)}`);
+    }
 
-  const resJson = JSON.parse(responseText);
-  if (resJson.error) {
-    throw new Error(`OP.GG MCP error: ${JSON.stringify(resJson.error.message)}`);
+    const build = parseOpggChampionBuildText(resJson.result?.content?.[0]?.text);
+    cache.set(cacheKey, build, TTL.recommendations);
+    return build;
+  } catch (err) {
+    console.warn(`[lolApi] getChampionItemBuild fallback for ${normChamp}/${position}:`, err?.message || err);
+    return createEmptyItemBuild();
   }
-
-  const text = resJson.result?.content?.[0]?.text;
-  if (!text) throw new Error('Empty response from OP.GG MCP');
-
-  const lines = text.split('\n');
-  const mainLine = lines.find(l => l.includes('LolGetChampionAnalysis') && !l.startsWith('class '));
-  if (!mainLine) throw new Error('Failed to find LolGetChampionAnalysis line in response');
-
-  const jsonStr = mainLine.replace(/[A-Za-z0-9_]+\(/g, '[').replace(/\)/g, ']');
-  const parsed = JSON.parse(jsonStr);
-  const dataArray = parsed[0];
-
-  if (!dataArray || dataArray.length < 6) {
-    throw new Error('Incomplete data array from OP.GG');
-  }
-
-  const build = {
-    starter_items: {
-      ids: dataArray[0][0] ?? [],
-      names: dataArray[0][1] ?? []
-    },
-    boots: {
-      ids: dataArray[1][0] ?? [],
-      names: dataArray[1][1] ?? []
-    },
-    core_items: {
-      ids: dataArray[2][0] ?? [],
-      names: dataArray[2][1] ?? []
-    },
-    fourth_items: (dataArray[3] || []).map(item => ({
-      ids: item[0],
-      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
-      pick_rate: item[4]
-    })),
-    fifth_items: (dataArray[4] || []).map(item => ({
-      ids: item[0],
-      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
-      pick_rate: item[4]
-    })),
-    last_items: (dataArray[5] || []).map(item => ({
-      ids: item[0],
-      name: Array.isArray(item[1]) ? item[1].join(', ') : item[1],
-      pick_rate: item[4]
-    }))
-  };
-
-  cache.set(cacheKey, build, TTL.recommendations);
-  return build;
 }
 
 export async function getPerkIconsMap() {

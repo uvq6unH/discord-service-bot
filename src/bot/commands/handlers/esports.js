@@ -1,5 +1,5 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
-import { getEsportsSchedule, getAvailableLeagues } from '../../../esportsApi.js';
+import { getEsportsSchedule } from '../../../esportsApi.js';
 
 export async function handleEsports(ctx) {
   const { command, reply, args, isInteraction, source } = ctx;

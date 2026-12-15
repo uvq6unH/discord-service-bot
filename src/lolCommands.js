@@ -28,7 +28,7 @@ import {
   getMatchHistory, getMatchDetail, getTopMastery, findChampion,
   getChampionDetail, getChampionData, getItemData, getRuneData,
   getLatestPatch, formatRank, formatDuration, getQueueName,
-  getRegionChoices, RANK_EMOJIS, REGIONS, batchFetch,
+  getRegionChoices, REGIONS, batchFetch,
   getChampionRuneRecommendations, getChampionItemBuild, getPerkIconsMap
 } from './lolApi.js';
 
@@ -293,7 +293,7 @@ export async function handleLolMatch({ source, args, isInteraction, stateStore, 
 }
 
 // ── /lolchamp — Champion info ─────────────────────────────────────────────────
-export async function handleLolChamp({ source, args, isInteraction, config, reply }) {
+export async function handleLolChamp({ source, args, isInteraction, config: _config, reply }) {
   const champName = isInteraction ? source.options.getString('champion') : args.trim();
   if (!champName) return reply(isInteraction ? { content: 'Nhập tên tướng. VD: `/lolchamp Ahri`', ephemeral: true } : 'Nhập tên tướng.');
 
@@ -424,7 +424,7 @@ export async function handleLolChamp({ source, args, isInteraction, config, repl
       });
     }
 
-    if (itemBuild) {
+    if (itemBuild && !itemBuild.unavailable) {
       const starter = itemBuild.starter_items.names.join(' + ') || 'Không rõ';
       const boots = itemBuild.boots.names.join(' / ') || 'Không rõ';
       const core = itemBuild.core_items.names.join(' ➔ ') || 'Không rõ';
@@ -501,7 +501,7 @@ export async function handleLolChamp({ source, args, isInteraction, config, repl
 }
 
 // ── /lolitem — Item info ──────────────────────────────────────────────────────
-export async function handleLolItem({ source, args, isInteraction, config, reply }) {
+export async function handleLolItem({ source, args, isInteraction, config: _config, reply }) {
   const query = (isInteraction ? source.options.getString('item') : args).trim();
   if (!query) return reply(isInteraction ? { content: 'Nhập tên trang bị.', ephemeral: true } : 'Nhập tên trang bị.');
 
@@ -545,7 +545,7 @@ export async function handleLolItem({ source, args, isInteraction, config, reply
 }
 
 // ── /lolrunes — Rune trees ────────────────────────────────────────────────────
-export async function handleLolRunes({ source, args, isInteraction, config, reply }) {
+export async function handleLolRunes({ source, args, isInteraction, config: _config, reply: _reply }) {
   const rawQuery = isInteraction ? source.options.getString('tree') : args;
   const query = (rawQuery ?? '').trim().toLowerCase();
 
@@ -939,7 +939,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
     }
 
     // ── COLUMN 3: Recommended Items ─────────────────────────────────────────────
-    if (itemBuild) {
+    if (itemBuild && !itemBuild.unavailable) {
       // 1. Starter Items
       let itemY = 85;
       baseImage.print({ font: font16, x: 830, y: itemY, text: 'KHOI DAU' });
@@ -1208,7 +1208,7 @@ export async function handleRunesSelect(interaction) {
 }
 
 // ── /lolpatch — Latest patch info ────────────────────────────────────────────
-export async function handleLolPatch({ source, isInteraction, config, reply }) {
+export async function handleLolPatch({ source, isInteraction, config: _config, reply: _reply }) {
   if (isInteraction) await source.deferReply();
 
   try {

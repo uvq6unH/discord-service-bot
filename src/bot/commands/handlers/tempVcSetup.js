@@ -70,11 +70,13 @@ async function executeSetupReset(guild, configStore) {
   const config = await store.getGuildConfig(guild.id).catch(() => null);
   if (config) {
     if (config.tempVcMasterChannelId) {
-      const ch = guild.channels.cache.get(config.tempVcMasterChannelId);
+      const ch = guild.channels.cache.get(config.tempVcMasterChannelId)
+        || await guild.channels.fetch(config.tempVcMasterChannelId).catch(() => null);
       if (ch) await ch.delete('VoiceMaster reset').catch(() => null);
     }
     if (config.tempVcControlChannelId) {
-      const ch = guild.channels.cache.get(config.tempVcControlChannelId);
+      const ch = guild.channels.cache.get(config.tempVcControlChannelId)
+        || await guild.channels.fetch(config.tempVcControlChannelId).catch(() => null);
       if (ch) await ch.delete('VoiceMaster reset').catch(() => null);
     }
   }

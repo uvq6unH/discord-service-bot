@@ -47,8 +47,8 @@ async function startDurableGameBet({ client, guildId, userId, config, currency, 
 /** @returns {Promise<unknown>|undefined} */
 export async function handleEconomy(ctx) {
   const {
-    client, config, command, source, args, isInteraction, guild, channel, user, permissions,
-    reply, context, actorMember
+    client, config, command, source, args, isInteraction, guild, user, permissions,
+    reply
   } = ctx;
   const _eco = new Set(['balance', 'daily', 'economyleaderboard', 'blackjack', 'poker', 'coinflip', 'dice', 'slots', 'ecoadd', 'ecoset', 'ecoremove']);
   if (!_eco.has(command.type)) return;
@@ -196,7 +196,7 @@ export async function handleEconomy(ctx) {
       source
     });
     if (!started) return;
-    const { balance, opId } = started;
+    const { opId } = started;
 
     const deck = createDeck();
     const session = {

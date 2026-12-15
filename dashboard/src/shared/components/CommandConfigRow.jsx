@@ -9,6 +9,7 @@ export default function CommandConfigRow({ cmd, roles = [], onUpdate, displayPre
   const name = cmd.name ?? '';
   const description = cmd.description ?? '';
   const allowedRoles = cmd.allowedRoles ?? [];
+  const isRenameAllowed = cmd.type === 'custom' || String(cmd.type || '').startsWith('music');
 
   const handleToggle = (checked) => {
     onUpdate({ ...cmd, enabled: checked });
@@ -97,11 +98,18 @@ export default function CommandConfigRow({ cmd, roles = [], onUpdate, displayPre
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>{displayPrefix}</span>
               <input
                 className="form-input"
-                style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', flex: 1 }}
+                style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', flex: 1, opacity: isRenameAllowed ? 1 : 0.6 }}
+                disabled={!isRenameAllowed}
+                title={!isRenameAllowed ? t('Built-in slash command names are locked to preserve global slash command matching.') : undefined}
                 value={name}
                 onChange={e => handleFieldChange('name', e.target.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, ''))}
               />
             </div>
+            {!isRenameAllowed && (
+              <span style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginTop: '4px', display: 'block' }}>
+                {t('Built-in slash command names are locked to preserve global slash command matching.')}
+              </span>
+            )}
           </div>
 
           <div className="form-group" style={{ margin: 0 }}>

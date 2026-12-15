@@ -4,8 +4,8 @@ import { resolveMentionedUser } from '../../embeds.js';
 /** @returns {Promise<unknown>|undefined} */
 export async function handleLevels(ctx) {
   const {
-    client, config, command, source, args, isInteraction, guild, channel, user, permissions,
-    reply, context, actorMember
+    client, config, command, source, args, isInteraction, guild, user,
+    reply
   } = ctx;
   if (!['rank','leaderboard'].includes(command.type)) return;
 

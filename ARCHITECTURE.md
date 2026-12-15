@@ -47,7 +47,7 @@ Communication: Upstash Redis (shared state, config, sessions, event_queue IPC)
 **Design principles:**
 
 - **Redis-first persistence:** All persistent state lives in Upstash Redis. Local JSON files (`data/configs.json`, `data/state.json`) are local-dev fallbacks only — never used in production.
-- **Granular Redis keys:** Each subsystem uses its own namespaced key (e.g. `guild:{id}:economy:{userId}`) to avoid contention on concurrent writes.
+- **Granular Redis keys:** Each subsystem uses its own namespaced key (e.g. `{guild:{id}}:economy:{userId}` with Redis hash-tag co-location for atomic Lua MSET transfers) to avoid contention on concurrent writes.
 - **Distributed locking:** `withRedisLock()` in Redis mode, `asyncMutex` in single-process mode. Safe to scale horizontally.
 - **Per-guild isolation:** All config and runtime state is keyed by `guildId`.
 - **Decoupled Dashboard server:** `createServer({ configStore, stateStore, redis })` never imports or holds a Discord Client (`botClient`). Guild metadata and members are read from Redis `guild_cache` (returning `503` on cold cache miss), and Discord actions (`sync_commands`, counters, self-role panels, presence, esports test alerts) are dispatched via Redis `event_queue`.
@@ -111,8 +111,8 @@ Discord API ◄─────────────────────�
 No direct IPC. Everything flows through Redis:
 ```
 Bot writes  → guild_cache, heartbeat:bot, stats:*
-Bot reads   ← slash_sync_queue (polled every 5 s)
-Dashboard writes → slash_sync_queue, config:guild:*
+Bot reads   ← event_queue (LPOP every 2 s burst / 10 s idle + event_queue:signal)
+Dashboard writes → event_queue, config:guild:*, config:secrets:*
 Dashboard reads  ← guild_cache, heartbeat:*, stats:*, config:*
 ```
 
@@ -148,7 +148,7 @@ After ClientReady:
 ### Dashboard process (`src/index.server.js`)
 
 ```
-1. validateServerEnvironment()   (OAuth vars, SESSION_SECRET ≥ 32 chars, Redis in prod)
+1. validateServerEnvironment()   (OAuth vars, SESSION_SECRET ≥ 32 chars, Upstash Redis)
 2. createUpstashFromEnv() + ConfigStore + StateStore
 3. createServer({ configStore, stateStore, redis: sharedRedis })
 4. app.listen(PORT)              ← default 10000
@@ -169,8 +169,8 @@ After ClientReady:
 
 | Export | Used by | Validates |
 |--------|---------|-----------|
-| `validateBotEnvironment()` | `index.bot.js` | `DISCORD_TOKEN`, Redis (prod) |
-| `validateServerEnvironment()` | `index.server.js` | OAuth vars, `SESSION_SECRET` ≥ 32 chars, Redis (prod) |
+| `validateBotEnvironment()` | `index.bot.js` | `DISCORD_TOKEN`, Upstash Redis |
+| `validateServerEnvironment()` | `index.server.js` | OAuth vars, `SESSION_SECRET` ≥ 32 chars, Upstash Redis |
 
 ---
 
@@ -209,7 +209,7 @@ helmet (CSP + security headers)
 | GET | `/api/state` | ❌ (StateStore / Redis) |
 | GET | `/api/guild-data` | ⚡ Redis `guild_cache` fallback; 503 on cold miss only |
 | GET | `/api/members` | ⚡ Redis `guild_cache:members` fallback; 503 on cold miss only |
-| GET | `/api/analytics` | ❌ (returns mock telemetry generated dynamically using a stable seed based on guildId) |
+| GET | `/api/analytics` | ❌ (reads real telemetry from Redis `telemetry:guild:*` & guild `audit_logs`) |
 | GET | `/api/invite-url` | ❌ |
 | GET | `/api/keepalive-status` | ❌ |
 
@@ -230,7 +230,7 @@ helmet (CSP + security headers)
 - Logic tách thành sub-modules: `bot/emojiMap.js`, `bot/reminderWorker.js`, `bot/xpHandler.js`, `bot/autoMod.js`.
 - On `ClientReady`: writes `guild_cache:{guildId}` (meta) and `guild_cache:{guildId}:members` for every guild; starts 10-min refresh interval.
 - On `GuildCreate` / `GuildUpdate`: immediately refreshes both keys.
-- Slash sync queue: polls `slash_sync_queue` via `lpop` every 5 s (only when `redis` present).
+- Event queue: polls `event_queue` via `lpop` (2 s burst / 10 s idle + `event_queue:signal`, only when `redis` present).
 - Heartbeat: writes `heartbeat:bot` every 300 s with `{ ts, uptimeS, ping, guilds, ready, ... }`. TTL = 600 s.
 - Stats counters: increments `stats:slash_sync_processed`, `stats:guild_cache_refresh`, `stats:discord_errors` (fire-and-forget, non-fatal).
 
@@ -443,22 +443,23 @@ guild_cache:{guildId}                    → JSON { name, iconURL, channels[], r
 guild_cache:{guildId}:members            → JSON members[] (separate key — avoids Upstash 1 MB limit)
                                            TTL: 900 s (15 min). Used by /api/members.
 
-# Slash sync queue (dashboard writes → bot polls)
-slash_sync_queue                         → Redis list of JSON { guildId, requestedAt }
-                                           Bot polls via lpop every 5 s.
+# Event queue (dashboard writes → bot consumes)
+event_queue                              → Redis list of JSON { type, guildId, requestedAt, ... }
+                                           Bot polls via lpop (2 s burst / 10 s idle) + event_queue:signal (TTL 15 s).
 
-# Heartbeats (TTL 90 s — absence = offline)
-heartbeat:bot                            → JSON { ts, uptimeS, guilds, ready }
-heartbeat:dashboard                      → JSON { ts, uptimeS }
+# Heartbeats (written every 300 s, TTL 600 s; /api/status considers bot fresh when < 420 s)
+heartbeat:bot                            → JSON { ts, uptimeS, guilds, ready, ... }
+heartbeat:dashboard                      → JSON { ts, uptimeS, ... }
 
 # Stats counters (bot increments, /api/status reads)
 stats:slash_sync_processed               → integer
 stats:guild_cache_refresh                → integer
 stats:discord_errors                     → integer
 
-# Economy
-guild:{guildId}:economy:{userId}         → JSON { silver, gold, diamond, lastDailyAt, lastDailyDay }
-guild:{guildId}:economy:_members         → Set<userId>
+# Economy (Schema v3 — hash-tagged for single-slot atomic Lua scripts)
+{guild:{guildId}}:economy:{userId}       → JSON { silver, gold, diamond, lastDailyAt, lastDailyDay, _ops }
+{guild:{guildId}}:economy:_members       → Set<userId>
+economy:schema_state                     → JSON { version: 3, state: "ACTIVE"|"DRAINING", minWriterVersion: 3 }
 
 # Levels / XP
 guild:{guildId}:levels:{userId}          → JSON { xp, level, lastMessageAt }

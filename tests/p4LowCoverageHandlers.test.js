@@ -8,11 +8,10 @@ import {
   buildLavalinkQuery,
   sourceLabel,
   fmt,
-  buildMusicControlRow,
-  buildMusicStatusEmbed
+  buildMusicControlRow
 } from '../src/bot/music/lavalink.js';
 import * as lavalinkMod from '../src/bot/music/lavalink.js';
-import { handleMusicCommand } from '../src/bot/commands/handlers/music.js';
+import { handleMusicCommand, buildMusicStatusEmbed } from '../src/bot/commands/handlers/music.js';
 import { handleEconomy } from '../src/bot/commands/handlers/economy.js';
 import { handleDuolingo, handleDuolingoButton, buildProgressBar } from '../src/bot/commands/handlers/duolingo.js';
 import { handleTranslate } from '../src/bot/commands/handlers/translate.js';
@@ -178,6 +177,7 @@ describe('Phase 4 Low-Coverage Backend Handlers & Subsystems', () => {
       const fakePlayer = { paused: false, get: vi.fn(() => true) };
       const row = buildMusicControlRow(fakePlayer);
       expect(row.components).toHaveLength(5);
+      expect(typeof buildMusicStatusEmbed).toBe('function');
     });
 
     it('handles help, queue, np, pause, resume, loop, volume, skip, stop, and autoplay', async () => {

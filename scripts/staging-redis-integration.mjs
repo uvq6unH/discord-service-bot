@@ -31,6 +31,8 @@
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
@@ -38,6 +40,7 @@ import { performance } from 'node:perf_hooks';
 import { UpstashClient } from '../src/upstash.js';
 import { StateStore } from '../src/stateStore.js';
 import { ConfigStore } from '../src/configStore.js';
+import { withRedisLock } from '../src/distributedLock.js';
 import { createServer, sanitizeAuditValue } from '../src/server.js';
 import {
   processOneReminder,
@@ -203,6 +206,7 @@ async function main() {
 
   const trackedReminderIds = new Set();
   const trackedExactKeys = new Set();
+  let allSyntheticUsers = [];
   let serverInstance = null;
 
   const redis = new UpstashClient(cfg.url, cfg.token);
@@ -902,7 +906,7 @@ async function main() {
     const adminB = { id: generateSyntheticSnowflake(62), username: 'StagingAdminB', sessId: `stg_sess_b_${runId}` };
     const viewer = { id: generateSyntheticSnowflake(63), username: 'StagingViewer', sessId: `stg_sess_v_${runId}` };
     const rlUser = { id: generateSyntheticSnowflake(64), username: 'StagingRateLimit', sessId: `stg_sess_rl_${runId}` };
-    const allSyntheticUsers = [adminA, adminB, viewer, rlUser];
+    allSyntheticUsers = [adminA, adminB, viewer, rlUser];
 
     for (const u of allSyntheticUsers) {
       trackedExactKeys.add(`sess:${u.sessId}`);
@@ -1459,106 +1463,33 @@ async function main() {
     // ═════════════════════════════════════════════════════════════════════════
     // SECTION 8: STRICT NAMESPACE-SCOPED CLEANUP
     // ═════════════════════════════════════════════════════════════════════════
-    await runStep('cleanup', 'Remove ONLY disposable staging namespace keys & preserve pre-existing config:_index entries', async () => {
-      let deletedCount = 0;
-
-      for (const gId of allTestGuilds) {
-        const patterns = [
-          `{guild:${gId}}:*`,
-          `guild:${gId}`,
-          `guild:${gId}:*`,
-          `config:guild:${gId}`,
-          `config:secrets:${gId}`,
-          `lock:config:${gId}`,
-          `guild_cache:${gId}*`
-        ];
-        for (const pat of patterns) {
-          const keys = (await redis.keys(pat).catch(() => [])) ?? [];
-          for (const k of keys) {
-            await redis.del(k).catch(() => null);
-            deletedCount += 1;
-          }
+    try {
+      await runStep('cleanup', 'Remove ONLY disposable staging namespace keys & preserve pre-existing config:_index entries', async () => {
+        const res = await runStagingCleanup({
+          redis,
+          allTestGuilds,
+          trackedReminderIds,
+          trackedExactKeys,
+          allSyntheticUsers,
+          preExistingIndexGuilds,
+          prevConfigIndexRaw,
+          prevSchemaStateRaw,
+          prevGcCursorRaw
+        });
+        if (res.cleanupErrors.length > 0) {
+          const summary = res.cleanupErrors.map((e) => `${e.step}: ${e.error}`).join('; ');
+          throw new Error(`One or more cleanup steps failed (${summary})`);
         }
-        await redis.srem('guild:index', gId).catch(() => null);
-        await redis.srem('config:guild:index', gId).catch(() => null);
-      }
-
-      for (const remId of trackedReminderIds) {
-        const patterns = [`reminder:claim:${remId}:*`, `reminder:cooldown:${remId}`];
-        for (const pat of patterns) {
-          const keys = (await redis.keys(pat).catch(() => [])) ?? [];
-          for (const k of keys) {
-            await redis.del(k).catch(() => null);
-            deletedCount += 1;
-          }
-        }
-      }
-
-      for (const exactKey of trackedExactKeys) {
-        await redis.del(exactKey).catch(() => null);
-        deletedCount += 1;
-      }
-
-      // Clean rate-limit keys ONLY for our synthetic staging user IDs
-      for (const u of allSyntheticUsers) {
-        const rlKeys = (await redis.keys(`ratelimit:*:*:${u.id}`).catch(() => [])) ?? [];
-        for (const k of rlKeys) {
-          await redis.del(k).catch(() => null);
-          deletedCount += 1;
-        }
-      }
-
-      // Remove ONLY our synthetic guild entries from event_queue (never delete unrelated queue items)
-      const qItems = (await redis.lrange('event_queue', 0, 200).catch(() => [])) ?? [];
-      const testGuildSetForQueue = new Set(allTestGuilds);
-      for (const rawItem of qItems) {
-        try {
-          const parsed = typeof rawItem === 'string' ? JSON.parse(rawItem) : rawItem;
-          if (parsed?.guildId && testGuildSetForQueue.has(parsed.guildId)) {
-            await redis._request(['LREM', 'event_queue', '0', typeof rawItem === 'string' ? rawItem : JSON.stringify(rawItem)]).catch(() => null);
-          }
-        } catch { /* ignore non-JSON entries */ }
-      }
-
-      // Clean ONLY our synthetic guild IDs from JSON array config:_index (never delete pre-existing IDs!)
-      const rawIdxNow = await redis.get('config:_index').catch(() => null);
-      if (rawIdxNow) {
-        try {
-          const parsed = JSON.parse(rawIdxNow);
-          if (Array.isArray(parsed)) {
-            const testGuildSet = new Set(allTestGuilds);
-            const cleaned = parsed.filter((id) => !testGuildSet.has(id));
-            // Assert all pre-existing entries are still preserved
-            for (const preId of preExistingIndexGuilds) {
-              if (!testGuildSet.has(preId)) {
-                assert.ok(cleaned.includes(preId), `Pre-existing guild ${preId} missing from config:_index after cleanup`);
-              }
-            }
-            if (cleaned.length === 0 && prevConfigIndexRaw == null) {
-              await redis.del('config:_index').catch(() => null);
-            } else {
-              await redis.set('config:_index', JSON.stringify(cleaned)).catch(() => null);
-            }
-          }
-        } catch { /* ignore malformed pre-existing index */ }
-      }
-
-      // Clean any test rate-limit keys for 127.0.0.1 only if we touched them; restore global economy keys
-      if (prevSchemaStateRaw == null) await redis.del('economy:schema_state').catch(() => null);
-      else await redis.set('economy:schema_state', prevSchemaStateRaw).catch(() => null);
-
-      if (prevGcCursorRaw == null) await redis.del('economy:gc_cursor').catch(() => null);
-      else await redis.set('economy:gc_cursor', prevGcCursorRaw).catch(() => null);
-
-      // Restore env vars
+        return res;
+      });
+    } finally {
+      // Restore env vars even if cleanup fails
       if (prevConfigEncKey === undefined) delete process.env.CONFIG_ENCRYPTION_KEY; else process.env.CONFIG_ENCRYPTION_KEY = prevConfigEncKey;
       if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = prevSessionSecret;
       if (prevClientId === undefined) delete process.env.DISCORD_CLIENT_ID; else process.env.DISCORD_CLIENT_ID = prevClientId;
       if (prevClientSecret === undefined) delete process.env.DISCORD_CLIENT_SECRET; else process.env.DISCORD_CLIENT_SECRET = prevClientSecret;
       if (prevRedirectUri === undefined) delete process.env.DISCORD_REDIRECT_URI; else process.env.DISCORD_REDIRECT_URI = prevRedirectUri;
-
-      return { deletedKeys: deletedCount, preExistingIndexPreserved: true };
-    });
+    }
   }
 
   const sectionPassed = (sec) =>
@@ -1596,7 +1527,169 @@ async function main() {
   process.exit(report.passed ? 0 : 1);
 }
 
-main().catch((err) => {
-  console.error('[staging-integration] Fatal error:', err);
-  process.exit(1);
-});
+export async function runStagingCleanup({
+  redis,
+  allTestGuilds = [],
+  trackedReminderIds = [],
+  trackedExactKeys = [],
+  allSyntheticUsers = [],
+  preExistingIndexGuilds = new Set(),
+  prevConfigIndexRaw = null,
+  prevSchemaStateRaw = null,
+  prevGcCursorRaw = null
+}) {
+  let deletedCount = 0;
+  let removedQueueItems = 0;
+  let preExistingIndexPreserved = false;
+  const cleanupErrors = [];
+  const testGuildSet = new Set(allTestGuilds);
+
+  async function runIsolated(step, fn) {
+    try {
+      await fn();
+    } catch (err) {
+      cleanupErrors.push({ step, error: err?.message ?? String(err) });
+    }
+  }
+
+  await runIsolated('guildKeys', async () => {
+    for (const gId of testGuildSet) {
+      const patterns = [
+        `{guild:${gId}}:*`,
+        `guild:${gId}`,
+        `guild:${gId}:*`,
+        `config:guild:${gId}`,
+        `config:secrets:${gId}`,
+        `lock:config:${gId}`,
+        `guild_cache:${gId}*`
+      ];
+      for (const pat of patterns) {
+        const keys = (await redis.keys(pat)) ?? [];
+        for (const k of keys) {
+          await redis.del(k);
+          deletedCount += 1;
+        }
+      }
+      await redis.srem('guild:index', gId);
+      await redis.srem('config:guild:index', gId);
+    }
+  });
+
+  await runIsolated('reminderKeys', async () => {
+    for (const remId of trackedReminderIds) {
+      const patterns = [`reminder:claim:${remId}:*`, `reminder:cooldown:${remId}`];
+      for (const pat of patterns) {
+        const keys = (await redis.keys(pat)) ?? [];
+        for (const k of keys) {
+          await redis.del(k);
+          deletedCount += 1;
+        }
+      }
+    }
+  });
+
+  await runIsolated('exactKeys', async () => {
+    for (const exactKey of trackedExactKeys) {
+      await redis.del(exactKey);
+      deletedCount += 1;
+    }
+  });
+
+  await runIsolated('rateLimitKeys', async () => {
+    const users = Array.isArray(allSyntheticUsers) ? allSyntheticUsers : [];
+    for (const u of users) {
+      if (!u?.id) continue;
+      const rlKeys = (await redis.keys(`ratelimit:*:*:${u.id}`)) ?? [];
+      for (const k of rlKeys) {
+        await redis.del(k);
+        deletedCount += 1;
+      }
+    }
+  });
+
+  await runIsolated('eventQueue', async () => {
+    const qItems = (await redis.lrange('event_queue', 0, -1)) ?? [];
+    const rawTargets = new Set();
+    for (const rawItem of qItems) {
+      try {
+        const parsed = typeof rawItem === 'string' ? JSON.parse(rawItem) : rawItem;
+        if (parsed?.guildId && testGuildSet.has(parsed.guildId)) {
+          rawTargets.add(typeof rawItem === 'string' ? rawItem : JSON.stringify(rawItem));
+        }
+      } catch {
+        // Ignore non-JSON entries
+      }
+    }
+    for (const rawStr of rawTargets) {
+      const removed = await redis._request(['LREM', 'event_queue', '0', rawStr]);
+      removedQueueItems += Number(removed) || 0;
+    }
+  });
+
+  await runIsolated('configIndex', async () => {
+    await withRedisLock(redis, 'lock:config:_index', 5, async () => {
+      const rawIdxNow = await redis.get('config:_index');
+      if (!rawIdxNow) {
+        for (const preId of preExistingIndexGuilds) {
+          if (!testGuildSet.has(preId)) {
+            assert.fail(`Pre-existing guild ${preId} missing from config:_index after cleanup`);
+          }
+        }
+        preExistingIndexPreserved = true;
+        return;
+      }
+
+      const parsed = typeof rawIdxNow === 'string' ? JSON.parse(rawIdxNow) : rawIdxNow;
+      if (!Array.isArray(parsed)) {
+        throw new Error('config:_index is not a JSON array during cleanup');
+      }
+
+      const cleaned = parsed.filter((id) => !testGuildSet.has(id));
+      for (const preId of preExistingIndexGuilds) {
+        if (!testGuildSet.has(preId)) {
+          assert.ok(cleaned.includes(preId), `Pre-existing guild ${preId} missing from config:_index after cleanup`);
+        }
+      }
+
+      if (cleaned.length === 0 && prevConfigIndexRaw == null) {
+        await redis.del('config:_index');
+      } else {
+        await redis.set('config:_index', JSON.stringify(cleaned));
+      }
+      preExistingIndexPreserved = true;
+    }, { waitMs: 3000 });
+  });
+
+  await runIsolated('economySchemaState', async () => {
+    if (prevSchemaStateRaw == null) await redis.del('economy:schema_state');
+    else await redis.set('economy:schema_state', prevSchemaStateRaw);
+  });
+
+  await runIsolated('economyGcCursor', async () => {
+    if (prevGcCursorRaw == null) await redis.del('economy:gc_cursor');
+    else await redis.set('economy:gc_cursor', prevGcCursorRaw);
+  });
+
+  return {
+    deletedKeys: deletedCount,
+    removedQueueItems,
+    preExistingIndexPreserved,
+    cleanupErrors
+  };
+}
+
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  const entryPath = path.resolve(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+})();
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error('[staging-integration] Fatal error:', err);
+    process.exit(1);
+  });
+}

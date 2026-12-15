@@ -1,7 +1,6 @@
 import { memberCanUseCommand, canBotExecuteInChannel } from '../../commandAccess.js';
 import { PermissionFlagsBits } from 'discord.js';
 import { AUTO_DEFER_COMMAND_TYPES } from '../constants.js';
-import { renderCommandResponse } from '../responses.js';
 
 export async function createCommandContext({ client, config, configStore, command, source, args }) {
   const isInteraction = 'isChatInputCommand' in source;
@@ -14,7 +13,7 @@ export async function createCommandContext({ client, config, configStore, comman
     if (isInteraction) {
       if (source.deferred && !source.replied) {
         if (typeof payload === 'string') return source.editReply(payload);
-        const { ephemeral, ...editablePayload } = payload;
+        const { ephemeral: _ephemeral, ...editablePayload } = payload;
         return source.editReply(editablePayload);
       }
       if (source.replied) return source.followUp(payload);

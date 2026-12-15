@@ -235,10 +235,39 @@ export function getLavalinkManager() {
 }
 
 /**
+ * Return real-time Lavalink node connectivity health for heartbeats & dashboard status.
+ */
+export function getLavalinkHealthStatus() {
+  if (!_manager || !_manager.nodeManager) {
+    return {
+      initialized: false,
+      totalNodes: 0,
+      connectedNodes: 0,
+      nodes: [],
+    };
+  }
+
+  const rawNodes = _manager.nodeManager.nodes;
+  const nodeIterable = typeof rawNodes?.values === 'function' ? [...rawNodes.values()] : [];
+  const nodes = nodeIterable.map((node) => ({
+    id: String(node?.id ?? 'unknown'),
+    connected: Boolean(node?.connected),
+    sessionId: node?.sessionId ?? null,
+  }));
+
+  return {
+    initialized: true,
+    totalNodes: nodes.length,
+    connectedNodes: nodes.filter((n) => n.connected).length,
+    nodes,
+  };
+}
+
+/**
  * Forward raw Discord gateway packets to Lavalink.
  * Call from bot.js raw event listener.
  */
-export function forwardVoiceEvent(packet, shardId) {
+export function forwardVoiceEvent(packet, _shardId) {
   if (_manager && (packet.t === 'VOICE_STATE_UPDATE' || packet.t === 'VOICE_SERVER_UPDATE')) {
     _manager.sendRawData(packet).catch(() => null);
   }

@@ -44,13 +44,15 @@ export function startEsportsWorker(client, configStore, redis) {
   console.log('[esportsWorker] Starting Automated Esports Daily Broadcast, Live Alerts & Match Results Worker...');
 
   // Check every 5 minutes (300 seconds) to protect Redis API quota
-  setInterval(async () => {
+  const handle = setInterval(async () => {
     try {
       await processEsportsWorkerCycle(client, configStore, redis);
     } catch (err) {
       console.error('[esportsWorker] Error in worker cycle:', err.message);
     }
-  }, 5 * 60 * 1000).unref();
+  }, 5 * 60 * 1000);
+  handle.unref();
+  return handle;
 }
 
 export async function processEsportsWorkerCycle(client, configStore, redis, now = new Date()) {

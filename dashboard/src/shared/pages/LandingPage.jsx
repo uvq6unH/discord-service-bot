@@ -225,7 +225,7 @@ export default function LandingPage() {
               <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', margin: 0 }}>AUTOMOD PROTOCOL</h3>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--text-2)', lineHeight: 1.5, margin: 0 }}>
-              Bảo vệ Server 24/7 với Anti-Spam, Anti-Link, Anti-Raid và bộ lọc từ cấm tùy chỉnh. Tự động xóa tin nhắn vi phạm và phạt thành viên.
+              Bảo vệ Server 24/7 với Anti-Spam, Anti-Link và bộ lọc từ cấm tùy chỉnh. Tự động xóa tin nhắn vi phạm và phạt thành viên.
             </p>
           </div>
 
@@ -245,7 +245,7 @@ export default function LandingPage() {
               <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', margin: 0 }}>ESPORTS & RIOT API</h3>
             </div>
             <p style={{ fontSize: '13px', color: 'var(--text-2)', lineHeight: 1.5, margin: 0 }}>
-              Tra cứu rank Valorant/LoL trực tiếp qua Riot API, tự động cập nhật lịch thi đấu Esport giải đấu và Bảng xếp hạng thành viên trong Server.
+              Tra cứu rank LoL & ĐTCL (TFT) trực tiếp qua Riot API, tự động cập nhật lịch thi đấu Esports và Bảng xếp hạng thành viên trong Server.
             </p>
           </div>
 

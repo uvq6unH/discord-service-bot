@@ -517,31 +517,6 @@ function resolveSecretPatch(patchValue, currentValue) {
   return nextValue ? nextValue.slice(0, 100) : (currentValue ?? '');
 }
 
-function mergeWithDefaultCommands(commands) {
-  if (!Array.isArray(commands)) {
-    return defaultConfig.commands;
-  }
-
-  const merged = [...commands];
-  const existingTypes = new Set(commands.map((command) => String(command?.type ?? '').toLowerCase()).filter(Boolean));
-  const existingNames = new Set(commands.map((command) => normalizeCommandName(command?.name)).filter(Boolean));
-
-  for (const command of defaultConfig.commands) {
-    if (!existingTypes.has(command.type) && !existingNames.has(command.name)) {
-      merged.push(command);
-    }
-  }
-
-  // Upgrade existing config command response to include Riot key status if not already present
-  for (const command of merged) {
-    if (command.type === 'config' && command.response && !command.response.includes('{riotKeyStatus}')) {
-      command.response = command.response + '\nRiot API: {riotKeyStatus}\nTFT API: {tftKeyStatus}';
-    }
-  }
-
-  return merged;
-}
-
 function readStoredApiSecrets(stored) {
   const riotApiKey = String(stored?.riotApiKey ?? '').trim();
   const tftApiKey = String(stored?.tftApiKey ?? '').trim();
@@ -1229,10 +1204,6 @@ export class ConfigStore {
           ...(patch.core ?? current.core ?? {}),
           commands: coreCmds
         },
-        moderation: {
-          ...normalizeModeration(patch.moderation ?? current.moderation),
-          commands: modCmds
-        },
         levels: {
           ...(defaultConfig.levels ?? {}),
           ...(patch.levels ?? current.levels ?? {}),
@@ -1248,14 +1219,8 @@ export class ConfigStore {
           ...(patch.riot ?? current.riot ?? {}),
           commands: riotCmds
         },
-        music: {
-          ...normalizeMusic(patch.music ?? current.music),
-          commands: musicCmds
-        },
         moderationEnabled: pickBoolean(patch, 'moderationEnabled', current),
-        autoModEnabled: pickBoolean(patch, 'autoModEnabled', current),
         deleteBlockedMessages: pickFlag(patch, 'deleteBlockedMessages', current),
-        antiLinkEnabled: pickBoolean(patch, 'antiLinkEnabled', current),
         badWords: normalizeStringList(patch.badWords ?? current.badWords),
         blockedMessage: String(patch.blockedMessage ?? current.blockedMessage ?? '').trim().slice(0, 500) || defaultConfig.blockedMessage,
         rolesEnabled: pickBoolean(patch, 'rolesEnabled', current),

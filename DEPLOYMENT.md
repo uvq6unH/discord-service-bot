@@ -48,7 +48,8 @@
 | `LAVALINK_HOST` | tùy | Host Lavalink chính |
 | `LAVALINK_PORT` | tùy | Port Lavalink (mặc định: `443` nếu secure, `2333` nếu http) |
 | `LAVALINK_PASSWORD` | tùy | Mật khẩu kết nối Lavalink |
-| `LAVALINK_SECURE` | tùy | `true` / `false` (mặc định `true`) |
+| `LAVALINK_SECURE` | tùy | `true` / `false` (mặc định `false`; bật `true` nếu dùng WSS/HTTPS 443) |
+| `CONFIG_ENCRYPTION_KEY` | ✅ (Split Mode) | Chuỗi bí mật dùng chung giữa Bot và Dashboard để mã hóa/giải mã Riot/TFT key theo guild |
 | `NODE_ENV` | ✅ | Luôn `production` |
 | `PORT` | ✅ | Port cho HTTP health server (`10000`) |
 
@@ -74,6 +75,7 @@
 | `SESSION_SECRET` | ✅ | Chuỗi ngẫu nhiên dài ít nhất 32 ký tự |
 | `UPSTASH_REDIS_REST_URL` | ✅ | Giống hệt Bot Service |
 | `UPSTASH_REDIS_REST_TOKEN` | ✅ | Giống hệt Bot Service |
+| `CONFIG_ENCRYPTION_KEY` | ✅ (Split Mode) | Phải giống hệt giá trị của Bot Service |
 | `NODE_ENV` | ✅ | Luôn `production` |
 | `PORT` | ✅ | Port Web Server (`10000` trên Render) |
 
@@ -116,6 +118,8 @@ Hệ thống cấu hình 1 node trong `buildNodeConfigs()` (`src/bot/music/laval
 □ DISCORD_REDIRECT_URI khớp với OAuth2 redirect trong Developer Portal
 □ SESSION_SECRET dài ít nhất 32 ký tự
 □ UPSTASH_REDIS_REST_URL và _TOKEN giống nhau trên cả 2 service
+□ CONFIG_ENCRYPTION_KEY (và DISCORD_PROXY_SECRET nếu dùng Cloudflare Worker) giống nhau trên cả 2 service
+□ Đã chạy kiểm thử Staging Redis Gate theo docs/staging-redis-integration.md trước khi mở Closed Beta
 □ pnpm build:ui đã chạy trước khi deploy dashboard
 □ Không set CONFIG_PATH hay STATE_PATH trên production
 □ NODE_ENV=production trên cả 2 service

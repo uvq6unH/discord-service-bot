@@ -7,6 +7,8 @@ import {
 describe('Environment Validation (src/env.js)', () => {
   const validBotEnv = {
     DISCORD_TOKEN: 'valid_bot_token_1234567890',
+    UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+    UPSTASH_REDIS_REST_TOKEN: 'valid_token_123',
   };
 
   const validServerEnv = {
@@ -14,6 +16,8 @@ describe('Environment Validation (src/env.js)', () => {
     DISCORD_CLIENT_SECRET: 'valid_client_secret_xyz',
     DISCORD_REDIRECT_URI: 'https://example.com/auth/callback',
     SESSION_SECRET: 'super_secret_session_key_that_is_at_least_32_characters_long',
+    UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+    UPSTASH_REDIS_REST_TOKEN: 'valid_token_123',
   };
 
   describe('validateBotEnvironment', () => {
@@ -26,17 +30,21 @@ describe('Environment Validation (src/env.js)', () => {
       expect(() => validateBotEnvironment({ DISCORD_TOKEN: '   ' })).toThrow(/Missing required env: DISCORD_TOKEN/);
     });
 
-    it('requires UPSTASH credentials in production mode', () => {
+    it('requires UPSTASH credentials in both development and production mode (ConfigStore parity)', () => {
+      expect(() => validateBotEnvironment({
+        DISCORD_TOKEN: 'valid_bot_token_1234567890',
+        NODE_ENV: 'development',
+      })).toThrow(/UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN/);
+
       const prodEnv = {
-        ...validBotEnv,
+        DISCORD_TOKEN: 'valid_bot_token_1234567890',
         NODE_ENV: 'production',
       };
       expect(() => validateBotEnvironment(prodEnv)).toThrow(/UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN/);
 
       const prodEnvWithRedis = {
-        ...prodEnv,
-        UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
-        UPSTASH_REDIS_REST_TOKEN: 'valid_token_123',
+        ...validBotEnv,
+        NODE_ENV: 'production',
       };
       expect(() => validateBotEnvironment(prodEnvWithRedis)).not.toThrow();
     });
@@ -46,6 +54,8 @@ describe('Environment Validation (src/env.js)', () => {
       const weakEnv = {
         DISCORD_TOKEN: 'your_discord_bot_token',
         RIOT_API_KEY: 'dev-secret-change-me',
+        UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
+        UPSTASH_REDIS_REST_TOKEN: 'valid_token_123',
       };
 
       expect(() => validateBotEnvironment(weakEnv)).not.toThrow();
@@ -68,17 +78,27 @@ describe('Environment Validation (src/env.js)', () => {
       expect(() => validateServerEnvironment(partial)).toThrow(/DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI, SESSION_SECRET/);
     });
 
-    it('requires UPSTASH in production for server process', () => {
+    it('requires UPSTASH in both development and production for server process (ConfigStore parity)', () => {
+      expect(() => validateServerEnvironment({
+        DISCORD_CLIENT_ID: '123456789012345678',
+        DISCORD_CLIENT_SECRET: 'valid_client_secret_xyz',
+        DISCORD_REDIRECT_URI: 'https://example.com/auth/callback',
+        SESSION_SECRET: 'super_secret_session_key_that_is_at_least_32_characters_long',
+        NODE_ENV: 'development',
+      })).toThrow(/UPSTASH_REDIS_REST_URL/);
+
       const prodEnv = {
-        ...validServerEnv,
+        DISCORD_CLIENT_ID: '123456789012345678',
+        DISCORD_CLIENT_SECRET: 'valid_client_secret_xyz',
+        DISCORD_REDIRECT_URI: 'https://example.com/auth/callback',
+        SESSION_SECRET: 'super_secret_session_key_that_is_at_least_32_characters_long',
         NODE_ENV: 'production',
       };
       expect(() => validateServerEnvironment(prodEnv)).toThrow(/UPSTASH_REDIS_REST_URL/);
 
       const validProdServer = {
-        ...prodEnv,
-        UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
-        UPSTASH_REDIS_REST_TOKEN: 'valid_token_123',
+        ...validServerEnv,
+        NODE_ENV: 'production',
       };
       expect(() => validateServerEnvironment(validProdServer)).not.toThrow();
     });

@@ -19,6 +19,7 @@ scripts/*.txt
 
 # Backup files
 *.bak
+backups/
 
 # Grapuco local metadata
 .grapuco/

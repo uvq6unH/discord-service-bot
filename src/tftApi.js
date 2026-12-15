@@ -16,7 +16,7 @@
 
 import https from 'node:https';
 import { URL } from 'node:url';
-import { REGIONS, cache as _cache, getRankedInfo, getMatchHistory, getMatchDetail } from './lolApi.js';
+import { cache as _cache, getRankedInfo, getMatchHistory, getMatchDetail } from './lolApi.js';
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
 export {

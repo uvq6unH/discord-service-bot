@@ -22,7 +22,7 @@ import {
 } from './riot/helpers.js';
 import {
   parseRiotId, getAccountByRiotId, getSummonerByPuuid,
-  getRegionChoices, formatDuration, REGIONS, batchFetch,
+  getRegionChoices, formatDuration, batchFetch,
 } from './lolApi.js';
 import {
   getTftRankedInfo, getTftMatchHistory, getTftMatchDetail,
@@ -93,7 +93,7 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       });
     }
 
-    const [matchResults, [itemsMap, champMap, augMap]] = await Promise.all([
+    const [matchResults, [, champMap, augMap]] = await Promise.all([
       batchFetch(matchIds, (id) => getTftMatchDetail(id, region, apiKey)),
       Promise.all([getTftItems(), getTftChampions(), getTftAugments()]),
     ]);
@@ -107,7 +107,6 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       if (!p) return '';
       const tft = getTftParticipantData(p);
       const place = tft.placement ?? p.placement ?? '?';
-      const top4 = typeof place === 'number' && place <= 4;
       const dur = formatDuration(m.info.gameDuration ?? m.info.game_length ?? 0);
       const queue = getTftQueueName(m.info.queueId ?? m.info.queue_id);
 

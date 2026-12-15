@@ -14,7 +14,6 @@ function getDiscordApiBaseUrl() {
   }
   return clean;
 }
-const DISCORD_API = getDiscordApiBaseUrl();
 const DISCORD_USER_AGENT = 'DiscordBot (https://github.com/uvq6unH/discord-service-bot, 1.0.0)';
 
 export function getDiscordFetchHeaders(customHeaders = {}) {
@@ -166,13 +165,6 @@ export function createAuthRouter(redis = null, guildService = null, options = {}
   }
 
   const router = Router();
-
-  // Caching helpers linked to centralized guildService
-  async function getCachedGuilds(userId) {
-    if (!guildService) return null;
-    const cache = await guildService.getCachedGuilds(userId);
-    return cache ? cache.guilds : null;
-  }
 
   // Active single-use OAuth states tracker (cluster-wide via Redis or local atomic Map)
   const activeOAuthStates = new Map();
@@ -804,6 +796,9 @@ function timingSafeEqualStr(a, b) {
   async function refreshAccessToken(req) {
     const refreshToken = req.session?.user?.refreshToken;
     if (!refreshToken) return null;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 10_000);
+    timer.unref?.();
     try {
       const res = await fetch(`${discordApi}/oauth2/token`, {
         method: 'POST',
@@ -816,18 +811,23 @@ function timingSafeEqualStr(a, b) {
           grant_type: 'refresh_token',
           refresh_token: refreshToken,
         }),
+        signal: ac.signal,
       });
       if (!res.ok) return null;
       const tokens = await res.json();
+      if (!tokens?.access_token) return null;
       req.session.user.accessToken  = tokens.access_token;
-      req.session.user.refreshToken = tokens.refresh_token;
+      req.session.user.refreshToken = tokens.refresh_token || refreshToken;
       req.session.user.expiresAt    = Date.now() + (tokens.expires_in ?? 604800) * 1000;
       await new Promise((resolve) => req.session.save(resolve));
       console.log('[auth] Access token refreshed for', req.session.user.id);
       return tokens.access_token;
     } catch (err) {
-      console.warn('[auth] refreshAccessToken failed:', err.message);
+      const reason = err?.name === 'AbortError' ? 'request timed out after 10s' : err.message;
+      console.warn('[auth] refreshAccessToken failed:', reason);
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

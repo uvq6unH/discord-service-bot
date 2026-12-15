@@ -1,5 +1,5 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { canModerateMember, hasModerationPermission } from '../../../commandAccess.js';
+import { canModerateMember } from '../../../commandAccess.js';
 import { renderCommandResponse } from '../../responses.js';
 import { sendLog } from '../../logging.js';
 import { resolveMentionedUser } from '../../embeds.js';
@@ -122,12 +122,37 @@ export async function handleModeration(ctx) {
       return reply(isInteraction ? { content, ephemeral: true } : content);
     }
 
-    const content = command.response.replaceAll('{target}', `<@${target.user.id}>`).replaceAll('{reason}', reason);
+    let finalContent = command.response.replaceAll('{target}', `<@${target.user.id}>`).replaceAll('{reason}', reason);
     if (command.type === 'warn') {
       await client.stateStore.addWarning(guild.id, target.user.id, user.id, reason);
+
+      const warnThreshold = Number(config.moderation?.warnThreshold ?? 0);
+      if (Number.isInteger(warnThreshold) && warnThreshold > 0 && target.member && typeof client.stateStore?.getWarnings === 'function') {
+        const allWarnings = await client.stateStore.getWarnings(guild.id, target.user.id).catch(() => []);
+        if (Array.isArray(allWarnings) && allWarnings.length >= warnThreshold) {
+          const canBan =
+            Boolean(guild.members.me?.permissions?.has?.(PermissionFlagsBits.BanMembers)) &&
+            target.member.bannable !== false &&
+            typeof target.member.ban === 'function';
+
+          if (canBan) {
+            await target.member.ban({
+              reason: `AutoMod: Reached warn threshold (${allWarnings.length}/${warnThreshold})`,
+            });
+            const banNotice = `🔨 Auto-banned <@${target.user.id}> after reaching warn threshold (${allWarnings.length}/${warnThreshold}).`;
+            finalContent = `${finalContent}\n${banNotice}`;
+          } else {
+            await sendLog(
+              guild,
+              config,
+              `⚠️ Warn threshold (${allWarnings.length}/${warnThreshold}) reached for <@${target.user.id}>, but bot lacks BanMembers permission or cannot ban target.`
+            );
+          }
+        }
+      }
     }
-    await sendLog(guild, config, content);
-    return reply(isInteraction ? { content, ephemeral: true } : content);
+    await sendLog(guild, config, finalContent);
+    return reply(isInteraction ? { content: finalContent, ephemeral: true } : finalContent);
   }
 
   if (['warnings', 'clearwarns'].includes(command.type)) {

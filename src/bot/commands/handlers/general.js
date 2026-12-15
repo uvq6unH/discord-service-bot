@@ -7,7 +7,7 @@ import { sanitizeAnnouncementText } from '../../../commandAccess.js';
 export async function handleGeneral(ctx) {
   const {
     client, config, command, source, args, isInteraction, guild, channel, user, permissions,
-    reply, context, actorMember
+    reply, context
   } = ctx;
   const _general = new Set(['custom', 'ping', 'config', 'server', 'user', 'avatar', 'say', 'announce']);
   if (!_general.has(command.type)) return;

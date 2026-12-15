@@ -388,26 +388,6 @@ function settleBlackjackSession(client, session) {
   return { totalPayout, results };
 }
 
-function hasSoftAce(hand) {
-  let total = 0;
-  let aces = 0;
-  for (const card of hand) {
-    if (card.rank === 'A') {
-      aces += 1;
-      total += 11;
-    } else if (['J', 'Q', 'K'].includes(card.rank)) {
-      total += 10;
-    } else {
-      total += Number(card.rank);
-    }
-  }
-  return aces > 0 && total <= 21;
-}
-
-function chance(percent) {
-  return Math.random() * 100 < percent;
-}
-
 // Standard casino dealer rules (Stand on all 17s).
 function shouldDealerHit(session) {
   const dealerValue = handValue(session.dealer);

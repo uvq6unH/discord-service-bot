@@ -15,6 +15,9 @@ import { StateStore }             from './stateStore.js';
 import { createServer }           from './server.js';
 import { validateServerEnvironment } from './env.js';
 import { createUpstashFromEnv }       from './upstash.js';
+import { createLogger }               from './logger.js';
+
+const log = createLogger('server-boot');
 
 // ── Validate ──────────────────────────────────────────────────────────────────
 try {
@@ -31,17 +34,13 @@ const statePath  = process.env.STATE_PATH  ?? './data/state.json';
 
 // ── Global error guards ───────────────────────────────────────────────────────
 process.on('unhandledRejection', (reason) => {
-  console.error('[server:unhandledRejection]', reason);
+  log.error('unhandled_rejection', { error: reason });
 });
 
 process.on('uncaughtException', (error) => {
-  console.error('[server:uncaughtException]', error);
+  log.error('uncaught_exception', { error });
   setTimeout(() => process.exit(1), 500);
 });
-
-// ── Graceful shutdown ─────────────────────────────────────────────────────────
-process.on('SIGINT',  () => { console.log('[server] SIGINT — exiting.'); process.exit(0); });
-process.on('SIGTERM', () => { console.log('[server] SIGTERM — exiting.'); process.exit(0); });
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
@@ -56,6 +55,39 @@ const app = createServer({
   redis: sharedRedis,
 });
 
-app.listen(port, '0.0.0.0', () => {
-  console.log(`[server] Dashboard running on 0.0.0.0:${port}`);
+const httpServer = app.listen(port, '0.0.0.0', () => {
+  log.info('listening', { host: '0.0.0.0', port });
 });
+
+// ── Graceful shutdown ─────────────────────────────────────────────────────────
+let isShuttingDown = false;
+
+async function shutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  log.info('shutdown_started', { signal });
+  const forceExitTimer = setTimeout(() => {
+    log.warn('shutdown_force_timeout');
+    process.exit(1);
+  }, 10_000);
+  forceExitTimer.unref?.();
+
+  try {
+    app.locals?.stopBackgroundTasks?.();
+  } catch (err) {
+    log.error('shutdown_background_error', { error: err });
+  }
+
+  try {
+    await new Promise((resolve) => httpServer.close(() => resolve()));
+    log.info('shutdown_http_closed');
+  } catch (err) {
+    log.error('shutdown_http_error', { error: err });
+  }
+
+  clearTimeout(forceExitTimer);
+  process.exit(0);
+}
+
+process.on('SIGINT',  () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

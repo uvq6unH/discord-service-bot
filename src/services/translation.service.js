@@ -1,5 +1,4 @@
 import { GoogleFreeProvider } from './translation/providers/googleFree.provider.js';
-import { SUPPORTED_LANGUAGES } from './translation/languages.js';
 
 class SimpleCache {
   constructor(maxSize = 100, ttlMs = 600000) {

@@ -9,7 +9,7 @@ function truncate(str, limit = 1000) {
 
 /** @returns {Promise<unknown>|undefined} */
 export async function handleTranslate(ctx) {
-  const { client, command, source, args, isInteraction, user, reply } = ctx;
+  const { command, source, args, isInteraction, user, reply } = ctx;
 
   if (command.type !== 'translate') return;
 

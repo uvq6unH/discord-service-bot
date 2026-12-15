@@ -548,17 +548,20 @@ export default function ModerationPage() {
                 </label>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', opacity: mod.enabled ? 1 : 0.4 }}>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', opacity: 0.45 }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-2)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   {t("ANTI RAID EMERGENCY PROTOCOL")}
+                  <span style={{ fontSize: '9px', padding: '1px 6px', border: '1px solid var(--border-strong)', color: 'var(--text-3)' }}>
+                    COMING SOON
+                  </span>
                 </span>
-                <label className="toggle-switch">
+                <label className="toggle-switch" title={t('Coming soon')}>
                   <input
                     type="checkbox"
                     className="toggle-switch__input"
-                    disabled={!mod.enabled}
-                    checked={mod.antiRaid ?? false}
-                    onChange={e => updateConfig({ moderation: { ...mod, antiRaid: e.target.checked } })}
+                    disabled={true}
+                    checked={false}
+                    readOnly
                   />
                   <div className="toggle-switch__track">
                     <div className="toggle-switch__thumb" />

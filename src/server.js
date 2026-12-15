@@ -3,13 +3,19 @@ import helmet from 'helmet';
 import express from 'express';
 import expressSession from 'express-session';
 import { UpstashSessionStore } from './sessionStore.js';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuthRouter } from './auth.js';
 import { createCsrfProtection } from './csrf.js';
 import { createGuildService } from './guildService.js';
-import { getGuildLifecycle, setGuildLifecycle } from './guildLifecycle.js';
+import { getGuildLifecycle } from './guildLifecycle.js';
+import { safeJsonParse } from './safeJson.js';
+import { createLogger } from './logger.js';
+import { registerAnalyticsRoutes } from './routes/analyticsRoutes.js';
+import { registerGuildOperationsRoutes } from './routes/guildOperationsRoutes.js';
 const snowflakePattern = /^\d{17,20}$/;
+const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{4,128}$/;
 // React build output (pnpm build:ui → public-react/)
 // Build trước khi deploy: pnpm build:ui
 import { existsSync } from 'node:fs';
@@ -178,20 +184,6 @@ async function pushEventQueue(redis, job) {
   await redis.set('event_queue:signal', '1', 'EX', 15).catch(() => null);
 }
 
-async function mapWithConcurrency(items, limit, mapper) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await mapper(items[index], index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 function requireGuildId(req, res, next) {
   const paramGuildId = String(req.params.guildId ?? '').trim();
   const queryGuildId = String(req.query.guildId ?? '').trim();
@@ -222,164 +214,11 @@ function requireGuildId(req, res, next) {
   next();
 }
 
-function unwrapPipelineEntry(entry) {
-  if (entry && typeof entry === 'object' && !Array.isArray(entry) && 'result' in entry) {
-    return entry.result;
-  }
-  if (Array.isArray(entry) && entry.length >= 2) {
-    return entry[1];
-  }
-  return entry;
-}
-
-function parseHgetallResult(raw) {
-  if (!raw) return {};
-  if (Array.isArray(raw)) {
-    const obj = {};
-    for (let i = 0; i + 1 < raw.length; i += 2) {
-      obj[String(raw[i])] = raw[i + 1];
-    }
-    return obj;
-  }
-  if (typeof raw === 'object') return raw;
-  return {};
-}
-
-async function fetchAnalytics(guildId, range, redis, stateStore) {
-  const days = range === '90d' ? 90 : range === '30d' ? 30 : 7;
-  const now = new Date();
-
-  const dates = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setUTCDate(now.getUTCDate() - i);
-    dates.push(d.toISOString().slice(0, 10)); // YYYY-MM-DD
-  }
-
-  // Fetch actual audit logs count for moderation telemetry
-  let auditLogsCount = 0;
-  if (stateStore?.getAuditLogs) {
-    try {
-      const logs = await stateStore.getAuditLogs(guildId, 100);
-      auditLogsCount = Array.isArray(logs) ? logs.length : 0;
-    } catch {}
-  }
-
-  let totalCommands = 0;
-  let totalEconomy = 0;
-  let totalMod = auditLogsCount;
-  const commandCountsMap = {};
-  const commandsChart = [];
-  const activeHoursMap = {};
-
-  if (redis) {
-    try {
-      const pipeline = [];
-      for (const dStr of dates) {
-        pipeline.push(['HGETALL', `telemetry:guild:${guildId}:daily:${dStr}`]);
-        pipeline.push(['SCARD', `telemetry:guild:${guildId}:users:${dStr}`]);
-      }
-      pipeline.push(['HGETALL', `telemetry:guild:${guildId}:active_hours`]);
-
-      const results = await redis.pipeline(pipeline);
-      if (!Array.isArray(results)) {
-        throw new Error('Invalid Redis pipeline response');
-      }
-
-      let activeUsersSum = 0;
-      let activeUsersDaysCount = 0;
-
-      for (let i = 0; i < dates.length; i++) {
-        const dStr = dates[i];
-        const dayStr = dStr.slice(8, 10) + '/' + dStr.slice(5, 7); // DD/MM
-
-        const dailyData = parseHgetallResult(unwrapPipelineEntry(results[i * 2]));
-        const dailyUsersRaw = unwrapPipelineEntry(results[i * 2 + 1]);
-        const dailyUsers = parseInt(dailyUsersRaw ?? '0', 10) || 0;
-
-        const cmdCount = parseInt(dailyData.commands ?? '0', 10) || 0;
-        const econCount = parseInt(dailyData.economy ?? '0', 10) || 0;
-        const modCount = parseInt(dailyData.moderation ?? '0', 10) || 0;
-
-        totalCommands += cmdCount;
-        totalEconomy += econCount;
-        totalMod += modCount;
-
-        if (dailyUsers > 0) {
-          activeUsersSum += dailyUsers;
-          activeUsersDaysCount++;
-        }
-
-        // Aggregate command breakdown
-        for (const [k, v] of Object.entries(dailyData)) {
-          if (k.startsWith('cmd:')) {
-            const cName = k.slice(4);
-            const val = parseInt(v ?? '0', 10) || 0;
-            commandCountsMap[cName] = (commandCountsMap[cName] || 0) + val;
-          }
-        }
-
-        commandsChart.push({
-          date: dayStr,
-          count: cmdCount
-        });
-      }
-
-      const rawActiveHours = parseHgetallResult(unwrapPipelineEntry(results[results.length - 1]));
-      Object.assign(activeHoursMap, rawActiveHours);
-
-      const activeHours = [];
-      for (let h = 0; h < 24; h++) {
-        const hourStr = `${String(h).padStart(2, '0')}:00`;
-        activeHours.push({
-          hour: hourStr,
-          users: parseInt(activeHoursMap[hourStr] ?? '0', 10) || 0
-        });
-      }
-
-      // Build topCommands sorted array
-      const topCommandsArr = Object.entries(commandCountsMap)
-        .map(([name, count]) => ({ name: name.startsWith('/') ? name : `/${name}`, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 6);
-
-      const avgActiveUsers = activeUsersDaysCount > 0
-        ? Math.round(activeUsersSum / activeUsersDaysCount)
-        : 0;
-
-      return {
-        summary: {
-          commandsExecuted: { value: totalCommands, delta: 0 },
-          activeUsers: { value: avgActiveUsers, delta: 0 },
-          economyTransactions: { value: totalEconomy, delta: 0 },
-          moderationActions: { value: totalMod, delta: 0 }
-        },
-        commandsChart,
-        topCommands: topCommandsArr,
-        activeHours
-      };
-
-    } catch (err) {
-      console.error('[analytics] Failed to fetch real telemetry from Redis:', err.message);
-      throw err;
-    }
-  }
-
-  return {
-    summary: {
-      commandsExecuted: { value: 0, delta: 0 },
-      activeUsers: { value: 0, delta: 0 },
-      economyTransactions: { value: 0, delta: 0 },
-      moderationActions: { value: auditLogsCount, delta: 0 }
-    },
-    commandsChart: dates.map(dStr => ({ date: dStr.slice(8, 10) + '/' + dStr.slice(5, 7), count: 0 })),
-    topCommands: [],
-    activeHours: Array.from({ length: 24 }, (_, h) => ({ hour: `${String(h).padStart(2, '0')}:00`, users: 0 }))
-  };
-}
-
 export function createServer({ configStore, stateStore, redis = null }) {
   const app = express();
+  const serverLogger = createLogger('server');
+  app.locals.logger = serverLogger;
+
   const auditLogMetrics = {
     deliverySemantics: 'best-effort',
     written: 0,
@@ -388,6 +227,23 @@ export function createServer({ configStore, stateStore, redis = null }) {
     lastFailureAt: null,
   };
   app.locals.auditLogMetrics = auditLogMetrics;
+  const activeSseResponses = new Set();
+  app.locals._activeSseResponses = activeSseResponses;
+  let dashboardHeartbeatTimer = null;
+  app.locals.stopBackgroundTasks = () => {
+    if (dashboardHeartbeatTimer) {
+      clearInterval(dashboardHeartbeatTimer);
+      dashboardHeartbeatTimer = null;
+    }
+    for (const sseRes of activeSseResponses) {
+      try {
+        if (!sseRes.writableEnded) sseRes.end();
+      } catch {
+        // ignore close errors during shutdown
+      }
+    }
+    activeSseResponses.clear();
+  };
   const addAuditLog = (r, gid, entry) => writeAuditLog(r, gid, entry, auditLogMetrics);
   const isProduction = process.env.NODE_ENV === 'production';
   const isLocalHttp = !isProduction || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(process.env.DISCORD_REDIRECT_URI ?? '');
@@ -399,6 +255,35 @@ export function createServer({ configStore, stateStore, redis = null }) {
   }
 
   app.set('trust proxy', 1);
+
+  // Request correlation ID + concise structured HTTP request telemetry
+  app.use((req, res, next) => {
+    const incomingId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+    const requestId = REQUEST_ID_PATTERN.test(incomingId) ? incomingId : crypto.randomUUID();
+    req.requestId = requestId;
+    req.log = serverLogger.child({ requestId });
+    res.setHeader('X-Request-Id', requestId);
+
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const reqPath = req.path || req.originalUrl || '';
+      if (!reqPath.startsWith('/api/') && !reqPath.startsWith('/auth/')) return;
+      const statusCode = res.statusCode;
+      const fields = {
+        method: req.method,
+        path: reqPath,
+        statusCode,
+        durationMs: Date.now() - startedAt,
+        ...(req.guildId ? { guildId: req.guildId } : {}),
+        ...(req.session?.user?.id ? { userId: req.session.user.id } : {}),
+      };
+      if (statusCode >= 500) req.log.error('http_request', fields);
+      else if (statusCode >= 400) req.log.warn('http_request', fields);
+      else req.log.debug('http_request', fields);
+    });
+
+    next();
+  });
 
   // Apply security headers with proper Content-Security-Policy
   app.use(helmet({
@@ -680,8 +565,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
         dbText = redisText;
         dbType = redisType;
         dbStreamUrl = redisStreamUrl;
-        if (rawBot) botHeartbeat = typeof rawBot === 'string' ? JSON.parse(rawBot) : rawBot;
-        if (rawDash) dashboardHeartbeat = typeof rawDash === 'string' ? JSON.parse(rawDash) : rawDash;
+        if (rawBot) botHeartbeat = safeJsonParse(rawBot, null);
+        if (rawDash) dashboardHeartbeat = safeJsonParse(rawDash, null);
 
         stats = {
           slashSyncProcessed: slashSynced ? parseInt(slashSynced, 10) : 0,
@@ -704,9 +589,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
         if (!upstashMetrics) {
           const cached = await redis.get('telemetry:cached_official_stats').catch(() => null);
           if (cached) {
-            try {
-              upstashMetrics = typeof cached === 'string' ? JSON.parse(cached) : cached;
-            } catch { /* ignore parse error */ }
+            upstashMetrics = safeJsonParse(cached, null);
           }
         }
 
@@ -813,6 +696,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
         upstash: null,
         uptimeRobot: null,
         presence: null,
+        lavalink: null,
       });
     }
 
@@ -826,6 +710,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
       redisConnected,
       // Heartbeat fields (meaningful in split mode)
       bot: botPayload,
+      lavalink: heartbeatFresh ? (botHeartbeat?.lavalink ?? null) : null,
       dashboard: {
         online: true,
         uptimeS: dashboardHeartbeat?.uptimeS ?? Math.floor(process.uptime()),
@@ -923,7 +808,22 @@ export function createServer({ configStore, stateStore, redis = null }) {
     res.setHeader('X-Accel-Buffering', 'no');
 
     let pollTimer = null;
+    let sseHeartbeatTimer = null;
     let unsubscribe = () => {};
+    activeSseResponses.add(res);
+
+    const cleanupStream = () => {
+      unsubscribe();
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (sseHeartbeatTimer) {
+        clearInterval(sseHeartbeatTimer);
+        sseHeartbeatTimer = null;
+      }
+      activeSseResponses.delete(res);
+    };
 
     try {
       const { getLiveLogs, subscribeLiveLogs } = await import('./bot/logging.js');
@@ -945,6 +845,14 @@ export function createServer({ configStore, stateStore, redis = null }) {
       res.write(`data: ${JSON.stringify({ type: 'init', logs: initialLogs })}\n\n`);
       unsubscribe = subscribeLiveLogs(emitLog);
 
+      const sseHeartbeatMs = Math.max(50, Number(app.locals.sseHeartbeatMs) || 25_000);
+      sseHeartbeatTimer = setInterval(() => {
+        if (!res.writableEnded) {
+          res.write(': heartbeat\n\n');
+        }
+      }, sseHeartbeatMs);
+      sseHeartbeatTimer.unref?.();
+
       if (redis && typeof redis.lrange === 'function') {
         pollTimer = setInterval(async () => {
           if (res.writableEnded) return;
@@ -958,13 +866,9 @@ export function createServer({ configStore, stateStore, redis = null }) {
         pollTimer.unref?.();
       }
 
-      req.on('close', () => {
-        unsubscribe();
-        if (pollTimer) clearInterval(pollTimer);
-      });
+      req.on('close', cleanupStream);
     } catch (err) {
-      unsubscribe();
-      if (pollTimer) clearInterval(pollTimer);
+      cleanupStream();
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
         res.end();
@@ -981,8 +885,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
     if (!sanitized.riotApiKeyConfigured && redis) {
       try {
         const raw = await redis.get('heartbeat:bot');
-        if (raw) {
-          const hb = JSON.parse(raw);
+        const hb = safeJsonParse(raw, null);
+        if (hb) {
           if (hb.riotApiKeyConfigured) sanitized.riotApiKeyConfigured = true;
           if (hb.tftApiKeyConfigured)  sanitized.tftApiKeyConfigured  = true;
         }
@@ -1396,105 +1300,6 @@ export function createServer({ configStore, stateStore, redis = null }) {
     });
   });
 
-  app.post('/api/slash-sync', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    if (!redis) {
-      return res.status(503).json({ error: 'No Redis queue configured.' });
-    }
-
-    try {
-      await pushEventQueue(redis, { type: 'sync_commands', guildId: req.guildId, requestedAt: new Date().toISOString() });
-    } catch (err) {
-      console.error('[server] slash-sync Redis queue error:', err.message);
-      return res.status(503).json({ error: 'Redis event queue is currently unavailable.' });
-    }
-    await addAuditLog(redis, req.guildId, {
-      ...getAuditActor(req),
-      action: 'SLASH_SYNC',
-      details: { guildId: req.guildId }
-    });
-    res.json({ queued: true, message: 'Slash sync event dispatched to real-time IPC queue. Bot will process instantly.' });
-  });
-
-  app.post('/api/config/post-selfrole-panel', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    const { panelId } = req.body ?? {};
-    if (!panelId || typeof panelId !== 'string') {
-      return res.status(400).json({ error: 'panelId là bắt buộc.' });
-    }
-
-    const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
-    const panels = config.selfRolePanels ?? [];
-    const panel = panels.find(p => p.id === panelId);
-
-    if (!panel) {
-      return res.status(404).json({ error: 'Không tìm thấy thông tin nhóm Self-Role Panel này.' });
-    }
-
-    if (!panel.channelId) {
-      return res.status(400).json({ error: 'Nhóm Panel này chưa được chọn Kênh Discord target.' });
-    }
-
-    if (!panel.roles || panel.roles.length === 0) {
-      return res.status(400).json({ error: 'Nhóm Panel này chưa có Role nào.' });
-    }
-
-    if (redis) {
-      try {
-        await pushEventQueue(redis, {
-          type: 'post_selfrole_panel',
-          guildId: req.guildId,
-          panelId: panel.id,
-          requestedAt: new Date().toISOString()
-        });
-      } catch (err) {
-        console.error('[server] post-selfrole-panel queue error:', err.message);
-        return res.status(503).json({ error: 'Redis event queue không khả dụng, không thể gửi yêu cầu đăng Panel.' });
-      }
-
-      await addAuditLog(redis, req.guildId, {
-        ...getAuditActor(req),
-        action: 'QUEUED_POST_SELFROLE_PANEL',
-        details: { panelId: panel.id, channelId: panel.channelId }
-      });
-
-      return res.json({ success: true, queued: true, message: 'Đã gửi yêu cầu đăng Panel tới Discord Bot.' });
-    }
-    return res.status(503).json({ error: 'Bot Discord hiện chưa online hoặc không khả dụng.' });
-  });
-
-  app.post('/api/esports/test-notify', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
-      if (!config.esportsChannelId) {
-        return res.status(400).json({ error: 'Chưa cài đặt Kênh nhận thông báo Esports.' });
-      }
-
-      if (redis) {
-        try {
-          await pushEventQueue(redis, {
-            type: 'esports_test_notify',
-            guildId: req.guildId,
-            channelId: config.esportsChannelId,
-            requestedAt: new Date().toISOString()
-          });
-        } catch (queueErr) {
-          console.error('[server] esports/test-notify queue error:', queueErr.message);
-          return res.status(503).json({ error: 'Redis event queue không khả dụng.' });
-        }
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'ESPORTS_TEST_NOTIFY',
-          details: { channelId: config.esportsChannelId }
-        });
-        return res.json({ success: true, message: 'Đã gửi yêu cầu test thông báo tới Bot Worker!' });
-      }
-
-      return res.status(503).json({ error: 'Bot Client hiện chưa kết nối.' });
-    } catch (err) {
-      console.error('[server] Error sending test esports notify:', err.message);
-      res.status(500).json({ error: `Lỗi khi gửi thông báo: ${err.message}` });
-    }
-  });
-
   app.get('/api/state', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
       // Đọc thẳng từ stateStore (được inject vào createServer) qua Redis
@@ -1552,8 +1357,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
       if (redis) {
         try {
           const raw = await redis.get(`guild_cache:${id}`);
-          if (raw) {
-            const meta = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const meta = safeJsonParse(raw, null);
+          if (meta) {
             isBotPresent = true;
             presence = 'present';
             guildName = meta?.name ?? oauthMeta.name;
@@ -1708,91 +1513,6 @@ export function createServer({ configStore, stateStore, redis = null }) {
     res.json({ status: 'ready', guilds: processedGuilds });
   });
 
-  app.get('/api/members', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const search = (req.query.search ?? '').toLowerCase().trim();
-    const limit = Math.max(1, Math.min(1000, parseInt(req.query.limit) || 20));
-
-    // Phase 1: Try Redis guild_cache:{id}:members (dedicated key — meta key no longer contains members[])
-    if (redis) {
-      try {
-        const raw = await redis.get(`guild_cache:${req.guildId}:members`);
-        if (raw) {
-          let members = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          if (search) {
-            members = members.filter(m =>
-              m.username.toLowerCase().includes(search) ||
-              m.displayName.toLowerCase().includes(search)
-            );
-          }
-          members.sort((a, b) => (a.joinedAt ?? '').localeCompare(b.joinedAt ?? ''));
-          const total = members.length;
-          // Lấy updatedAt từ meta key để tính cache age (members key không chứa updatedAt riêng)
-          let cacheAgeMs = null;
-          try {
-            const meta = await redis.get(`guild_cache:${req.guildId}`);
-            const metaData = meta ? (typeof meta === 'string' ? JSON.parse(meta) : meta) : null;
-            if (metaData?.updatedAt) cacheAgeMs = Date.now() - new Date(metaData.updatedAt).getTime();
-          } catch { /* non-fatal */ }
-          return res.json({
-            total, page,
-            members: members.slice((page - 1) * limit, page * limit),
-            source: 'redis_cache',
-            cacheAgeMs,
-            stale: cacheAgeMs !== null ? cacheAgeMs > GUILD_CACHE_TTL_S * 1000 : false,
-          });
-        }
-      } catch (err) {
-        console.warn('[members] Redis cache read failed:', err.message);
-      }
-    }
-
-    return res.status(503).json({
-      error: 'Guild cache not available. Bot may be offline or guild not yet cached.',
-      hint: 'The bot writes guild_cache to Redis on startup. Wait a few seconds and retry.',
-    });
-  });
-
-  app.get('/api/guild-data', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    if (redis) {
-      try {
-        const raw = await redis.get(`guild_cache:${req.guildId}`);
-        if (raw) {
-          const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          const cacheAgeMs = data.updatedAt ? Date.now() - new Date(data.updatedAt).getTime() : null;
-          return res.json({
-            ...data,
-            source: 'redis_cache',
-            cacheAgeMs,
-            stale: cacheAgeMs !== null ? cacheAgeMs > GUILD_CACHE_TTL_S * 1000 : false,
-          });
-        }
-      } catch (err) {
-        console.warn('[guild-data] Redis cache read failed:', err.message);
-      }
-    }
-
-    return res.status(503).json({
-      error: 'Guild cache not available. Bot may be offline or guild not yet cached.',
-      hint: 'The bot writes guild_cache to Redis on startup. Wait a few seconds and retry.',
-    });
-  });
-
-  app.get('/api/analytics', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const range = req.query.range !== undefined ? String(req.query.range).trim() : '7d';
-      if (!['7d', '30d', '90d'].includes(range)) {
-        return res.status(400).json({ error: 'range phải là 7d, 30d hoặc 90d.' });
-      }
-      const data = await fetchAnalytics(req.guildId, range, redis, stateStore);
-      res.json(data);
-    } catch (err) {
-      console.error('[analytics] Endpoint error:', err.message);
-      res.status(500).json({ error: 'Failed to load analytics telemetry.' });
-    }
-  });
-
-
   // GET /api/my-role?guildId=xxx
   // Trả về role của user hiện tại trong guild — dùng cho PermissionGuard trên dashboard.
   // Tái dùng logic đã có sẵn: OAuth guilds cache → Redis fallback.
@@ -1821,14 +1541,12 @@ export function createServer({ configStore, stateStore, redis = null }) {
       // 2. Fallback: Redis guild_cache (owner check only)
       if (redis) {
         const raw = await redis.get(`guild_cache:${guildId}`).catch(() => null);
-        if (raw) {
-          const meta = JSON.parse(raw);
-          if (meta.ownerId === userId) return res.json({ role: 'owner' });
-        }
+        const meta = safeJsonParse(raw, null);
+        if (meta?.ownerId === userId) return res.json({ role: 'owner' });
       }
 
-      // Không xác định được — trả viewer để không block hoàn toàn
-      return res.json({ role: 'viewer' });
+      // User is not a verified member/owner of this guild
+      return res.status(403).json({ error: 'Forbidden' });
     } catch (err) {
       console.error('[my-role] error:', err.message);
       res.status(500).json({ error: 'Không thể xác định quyền.' });
@@ -1845,414 +1563,44 @@ export function createServer({ configStore, stateStore, redis = null }) {
     });
   });
 
-  app.get('/api/guilds/:guildId/audit-logs', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    const guildId = req.guildId;
-    if (!redis) {
-      return res.json({ logs: [] });
-    }
-    try {
-      const rawLogs = await redis.lrange(`guild:${guildId}:audit_logs`, 0, 99);
-      const logs = (rawLogs || []).map(item => typeof item === 'string' ? JSON.parse(item) : item);
-      res.json({ logs });
-    } catch (err) {
-      res.status(500).json({ error: 'Không thể đọc Audit Logs.' });
-    }
+  registerAnalyticsRoutes(app, {
+    auth,
+    readRateLimit,
+    requireGuildId,
+    redis,
+    stateStore,
   });
 
-  app.post('/api/guilds/:guildId/command-toggle', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    const guildId = req.guildId;
-    const { commandName, enabled } = req.body ?? {};
-    const normalizedCmd = String(commandName ?? '').trim().toLowerCase().replace(/^!+/, '');
-    if (!normalizedCmd || normalizedCmd.length > 64 || typeof enabled !== 'boolean') {
-      return res.status(400).json({ error: 'Cần truyền commandName và enabled (boolean).' });
-    }
-
-    let disabledCommands;
-    if (typeof configStore.toggleCommand === 'function') {
-      const result = await configStore.toggleCommand(guildId, normalizedCmd, enabled);
-      disabledCommands = result.disabledCommands;
-    } else {
-      const currentConfig = await configStore.getGuildConfig(guildId, { fresh: true });
-      const disabledSet = new Set((currentConfig.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean));
-      if (enabled) disabledSet.delete(normalizedCmd);
-      else disabledSet.add(normalizedCmd);
-      const updatedConfig = await configStore.updateGuildConfig(guildId, {
-        disabledCommands: Array.from(disabledSet)
-      });
-      disabledCommands = updatedConfig.disabledCommands;
-    }
-
-    if (redis) {
-      await addAuditLog(redis, guildId, {
-        ...getAuditActor(req),
-        action: enabled ? 'ENABLE_COMMAND' : 'DISABLE_COMMAND',
-        details: { commandName: normalizedCmd }
-      });
-    }
-
-    res.json({ success: true, disabledCommands });
-  });
-
-  app.post('/api/guilds/:guildId/temp-vc-setup', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      await configStore.updateGuildConfig(req.guildId, {
-        tempVcEnabled: true
-      });
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'TEMP_VC_SETUP',
-          details: { tempVcEnabled: true }
-        });
-      }
-
-      return res.json({
-        success: true,
-        message: 'Đã kích hoạt cấu hình VoiceMaster thành công! Bạn có thể gõ hb setup hoặc /setup trên Discord để khởi tạo kênh tự động.'
-      });
-    } catch (err) {
-      console.error('[server] temp-vc-setup error:', err);
-      const isPermErr = err?.code === 50013 || /permission/i.test(err?.message ?? '');
-      const detail = isPermErr
-        ? 'Bot thiếu quyền Manage Channels (Quản lý kênh) trong Server Discord.'
-        : (err?.message || 'Internal server error');
-      return res.status(500).json({ error: `Lỗi khi tự động khởi tạo VoiceMaster: ${detail}` });
-    }
-  });
-
-  app.post('/api/guilds/:guildId/temp-vc-reset', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      await configStore.updateGuildConfig(req.guildId, {
-        tempVcEnabled: false,
-        tempVcMasterChannelId: '',
-        tempVcCategoryId: '',
-        tempVcControlChannelId: ''
-      });
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'TEMP_VC_RESET',
-          details: { tempVcEnabled: false }
-        });
-      }
-      return res.json({ success: true, message: 'Đã reset cấu hình VoiceMaster thành công.' });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  });
-
-  // ── Guild Configuration Lifecycle Endpoints (Archive / Restore / Reset) ────
-  app.post('/api/guilds/:guildId/archive', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const config = await configStore.archiveGuildConfig(req.guildId);
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'ARCHIVE_CONFIG',
-          details: { guildId: req.guildId }
-        });
-      }
-
-      return res.json({
-        success: true,
-        archived: true,
-        message: 'Cấu hình guild đã được lưu trữ (archived).',
-        config: sanitizeConfigForClient(config)
-      });
-    } catch (err) {
-      console.error('[server] archive config error:', err);
-      return res.status(500).json({ error: err.message || 'Internal server error' });
-    }
-  });
-
-  app.post('/api/guilds/:guildId/restore', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const config = await configStore.restoreGuildConfig(req.guildId);
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'RESTORE_CONFIG',
-          details: { guildId: req.guildId }
-        });
-      }
-
-      return res.json({
-        success: true,
-        archived: false,
-        message: 'Cấu hình guild đã được khôi phục thành công.',
-        config: sanitizeConfigForClient(config)
-      });
-    } catch (err) {
-      console.error('[server] restore config error:', err);
-      return res.status(500).json({ error: err.message || 'Internal server error' });
-    }
-  });
-
-  app.post('/api/guilds/:guildId/reset', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const { confirmGuildId } = req.body ?? {};
-      if (confirmGuildId !== req.guildId) {
-        return res.status(400).json({
-          error: 'Thao tác reset cấu hình có tính phá hủy. Vui lòng gửi confirmGuildId trùng khớp với guildId để xác nhận.'
-        });
-      }
-
-      const config = await configStore.resetGuildConfig(req.guildId);
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'RESET_CONFIG',
-          details: { guildId: req.guildId }
-        });
-      }
-
-      return res.json({
-        success: true,
-        message: 'Cấu hình guild đã được reset về mặc định thành công.',
-        config: sanitizeConfigForClient(config)
-      });
-    } catch (err) {
-      console.error('[server] reset config error:', err);
-      return res.status(500).json({ error: err.message || 'Internal server error' });
-    }
-  });
-
-  // ── Counters Plugin REST Endpoints ─────────────────────────────────────────
-  app.get('/api/guilds/:guildId/counters', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
-      const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
-      const rawCounters = config.counters || [];
-      const enrichedCounters = await Promise.all(rawCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
-
-      return res.json({
-        success: true,
-        countersEnabled: config.countersEnabled !== false,
-        counters: enrichedCounters
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/guilds/:guildId/counters', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      let bodyData = req.body || {};
-      if (typeof bodyData === 'string') {
-        try {
-          bodyData = JSON.parse(bodyData);
-        } catch {
-          return res.status(400).json({ error: 'Invalid JSON request body.' });
-        }
-      }
-      if (!bodyData || typeof bodyData !== 'object' || Array.isArray(bodyData)) {
-        return res.status(400).json({ error: 'Request body must be a JSON object.' });
-      }
-      const { mode, counter, countersEnabled } = bodyData;
-      if (mode !== undefined && mode !== null && mode !== 'default') {
-        return res.status(400).json({ error: 'Invalid mode. Supported mode: default.' });
-      }
-      if (countersEnabled !== undefined && typeof countersEnabled !== 'boolean') {
-        return res.status(400).json({ error: 'countersEnabled must be a boolean.' });
-      }
-
-      let counterObj = null;
-      if (counter !== undefined && counter !== null) {
-        counterObj = counter;
-        if (typeof counter === 'string') {
-          try {
-            counterObj = JSON.parse(counter);
-          } catch {
-            return res.status(400).json({ error: 'Invalid JSON payload for counter.' });
-          }
-        }
-        if (!counterObj || typeof counterObj !== 'object' || Array.isArray(counterObj) || !counterObj.type) {
-          return res.status(400).json({ error: 'Invalid counter object: type is required.' });
-        }
-        if (!ALLOWED_COUNTER_TYPES.has(String(counterObj.type))) {
-          return res.status(400).json({ error: `Invalid counter type: ${counterObj.type}` });
-        }
-        if (counterObj.roleId && !snowflakePattern.test(String(counterObj.roleId).trim())) {
-          return res.status(400).json({ error: 'Invalid counter roleId snowflake.' });
-        }
-      }
-
-      let latestConfig;
-      if (typeof configStore.upsertCounter === 'function') {
-        const upserted = await configStore.upsertCounter(req.guildId, {
-          mode: mode ?? null,
-          counter: counterObj,
-          countersEnabled,
-        });
-        latestConfig = upserted.config;
-      } else {
-        const current = await configStore.getGuildConfig(req.guildId, { fresh: true });
-        let updatedCounters = [...(current.counters || [])];
-        if (counterObj) {
-          if (!counterObj.id) counterObj.id = `counter_${counterObj.type}_${Date.now()}`;
-          const idx = updatedCounters.findIndex(c => c.id === counterObj.id);
-          if (idx >= 0) updatedCounters[idx] = { ...updatedCounters[idx], ...counterObj };
-          else updatedCounters.push(counterObj);
-        }
-        const nextEnabled = typeof countersEnabled === 'boolean'
-          ? countersEnabled
-          : (mode === 'default' || Boolean(counterObj) ? true : (current.countersEnabled !== false));
-        latestConfig = await configStore.updateGuildConfig(req.guildId, {
-          countersEnabled: nextEnabled,
-          counters: updatedCounters,
-        });
-      }
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'UPSERT_COUNTER',
-          details: {
-            mode: mode ?? null,
-            counterId: counterObj?.id ?? null,
-            counterType: counterObj?.type ?? null,
-            countersEnabled: latestConfig.countersEnabled,
-          }
-        });
-      }
-
-      const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
-
-      let queued = false;
-      let queueWarning = null;
-      if (redis && latestConfig.countersEnabled !== false && (mode === 'default' || counterObj)) {
-        try {
-          await pushEventQueue(redis, {
-            type: 'create_counter_channels',
-            guildId: req.guildId,
-            requestedAt: new Date().toISOString()
-          });
-          queued = true;
-        } catch (queueErr) {
-          console.warn('[server] Counter saved but failed to enqueue create_counter_channels:', queueErr.message);
-          queueWarning = 'queue_unavailable';
-        }
-      }
-
-      const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
-
-      return res.status(queued ? 202 : 200).json({
-        success: true,
-        queued,
-        ...(queueWarning ? { warning: queueWarning } : {}),
-        countersEnabled: latestConfig.countersEnabled !== false,
-        counters: enrichedCounters
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.delete('/api/guilds/:guildId/counters/:counterId', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const counterId = String(req.params.counterId ?? '').trim();
-      if (!counterId || counterId.length > 128) {
-        return res.status(400).json({ error: 'Invalid counterId.' });
-      }
-
-      let targetCounter = null;
-      let updatedCounters = [];
-      if (typeof configStore.deleteCounter === 'function') {
-        const resDel = await configStore.deleteCounter(req.guildId, counterId);
-        targetCounter = resDel.deletedCounter;
-        updatedCounters = resDel.counters || [];
-      } else {
-        const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
-        targetCounter = (config.counters || []).find(c => c.id === counterId) ?? null;
-        updatedCounters = (config.counters || []).filter(c => c.id !== counterId);
-        await configStore.updateGuildConfig(req.guildId, { counters: updatedCounters });
-      }
-
-      if (redis) {
-        await addAuditLog(redis, req.guildId, {
-          ...getAuditActor(req),
-          action: 'DELETE_COUNTER',
-          details: { counterId, channelId: targetCounter?.channelId ?? null }
-        });
-      }
-
-      let channelDeleteQueued = false;
-      if (targetCounter?.channelId && redis) {
-        try {
-          await pushEventQueue(redis, {
-            type: 'delete_counter_channel',
-            guildId: req.guildId,
-            channelId: targetCounter.channelId,
-            requestedAt: new Date().toISOString()
-          });
-          channelDeleteQueued = true;
-          await new Promise(resolve => setTimeout(resolve, 1200));
-        } catch (queueErr) {
-          console.warn('[server] Counter deleted from config but failed to enqueue delete_counter_channel:', queueErr.message);
-        }
-      }
-
-      const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
-      const enrichedCounters = await Promise.all(updatedCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
-
-      return res.json({ success: true, channelDeleteQueued, counters: enrichedCounters });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/guilds/:guildId/counters/sync', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
-    try {
-      const { enrichCounterWithLiveStats } = await import('./bot/services/countersEngine.js');
-
-      if (!redis) {
-        return res.status(503).json({ error: 'Redis event queue is not configured.' });
-      }
-
-      try {
-        await pushEventQueue(redis, {
-          type: 'create_counter_channels',
-          guildId: req.guildId,
-          requestedAt: new Date().toISOString()
-        });
-      } catch (queueErr) {
-        console.error('[server] counters/sync queue error:', queueErr.message);
-        return res.status(503).json({ error: 'Redis event queue is currently unavailable.' });
-      }
-
-      await addAuditLog(redis, req.guildId, {
-        ...getAuditActor(req),
-        action: 'SYNC_COUNTERS',
-        details: { guildId: req.guildId }
-      });
-
-      const latestConfig = await configStore.getGuildConfig(req.guildId, { fresh: true });
-      const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
-
-      return res.status(202).json({
-        success: true,
-        queued: true,
-        counters: enrichedCounters,
-        message: `Đã gửi yêu cầu tạo/cập nhật ${enrichedCounters.length} kênh Counter.`
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
+  registerGuildOperationsRoutes(app, {
+    auth,
+    readRateLimit,
+    writeRateLimit,
+    requireGuildId,
+    configStore,
+    redis,
+    addAuditLog,
+    getAuditActor,
+    pushEventQueue,
+    sanitizeConfigForClient,
+    GUILD_CACHE_TTL_S,
+    ALLOWED_COUNTER_TYPES,
+    snowflakePattern,
   });
 
   // Central error handler — catches unhandled async errors in Express 5 routes
   app.use((err, req, res, _next) => {
-    console.error('[server] Unhandled error:', err?.message ?? err);
+    const statusCode = (typeof err?.status === 'number' && err.status >= 400 && err.status < 600)
+      ? err.status
+      : (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600)
+        ? err.statusCode
+        : 500;
+    const log = req.log || serverLogger;
+    log.error('unhandled_error', {
+      statusCode,
+      path: req.path || req.originalUrl || '',
+      error: err?.message ?? String(err),
+    });
     if (!res.headersSent) {
-      const statusCode = (typeof err?.status === 'number' && err.status >= 400 && err.status < 600)
-        ? err.status
-        : (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600)
-          ? err.statusCode
-          : 500;
       res.status(statusCode).json({ error: statusCode === 500 ? 'Internal server error' : (err.message || 'Error') });
     }
   });
@@ -2272,7 +1620,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
       } catch { /* non-fatal */ }
     };
     writeDashboardHeartbeat();
-    setInterval(writeDashboardHeartbeat, 300_000).unref();
+    dashboardHeartbeatTimer = setInterval(writeDashboardHeartbeat, 300_000);
+    dashboardHeartbeatTimer.unref();
     console.log('[heartbeat] Dashboard heartbeat started — writing every 300s');
   }
 

@@ -38,9 +38,8 @@ export function validateBotEnvironment(env = process.env) {
 
   if (isBlank(env.DISCORD_TOKEN)) missing.push('DISCORD_TOKEN');
 
-  if (isProd && (isBlank(env.UPSTASH_REDIS_REST_URL) || isBlank(env.UPSTASH_REDIS_REST_TOKEN))) {
-    missing.push('UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
-  }
+  if (isBlank(env.UPSTASH_REDIS_REST_URL)) missing.push('UPSTASH_REDIS_REST_URL');
+  if (isBlank(env.UPSTASH_REDIS_REST_TOKEN)) missing.push('UPSTASH_REDIS_REST_TOKEN');
 
   if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {
     weak.push('CONFIG_ENCRYPTION_KEY (missing in production — falling back to UPSTASH_REDIS_REST_TOKEN; Bot and Dashboard must share the same value)');
@@ -68,14 +67,12 @@ export function validateServerEnvironment(env = process.env) {
     'DISCORD_CLIENT_SECRET',
     'DISCORD_REDIRECT_URI',
     'SESSION_SECRET',
+    'UPSTASH_REDIS_REST_URL',
+    'UPSTASH_REDIS_REST_TOKEN',
   ];
 
   for (const key of required) {
     if (isBlank(env[key])) missing.push(key);
-  }
-
-  if (isProd && (isBlank(env.UPSTASH_REDIS_REST_URL) || isBlank(env.UPSTASH_REDIS_REST_TOKEN))) {
-    missing.push('UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN');
   }
 
   if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {

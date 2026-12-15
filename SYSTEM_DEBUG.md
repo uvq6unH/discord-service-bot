@@ -18,7 +18,7 @@ curl https://<dashboard-url>/api/status
     "online": true,
     "uptimeS": 3600,
     "guilds": 5,
-    "lastSeenMs": 8000     ← thời gian kể từ heartbeat cuối, < 90000 là OK
+    "lastSeenMs": 8000     ← thời gian kể từ heartbeat cuối, < 420000 (420s) là OK
   },
   "dashboard": {
     "online": true,
@@ -56,8 +56,8 @@ GET guild:{id}:audit_logs
 GET guild_cache:{id}
 GET guild_cache:{id}:members
 
-# Slash sync queue — nếu > 0 sau vài phút là queue bị stuck
-LLEN slash_sync_queue
+# Unified event queue (event_queue) — nếu > 0 sau vài phút là queue bị stuck
+LLEN event_queue
 
 # Config của một guild
 GET config:guild:{id}
@@ -101,7 +101,7 @@ GET config:guild:{id}
 
 **Cách khắc phục:**
 - Hệ thống cấu hình 1 node (`main` từ `LAVALINK_HOST` hoặc `local` tại `localhost:2333`).
-- Cập nhật `LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE=true` trên Render (hoặc deploy service `lavalink` trong `render.yaml`) để trỏ tới node Lavalink đang hoạt động.
+- Cập nhật `LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE` (`false` mặc định cho HTTP/WS nội bộ; `true` nếu dùng WSS/HTTPS 443) trên Render (hoặc deploy service `lavalink` trong `render.yaml`) để trỏ tới node Lavalink đang hoạt động.
 
 ---
 
@@ -124,5 +124,5 @@ GET config:guild:{id}
 | `[bot] ❌ Failed to sync commands for GuildName` | Discord API reject slash sync — thường tạm thời |
 | `[guild-cache] ❌ Failed to write cache for {id}` | Redis write thất bại |
 | `[lavalink] 🔄 Node "X" reconnecting…` | Lavalink đang chuyển mạch hoặc tự kết nối lại |
-| `[slash-queue] Retry N/3 queued for {id}` | Slash sync đang retry — bình thường |
+| `[event-queue] Retry N/3 for {id}` | Slash/event queue đang retry — bình thường |
 | `[heartbeat] Bot heartbeat started` | Bot heartbeat bình thường |

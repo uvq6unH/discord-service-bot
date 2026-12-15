@@ -326,7 +326,8 @@ describe('P0 Hotfixes Regression Suite', () => {
 
       await expect(writeGuildCache(mockGuild, mockRedis)).resolves.toBeUndefined();
       expect(mockRedis.store.has('guild_cache:guild_p05')).toBe(true);
-      expect(mockRedis.store.has('guild_cache:guild_p05:members')).toBe(true);
+      expect(mockRedis.store.has('guild_cache:guild_p05:members:meta')).toBe(true);
+      expect(mockRedis.store.has('guild_cache:guild_p05:members:p:0')).toBe(true);
       expect(mockRedis.incr).toHaveBeenCalledWith('stats:guild_cache_refresh');
     });
 

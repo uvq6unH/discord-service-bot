@@ -63,7 +63,10 @@ export default function VoiceServicesPage() {
         queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
         queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
       ]);
-      setSetupFeedback({ type: 'success', text: t('VoiceMaster setup completed.') });
+      setSetupFeedback({
+        type: 'success',
+        text: data.message || (data.queued ? t('VoiceMaster setup queued to bot.') : t('VoiceMaster setup completed.'))
+      });
     } catch (err) {
       console.error('Error in temp-vc-setup:', err);
       setSetupFeedback({ type: 'error', text: err?.message || t('Failed to run VoiceMaster setup.') });
@@ -98,7 +101,10 @@ export default function VoiceServicesPage() {
         queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
         queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
       ]);
-      setSetupFeedback({ type: 'success', text: t('VoiceMaster configuration reset.') });
+      setSetupFeedback({
+        type: 'success',
+        text: data.message || t('VoiceMaster configuration reset.')
+      });
     } catch (err) {
       console.error('Error in temp-vc-reset:', err);
       setSetupFeedback({ type: 'error', text: err?.message || t('Failed to reset VoiceMaster setup.') });

@@ -44,7 +44,7 @@ export async function resolveRiotSummonerInput({
   source,
   args,
   isInteraction,
-  stateStore,
+  stateStore: _stateStore,
   guildId,
   getLinkedAccount,
   defaultRegion = 'vn2'
