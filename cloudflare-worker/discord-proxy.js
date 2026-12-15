@@ -47,27 +47,51 @@ export default {
       pathname = `/api/v10${pathname}`;
     }
 
+    let decodedPathname = pathname;
+    try {
+      decodedPathname = decodeURIComponent(pathname);
+    } catch {
+      // malformed percent-encoding falls through to strict regex/allowlist rejection
+    }
+    if (pathname.includes('..') || decodedPathname.includes('..')) {
+      return new Response(JSON.stringify({
+        error: `Forbidden: Invalid path '${pathname}' is not permitted through proxy`,
+      }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     // 3. Strict Method & Route Whitelisting (v10 only):
-    // Cho phép các endpoint OAuth2 và Bot REST API an toàn (với Bot cần Authorization: Bot ...).
+    // Cho phép các endpoint OAuth2, interaction/webhook dùng URL token (auth: false),
+    // và Bot REST API an toàn (với Bot cần Authorization: Bot ...).
     const method = request.method.toUpperCase();
     const isTokenExchange = method === 'POST' && pathname === '/api/v10/oauth2/token';
     const isUserMe = method === 'GET' && pathname === '/api/v10/users/@me';
     const isUserGuilds = method === 'GET' && pathname === '/api/v10/users/@me/guilds';
+
+    // discord.js sends interaction callbacks & webhook edits/followups with auth: false
+    // (authenticated by x-proxy-secret + Discord interaction/webhook {token} in URL).
+    const isInteractionCallback = method === 'POST'
+      && /^\/api\/v10\/interactions\/\d+\/[^/]+\/callback$/.test(pathname);
+    const isInteractionWebhook = ['GET', 'POST', 'PATCH', 'DELETE'].includes(method)
+      && /^\/api\/v10\/webhooks\/\d+\/[^/]+(?:\/messages\/[^/]+)?$/.test(pathname);
 
     const authHeader = request.headers.get('authorization') || '';
     const isBotAuth = authHeader.startsWith('Bot ');
     const BOT_ALLOWED_PREFIXES = [
       '/api/v10/gateway/bot',
       '/api/v10/applications/',
+      '/api/v10/oauth2/applications/@me',
       '/api/v10/guilds/',
       '/api/v10/channels/',
       '/api/v10/interactions/',
       '/api/v10/webhooks/',
-      '/api/v10/users/@me',
+      '/api/v10/users/',
     ];
     const isBotRoute = isBotAuth && BOT_ALLOWED_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
 
-    if (!isTokenExchange && !isUserMe && !isUserGuilds && !isBotRoute) {
+    if (!isTokenExchange && !isUserMe && !isUserGuilds && !isInteractionCallback && !isInteractionWebhook && !isBotRoute) {
       return new Response(JSON.stringify({
         error: `Forbidden: Method '${method}' on path '${pathname}' is not permitted through proxy`,
       }), {
@@ -92,7 +116,7 @@ export default {
     const response = await fetch(targetUrl.toString(), {
       method: request.method,
       headers: newHeaders,
-      body: request.body,
+      body: (method === 'GET' || method === 'HEAD') ? undefined : request.body,
       redirect: 'follow',
     });
 

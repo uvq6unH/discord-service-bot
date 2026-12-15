@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createAuthRouter, getDiscordFetchHeaders } from '../src/auth.js';
 import { getBotRestOptions } from '../src/bot.js';
+import discordProxyWorker from '../cloudflare-worker/discord-proxy.js';
 
 describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
   let mockApp;
@@ -920,6 +921,164 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
       })).toEqual({
         api: 'https://proxy.workers.dev/api',
       });
+    });
+  });
+
+  describe('Cloudflare Worker Discord Proxy (discord-proxy.js)', () => {
+    const env = { PROXY_SECRET: 'super_secret_proxy_key' };
+    let origFetch;
+
+    beforeEach(() => {
+      origFetch = global.fetch;
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }));
+    });
+
+    afterEach(() => {
+      global.fetch = origFetch;
+    });
+
+    it('rejects missing or wrong x-proxy-secret with 401', async () => {
+      const missingRes = await discordProxyWorker.fetch(
+        new Request('https://proxy.workers.dev/api/v10/users/@me'),
+        env
+      );
+      expect(missingRes.status).toBe(401);
+
+      const wrongRes = await discordProxyWorker.fetch(
+        new Request('https://proxy.workers.dev/api/v10/users/@me', {
+          headers: { 'x-proxy-secret': 'wrong_secret' },
+        }),
+        env
+      );
+      expect(wrongRes.status).toBe(401);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('allows interaction callbacks without Authorization header and strips proxy/client IP headers', async () => {
+      const req = new Request(
+        'https://proxy.workers.dev/api/v10/interactions/123456/tok_abc/callback?with_response=false',
+        {
+          method: 'POST',
+          headers: {
+            'x-proxy-secret': env.PROXY_SECRET,
+            'cf-connecting-ip': '1.2.3.4',
+            'x-forwarded-for': '1.2.3.4',
+            'x-real-ip': '1.2.3.4',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ type: 5 }),
+        }
+      );
+
+      const res = await discordProxyWorker.fetch(req, env);
+      expect(res.status).toBe(200);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      const [forwardedUrl, forwardedInit] = global.fetch.mock.calls[0];
+      expect(forwardedUrl).toBe('https://discord.com/api/v10/interactions/123456/tok_abc/callback?with_response=false');
+      expect(forwardedInit.method).toBe('POST');
+      expect(forwardedInit.headers.get('x-proxy-secret')).toBeNull();
+      expect(forwardedInit.headers.get('cf-connecting-ip')).toBeNull();
+      expect(forwardedInit.headers.get('x-forwarded-for')).toBeNull();
+      expect(forwardedInit.headers.get('x-real-ip')).toBeNull();
+    });
+
+    it('allows GET, POST, PATCH, and DELETE webhook message routes without Authorization header', async () => {
+      const webhookCases = [
+        { method: 'PATCH', url: 'https://proxy.workers.dev/api/v10/webhooks/123456/tok_abc/messages/%40original', body: '{}' },
+        { method: 'POST', url: 'https://proxy.workers.dev/api/v10/webhooks/123456/tok_abc', body: '{}' },
+        { method: 'GET', url: 'https://proxy.workers.dev/api/v10/webhooks/123456/tok_abc/messages/998877' },
+        { method: 'DELETE', url: 'https://proxy.workers.dev/api/v10/webhooks/123456/tok_abc/messages/%40original' },
+      ];
+
+      for (const tc of webhookCases) {
+        const res = await discordProxyWorker.fetch(
+          new Request(tc.url, {
+            method: tc.method,
+            headers: {
+              'x-proxy-secret': env.PROXY_SECRET,
+              ...(tc.body ? { 'content-type': 'application/json' } : {}),
+            },
+            ...(tc.body ? { body: tc.body } : {}),
+          }),
+          env
+        );
+        expect(res.status).toBe(200);
+      }
+      expect(global.fetch).toHaveBeenCalledTimes(webhookCases.length);
+    });
+
+    it('allows GET /api/v10/users/:id with Bot auth and rejects without Bot auth', async () => {
+      const unauthRes = await discordProxyWorker.fetch(
+        new Request('https://proxy.workers.dev/api/v10/users/987654321', {
+          headers: { 'x-proxy-secret': env.PROXY_SECRET },
+        }),
+        env
+      );
+      expect(unauthRes.status).toBe(403);
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      const authRes = await discordProxyWorker.fetch(
+        new Request('https://proxy.workers.dev/api/v10/users/987654321', {
+          headers: {
+            'x-proxy-secret': env.PROXY_SECRET,
+            authorization: 'Bot my_bot_token',
+          },
+        }),
+        env
+      );
+      expect(authRes.status).toBe(200);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects disallowed methods, missing webhook tokens, unauthenticated guild deletes, and traversal paths with 403', async () => {
+      const blockedCases = [
+        { method: 'GET', url: 'https://proxy.workers.dev/api/v10/interactions/123456/tok_abc/callback' },
+        { method: 'POST', url: 'https://proxy.workers.dev/api/v10/webhooks/123456', body: '{}' },
+        { method: 'DELETE', url: 'https://proxy.workers.dev/api/v10/guilds/123' },
+        { method: 'POST', url: 'https://proxy.workers.dev/api/v10/interactions/123/tok/../../guilds/123', body: '{}' },
+        { method: 'POST', url: 'https://proxy.workers.dev/api/v10/interactions/123/%2e%2e/callback', body: '{}' },
+      ];
+
+      for (const tc of blockedCases) {
+        const res = await discordProxyWorker.fetch(
+          new Request(tc.url, {
+            method: tc.method,
+            headers: { 'x-proxy-secret': env.PROXY_SECRET },
+            ...(tc.body ? { body: tc.body } : {}),
+          }),
+          env
+        );
+        expect(res.status).toBe(403);
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('keeps OAuth routes working as expected', async () => {
+      const oauthCases = [
+        { method: 'POST', url: 'https://proxy.workers.dev/api/v10/oauth2/token', body: 'code=abc' },
+        { method: 'GET', url: 'https://proxy.workers.dev/api/v10/users/@me' },
+        { method: 'GET', url: 'https://proxy.workers.dev/api/v10/users/@me/guilds' },
+      ];
+
+      for (const tc of oauthCases) {
+        const res = await discordProxyWorker.fetch(
+          new Request(tc.url, {
+            method: tc.method,
+            headers: {
+              'x-proxy-secret': env.PROXY_SECRET,
+              ...(tc.method === 'GET' ? { authorization: 'Bearer user_tok' } : {}),
+            },
+            ...(tc.body ? { body: tc.body } : {}),
+          }),
+          env
+        );
+        expect(res.status).toBe(200);
+      }
+      expect(global.fetch).toHaveBeenCalledTimes(oauthCases.length);
     });
   });
 });
