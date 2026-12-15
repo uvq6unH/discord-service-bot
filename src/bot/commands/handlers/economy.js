@@ -50,7 +50,7 @@ export async function handleEconomy(ctx) {
     client, config, command, source, args, isInteraction, guild, user, permissions,
     reply
   } = ctx;
-  const _eco = new Set(['balance', 'daily', 'economyleaderboard', 'blackjack', 'poker', 'coinflip', 'dice', 'slots', 'ecoadd', 'ecoset', 'ecoremove']);
+  const _eco = new Set(['balance', 'daily', 'economyleaderboard', 'blackjack', 'poker', 'coinflip', 'dice', 'slots', 'pay', 'shop', 'ecoadd', 'ecoset', 'ecoremove']);
   if (!_eco.has(command.type)) return;
 
   if (command.type === 'balance') {
@@ -353,6 +353,167 @@ export async function handleEconomy(ctx) {
             `Balance: ${formatCurrency(config, currency, nextBalance[currency] ?? balance[currency])}`
           ].join('\n'))
           .setColor(game.outcome === 'win' ? 0x3ba55d : 0xed4245)
+      ]
+    });
+  }
+
+  if (command.type === 'pay') {
+    if (!config.economyEnabled) {
+      return reply(isInteraction ? { content: 'Economy is disabled.', ephemeral: true } : 'Economy is disabled.');
+    }
+    const parts = String(args ?? '').trim().split(/\s+/).filter(Boolean);
+    const targetUser = isInteraction ? source.options.getUser('target') : null;
+    const target = targetUser
+      ? { user: targetUser, member: await guild.members.fetch(targetUser.id).catch(() => null) }
+      : await resolveMentionedUser(client, guild, args, user);
+    if (!target?.user?.id) {
+      return reply(isInteraction ? { content: '❌ Vui lòng chọn người nhận hợp lệ.', ephemeral: true } : '❌ Vui lòng tag người nhận hợp lệ.');
+    }
+    if (target.user.id === user.id) {
+      return reply(isInteraction ? { content: '❌ Bạn không thể tự chuyển tiền cho chính mình.', ephemeral: true } : '❌ Bạn không thể tự chuyển tiền cho chính mình.');
+    }
+    if (target.user.bot) {
+      return reply(isInteraction ? { content: '❌ Không thể chuyển tiền cho tài khoản Bot.', ephemeral: true } : '❌ Không thể chuyển tiền cho tài khoản Bot.');
+    }
+
+    const currency = normalizeCurrency(
+      isInteraction ? (source.options.getString('currency') ?? 'silver') : (parts.find(isCurrencyToken) ?? 'silver')
+    );
+    const amount = isInteraction
+      ? source.options.getInteger('amount')
+      : parseBet(parts.find((part) => /^\d+$/.test(part)));
+    if (!Number.isInteger(amount) || amount <= 0) {
+      return reply(isInteraction ? { content: '❌ Số tiền chuyển phải là số nguyên dương.', ephemeral: true } : '❌ Số tiền chuyển phải là số nguyên dương.');
+    }
+
+    const res = await client.stateStore.transferBalance(guild.id, user.id, target.user.id, currency, amount, {
+      opId: `pay:${source?.id ?? crypto.randomUUID()}`
+    });
+    if (!res?.ok) {
+      const msg = res?.error === 'INSUFFICIENT_FUNDS'
+        ? `❌ Bạn không đủ **${currencyMeta(config, currency).name}** để chuyển ${formatCurrency(config, currency, amount)}.`
+        : `❌ Không thể thực hiện giao dịch (${res?.error ?? 'UNKNOWN'}).`;
+      return reply(isInteraction ? { content: msg, ephemeral: true } : msg);
+    }
+
+    const senderAfter = res.fromBalance?.[currency] ?? 0;
+    await sendLog(guild, config, `💸 <@${user.id}> transferred ${formatCurrency(config, currency, amount)} to <@${target.user.id}>.`);
+    return reply({
+      embeds: [
+        new EmbedBuilder()
+          .setTitle('💸 Chuyển tiền thành công')
+          .setDescription([
+            `**Người gửi:** <@${user.id}>`,
+            `**Người nhận:** <@${target.user.id}>`,
+            `**Số tiền:** ${formatCurrency(config, currency, amount)}`,
+            `**Số dư còn lại:** ${formatCurrency(config, currency, senderAfter)}`
+          ].join('\n'))
+          .setColor(0x3ba55d)
+      ]
+    });
+  }
+
+  if (command.type === 'shop') {
+    if (!config.economyEnabled) {
+      return reply(isInteraction ? { content: 'Economy is disabled.', ephemeral: true } : 'Economy is disabled.');
+    }
+
+    const activeItems = (config.shopItems ?? []).filter((item) => item && item.enabled !== false && item.roleId);
+    const parts = String(args ?? '').trim().split(/\s+/).filter(Boolean);
+    const sub = isInteraction
+      ? (source.options.getSubcommand(false) || 'list')
+      : (parts[0]?.toLowerCase() === 'buy' ? 'buy' : 'list');
+
+    if (sub === 'list') {
+      if (activeItems.length === 0) {
+        return reply(isInteraction
+          ? { content: '🛒 Cửa hàng Role hiện chưa có vật phẩm nào. Admin có thể cấu hình trong Dashboard → Economy.', ephemeral: true }
+          : '🛒 Cửa hàng Role hiện chưa có vật phẩm nào.');
+      }
+      const lines = activeItems.map((item, idx) => {
+        const desc = item.description ? `\n   *${item.description}*` : '';
+        return `**#${idx + 1}** — <@&${item.roleId}> (\`${item.name}\`) · Giá: **${formatCurrency(config, item.currency, item.price)}**${desc}`;
+      });
+      return reply({
+        embeds: [
+          new EmbedBuilder()
+            .setTitle('🛒 Cửa Hàng Role Economy')
+            .setDescription(lines.join('\n\n'))
+            .setFooter({ text: 'Dùng /shop buy <số # hoặc tên> để mua Role' })
+            .setColor(0x5865f2)
+        ]
+      });
+    }
+
+    const queryRaw = isInteraction
+      ? String(source.options.getString('item') ?? '').trim()
+      : parts.slice(1).join(' ').trim();
+    if (!queryRaw) {
+      return reply(isInteraction ? { content: '❌ Vui lòng nhập số thứ tự hoặc tên vật phẩm cần mua.', ephemeral: true } : '❌ Vui lòng nhập số thứ tự hoặc tên vật phẩm cần mua.');
+    }
+
+    let chosen = null;
+    if (/^#?\d+$/.test(queryRaw)) {
+      const idx = Number.parseInt(queryRaw.replace(/^#/, ''), 10) - 1;
+      if (idx >= 0 && idx < activeItems.length) chosen = activeItems[idx];
+    }
+    if (!chosen) {
+      const qLower = queryRaw.toLowerCase();
+      chosen = activeItems.find((i) => i.id.toLowerCase() === qLower || i.name.toLowerCase() === qLower)
+        ?? activeItems.find((i) => i.name.toLowerCase().includes(qLower));
+    }
+    if (!chosen) {
+      return reply(isInteraction ? { content: `❌ Không tìm thấy vật phẩm "${queryRaw}" trong cửa hàng.`, ephemeral: true } : `❌ Không tìm thấy vật phẩm "${queryRaw}" trong cửa hàng.`);
+    }
+
+    const me = guild.members.me ?? await guild.members.fetchMe?.().catch(() => null);
+    if (!me?.permissions?.has(PermissionFlagsBits.ManageRoles)) {
+      return reply(isInteraction ? { content: '❌ Bot thiếu quyền **Manage Roles** để cấp Role.', ephemeral: true } : '❌ Bot thiếu quyền **Manage Roles** để cấp Role.');
+    }
+
+    const roleObj = guild.roles?.cache?.get(chosen.roleId) ?? await guild.roles?.fetch?.(chosen.roleId).catch(() => null);
+    if (!roleObj || chosen.roleId === guild.id || roleObj.managed) {
+      return reply(isInteraction ? { content: '❌ Role này không hợp lệ hoặc không thể cấp tự động.', ephemeral: true } : '❌ Role này không hợp lệ hoặc không thể cấp tự động.');
+    }
+    const meTop = me.roles?.highest?.position;
+    if (Number.isFinite(roleObj.position) && Number.isFinite(meTop) && roleObj.position >= meTop) {
+      return reply(isInteraction ? { content: '❌ Role này nằm cao hơn hoặc ngang bằng Role cao nhất của Bot.', ephemeral: true } : '❌ Role này nằm cao hơn hoặc ngang bằng Role cao nhất của Bot.');
+    }
+
+    const member = ctx.actorMember ?? await guild.members.fetch(user.id).catch(() => null);
+    if (!member) {
+      return reply(isInteraction ? { content: '❌ Không tải được thông tin thành viên.', ephemeral: true } : '❌ Không tải được thông tin thành viên.');
+    }
+    if (member.roles?.cache?.has(chosen.roleId)) {
+      return reply(isInteraction ? { content: `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`, ephemeral: true } : `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`);
+    }
+
+    const debit = await client.stateStore.tryDebitBalance(guild.id, user.id, chosen.currency, chosen.price);
+    if (!debit?.ok) {
+      return reply(isInteraction
+        ? { content: `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`, ephemeral: true }
+        : `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`);
+    }
+
+    try {
+      await member.roles.add(chosen.roleId, `Economy Role Shop purchase (${chosen.id})`);
+    } catch (roleErr) {
+      await client.stateStore.adjustBalance(guild.id, user.id, chosen.currency, chosen.price).catch(() => null);
+      const errMsg = `❌ Không thể cấp Role (${roleErr?.message ?? 'unknown error'}). Đã hoàn lại **${formatCurrency(config, chosen.currency, chosen.price)}** cho bạn.`;
+      return reply(isInteraction ? { content: errMsg, ephemeral: true } : errMsg);
+    }
+
+    await sendLog(guild, config, `🛍️ <@${user.id}> bought shop role **${chosen.name}** (<@&${chosen.roleId}>) for ${formatCurrency(config, chosen.currency, chosen.price)}.`);
+    return reply({
+      embeds: [
+        new EmbedBuilder()
+          .setTitle('🛍️ Mua Role Thành Công!')
+          .setDescription([
+            `**Vật phẩm:** ${chosen.name} (<@&${chosen.roleId}>)`,
+            `**Đã thanh toán:** ${formatCurrency(config, chosen.currency, chosen.price)}`,
+            `**Số dư còn lại:** ${formatCurrency(config, chosen.currency, debit.balance?.[chosen.currency] ?? 0)}`
+          ].join('\n'))
+          .setColor(0x3ba55d)
       ]
     });
   }

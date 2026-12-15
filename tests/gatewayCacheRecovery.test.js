@@ -241,7 +241,7 @@ describe('Gateway Cache Recovery & Dynamic Rate Limiting', () => {
         'guild_cache:guild_with_null_channel',
         expect.stringContaining('"general"'),
         'EX',
-        900
+        2700
       );
     });
   });

@@ -194,6 +194,8 @@ function normalizeReminders(reminders, previousReminders = []) {
       ? Number(item.lastOccurrenceMs)
       : (Number.isFinite(Number(prev?.lastOccurrenceMs)) ? Number(prev.lastOccurrenceMs) : undefined);
 
+    const createdByUserId = normalizeSnowflakeId(item?.createdByUserId ?? prev?.createdByUserId);
+
     result.push({
       id,
       userIds,
@@ -205,7 +207,8 @@ function normalizeReminders(reminders, previousReminders = []) {
       imageUrl: imageUrl || '',
       enabled,
       version,
-      ...(lastOccurrenceMs !== undefined ? { lastOccurrenceMs } : {})
+      ...(lastOccurrenceMs !== undefined ? { lastOccurrenceMs } : {}),
+      ...(createdByUserId ? { createdByUserId } : {})
     });
 
     if (result.length >= 50) break;
@@ -272,6 +275,49 @@ function normalizeSelfRoles(items) {
     }))
     .filter((item) => item.label && item.roleId)
     .slice(0, 25);
+}
+
+const ALLOWED_SHOP_CURRENCIES = new Set(['silver', 'gold', 'diamond']);
+
+function normalizeShopItems(items) {
+  if (!Array.isArray(items)) return [];
+  const seenIds = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const roleId = normalizeSnowflakeId(item.roleId);
+    const price = Math.round(Number(item.price));
+    if (!roleId || !Number.isInteger(price) || price < 1 || price > 10_000_000) continue;
+    const rawId = String(item.id ?? '').trim().slice(0, 48);
+    const id = rawId && !seenIds.has(rawId) ? rawId : `shop_${roleId}_${out.length + 1}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const name = String(item.name ?? '').trim().slice(0, 60) || `Role ${out.length + 1}`;
+    const currency = ALLOWED_SHOP_CURRENCIES.has(item.currency) ? item.currency : 'silver';
+    const description = String(item.description ?? '').trim().slice(0, 160);
+    const enabled = item.enabled !== false;
+    out.push({ id, roleId, name, price, currency, description, enabled });
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+function normalizeLevelRoleRewards(rewards) {
+  if (!Array.isArray(rewards)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rewards) {
+    if (!item || typeof item !== 'object') continue;
+    const level = Math.round(Number(item.level));
+    const roleId = normalizeSnowflakeId(item.roleId);
+    if (!roleId || !Number.isInteger(level) || level < 1 || level > 500) continue;
+    const dedupeKey = `${level}:${roleId}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({ level, roleId });
+    if (out.length >= 25) break;
+  }
+  return out.sort((a, b) => a.level - b.level);
 }
 
 function normalizeSelfRolePanels(panels, fallbackSelfRoles = [], fallbackTitle = 'Choose roles', fallbackMessage = 'Click a button to toggle a role.') {
@@ -875,8 +921,9 @@ export class ConfigStore {
         console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
         stored = this.cache[guildId] ?? {};
       }
-      const encKeys = getSecretEncryptionKeys();
-      if (encKeys.primaryKey) {
+      const includeSecrets = options?.includeSecrets !== false;
+      const encKeys = includeSecrets ? getSecretEncryptionKeys() : null;
+      if (encKeys?.primaryKey) {
         try {
           const rawSecrets = await this._redis.get(this._secretsKeyFor(guildId));
           if (rawSecrets) {
@@ -991,6 +1038,8 @@ export class ConfigStore {
       badWords: normalizeStringList(stored.badWords ?? defaultConfig.badWords),
       selfRoles: normalizeSelfRoles(stored.selfRoles ?? defaultConfig.selfRoles),
       selfRolePanels: normalizeSelfRolePanels(stored.selfRolePanels, stored.selfRoles, stored.selfRolePanelTitle, stored.selfRolePanelMessage),
+      shopItems: normalizeShopItems(stored.shopItems ?? defaultConfig.shopItems),
+      levelRoleRewards: normalizeLevelRoleRewards(stored.levelRoleRewards ?? defaultConfig.levelRoleRewards),
       autoReplies: normalizeAutoReplies(stored.autoReplies ?? defaultConfig.autoReplies),
       reminders: normalizeReminders(stored.reminders ?? defaultConfig.reminders),
       countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig),
@@ -1016,7 +1065,67 @@ export class ConfigStore {
         ? Number(stored.configVersion)
         : 1,
     };
-    return this._applyRuntimeSecrets(guildId, base);
+    return options?.includeSecrets === false ? base : this._applyRuntimeSecrets(guildId, base);
+  }
+
+  /**
+   * Lightweight single-MGET pre-check for reminderWorker so idle ticks skip
+   * distributed locks, secret reads, and per-guild Redis roundtrips when 0 reminders are due.
+   */
+  async peekGuildReminderConfigs(guildIds) {
+    await this.ready;
+    const ids = Array.isArray(guildIds) ? guildIds.filter(Boolean) : [];
+    if (ids.length === 0) return [];
+
+    const now = Date.now();
+    const summaries = [];
+
+    if (this._redis && typeof this._redis.mget === 'function') {
+      try {
+        const keys = ids.map((id) => this._keyFor(id));
+        const rawValues = await this._redis.mget(...keys);
+        for (let i = 0; i < ids.length; i += 1) {
+          const guildId = ids[i];
+          const val = Array.isArray(rawValues) ? rawValues[i] : null;
+          let stored = null;
+          if (val) {
+            try {
+              stored = typeof val === 'string' ? JSON.parse(val) : val;
+            } catch {
+              stored = null;
+            }
+          }
+          if (stored && typeof stored === 'object') {
+            this.cache[guildId] = stored;
+            this._cacheTimestamps.set(guildId, now);
+          } else {
+            stored = this.cache[guildId] ?? {};
+          }
+          summaries.push({
+            guildId,
+            enabled: pickBoolean(stored, 'enabled', defaultConfig),
+            remindersEnabled: pickBoolean(stored, 'remindersEnabled', defaultConfig),
+            archived: Boolean(stored?.archived),
+            reminders: normalizeReminders(stored?.reminders ?? defaultConfig.reminders),
+          });
+        }
+        return summaries;
+      } catch (err) {
+        console.warn(`[ConfigStore] peekGuildReminderConfigs MGET fallback: ${err.message}`);
+      }
+    }
+
+    for (const guildId of ids) {
+      const cfg = await this.getGuildConfig(guildId, { fresh: true, includeSecrets: false });
+      summaries.push({
+        guildId,
+        enabled: cfg.enabled !== false,
+        remindersEnabled: cfg.remindersEnabled !== false,
+        archived: Boolean(cfg.archived),
+        reminders: Array.isArray(cfg.reminders) ? cfg.reminders : [],
+      });
+    }
+    return summaries;
   }
 
   async updateGuildConfig(guildId, rawPatch, options = {}) {
@@ -1241,7 +1350,13 @@ export class ConfigStore {
         levelUpAnnouncementChannelId: normalizeSnowflakeId(patch.levelUpAnnouncementChannelId ?? current.levelUpAnnouncementChannelId),
         xpBase: Math.max(1, Math.min(100000, parseIntOrDefault(patch.xpBase, current.xpBase ?? defaultConfig.xpBase))),
         xpExponent: Math.max(0.5, Math.min(10.0, parseFiniteOrDefault(patch.xpExponent, current.xpExponent ?? defaultConfig.xpExponent))),
+        levelRoleRewards: patch.levelRoleRewards !== undefined
+          ? normalizeLevelRoleRewards(patch.levelRoleRewards)
+          : normalizeLevelRoleRewards(current.levelRoleRewards),
         economyEnabled: pickBoolean(patch, 'economyEnabled', current),
+        shopItems: patch.shopItems !== undefined
+          ? normalizeShopItems(patch.shopItems)
+          : normalizeShopItems(current.shopItems),
         currencySilverName: String(patch.currencySilverName ?? current.currencySilverName ?? '').trim().slice(0, 40) || defaultConfig.currencySilverName,
         currencySilverIcon: String(patch.currencySilverIcon ?? current.currencySilverIcon ?? '').trim().slice(0, 8) || defaultConfig.currencySilverIcon,
         currencyGoldName: String(patch.currencyGoldName ?? current.currencyGoldName ?? '').trim().slice(0, 40) || defaultConfig.currencyGoldName,

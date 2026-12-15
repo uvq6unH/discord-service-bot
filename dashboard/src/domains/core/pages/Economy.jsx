@@ -6,7 +6,7 @@ import DataSlab from '../../../shared/primitives/DataSlab.jsx';
 import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
 import { useEconomy } from '../hooks/useEconomy.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
-import { Coins, Award, CalendarCheck, Joystick } from 'lucide-react';
+import { Coins, Award, CalendarCheck, Joystick, ShoppingBag, Plus, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
 import PermissionGuard from '../components/PermissionGuard.jsx';
@@ -166,6 +166,13 @@ export default function EconomyPage() {
   const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const { t } = useLanguage();
   const [localLevelsEnabled, setLocalLevelsEnabled] = useState(null);
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopRoleId, setNewShopRoleId] = useState('');
+  const [newShopPrice, setNewShopPrice] = useState(500);
+  const [newShopCurrency, setNewShopCurrency] = useState('silver');
+  const [newShopDesc, setNewShopDesc] = useState('');
+  const [newRewardLevel, setNewRewardLevel] = useState(5);
+  const [newRewardRoleId, setNewRewardRoleId] = useState('');
 
   const isEnabled = config?.economyEnabled ?? false;
   const isLeveling = localLevelsEnabled !== null 
@@ -580,6 +587,233 @@ export default function EconomyPage() {
           </div>
         </Panel>
       </MasonryGrid>
+
+      {/* Role Shop & Level Role Rewards Panels (Full Width) */}
+      <div className="grid-12" style={{ marginTop: 'var(--space-5)', gap: 'var(--space-5)' }}>
+        <div className="col-span-12">
+          <Panel
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <ShoppingBag size={14} /> {t('ROLE SHOP INVENTORY')} (/shop)
+              </span>
+            }
+            accent
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 'var(--space-3)', marginBottom: 'var(--space-4)' }}>
+              <div className="form-group">
+                <label className="form-label">Tên vật phẩm</label>
+                <input
+                  className="form-input"
+                  placeholder="VIP Member"
+                  value={newShopName}
+                  onChange={e => setNewShopName(e.target.value)}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Role thưởng</label>
+                <select
+                  className="form-select"
+                  value={newShopRoleId}
+                  onChange={e => setNewShopRoleId(e.target.value)}
+                >
+                  <option value="">-- Chọn Role --</option>
+                  {(guildData?.roles ?? []).filter(r => r.id !== selectedGuild?.id && !r.managed).map(r => (
+                    <option key={r.id} value={r.id}>@{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Giá</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10000000}
+                  className="form-input"
+                  value={newShopPrice}
+                  onChange={e => setNewShopPrice(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Tiền tệ</label>
+                <select
+                  className="form-select"
+                  value={newShopCurrency}
+                  onChange={e => setNewShopCurrency(e.target.value)}
+                >
+                  <option value="silver">{config.currencySilverName || 'Silver'}</option>
+                  <option value="gold">{config.currencyGoldName || 'Gold'}</option>
+                  <option value="diamond">{config.currencyDiamondName || 'Diamond'}</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Mô tả (tùy chọn)</label>
+                <input
+                  className="form-input"
+                  placeholder="Nhận màu tên VIP"
+                  value={newShopDesc}
+                  onChange={e => setNewShopDesc(e.target.value)}
+                />
+              </div>
+              <div className="form-group" style={{ display: 'flex', alignItems: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!newShopRoleId || !Number.isInteger(Number(newShopPrice)) || Number(newShopPrice) < 1 || (config.shopItems?.length ?? 0) >= 25}
+                  onClick={() => {
+                    const roleObj = (guildData?.roles ?? []).find(r => r.id === newShopRoleId);
+                    const next = [
+                      ...(config.shopItems ?? []),
+                      {
+                        id: `shop_${Date.now().toString(36)}`,
+                        roleId: newShopRoleId,
+                        name: (newShopName || roleObj?.name || 'Role Item').trim().slice(0, 60),
+                        price: Math.max(1, Math.round(Number(newShopPrice) || 1)),
+                        currency: newShopCurrency,
+                        description: newShopDesc.trim().slice(0, 160),
+                        enabled: true,
+                      },
+                    ];
+                    updateConfig({ shopItems: next });
+                    setNewShopName('');
+                    setNewShopDesc('');
+                  }}
+                >
+                  <Plus size={14} /> Thêm Role
+                </button>
+              </div>
+            </div>
+
+            {(config.shopItems ?? []).length === 0 ? (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Chưa có vật phẩm nào trong Role Shop.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                {(config.shopItems ?? []).map((item, idx) => {
+                  const roleObj = (guildData?.roles ?? []).find(r => r.id === item.roleId);
+                  return (
+                    <div
+                      key={item.id || `${item.roleId}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: 'var(--space-2) var(--space-3)',
+                        backgroundColor: 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                        gap: 'var(--space-3)'
+                      }}
+                    >
+                      <div style={{ fontSize: '13px' }}>
+                        <strong>#{idx + 1} {item.name}</strong> · @{roleObj?.name || item.roleId} ·{' '}
+                        <span style={{ fontFamily: 'var(--font-mono)' }}>{item.price} {item.currency}</span>
+                        {item.description ? <span style={{ color: 'var(--text-muted)', marginLeft: '8px' }}>— {item.description}</span> : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          const next = (config.shopItems ?? []).filter((_, i) => i !== idx);
+                          updateConfig({ shopItems: next });
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </div>
+
+        <div className="col-span-12">
+          <Panel
+            title={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Award size={14} /> {t('LEVEL ROLE REWARDS')}
+              </span>
+            }
+            accent
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr auto', gap: 'var(--space-3)', marginBottom: 'var(--space-4)', alignItems: 'end' }}>
+              <div className="form-group">
+                <label className="form-label">Đạt Level</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  className="form-input"
+                  value={newRewardLevel}
+                  onChange={e => setNewRewardLevel(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Tự động cấp Role</label>
+                <select
+                  className="form-select"
+                  value={newRewardRoleId}
+                  onChange={e => setNewRewardRoleId(e.target.value)}
+                >
+                  <option value="">-- Chọn Role --</option>
+                  {(guildData?.roles ?? []).filter(r => r.id !== selectedGuild?.id && !r.managed).map(r => (
+                    <option key={r.id} value={r.id}>@{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!newRewardRoleId || !Number.isInteger(Number(newRewardLevel)) || Number(newRewardLevel) < 1 || (config.levelRoleRewards?.length ?? 0) >= 25}
+                onClick={() => {
+                  const lvl = Math.max(1, Math.min(500, Math.round(Number(newRewardLevel) || 1)));
+                  const existing = config.levelRoleRewards ?? [];
+                  if (existing.some(r => r.level === lvl && r.roleId === newRewardRoleId)) return;
+                  const next = [...existing, { level: lvl, roleId: newRewardRoleId }].sort((a, b) => a.level - b.level);
+                  updateConfig({ levelRoleRewards: next });
+                }}
+              >
+                <Plus size={14} /> Thêm mốc Level
+              </button>
+            </div>
+
+            {(config.levelRoleRewards ?? []).length === 0 ? (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Chưa cấu hình phần thưởng Role theo cấp độ.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                {(config.levelRoleRewards ?? []).map((reward, idx) => {
+                  const roleObj = (guildData?.roles ?? []).find(r => r.id === reward.roleId);
+                  return (
+                    <div
+                      key={`${reward.level}-${reward.roleId}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: 'var(--space-2) var(--space-3)',
+                        backgroundColor: 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div style={{ fontSize: '13px', fontFamily: 'var(--font-mono)' }}>
+                        LEVEL {reward.level} → @{roleObj?.name || reward.roleId}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          const next = (config.levelRoleRewards ?? []).filter((_, i) => i !== idx);
+                          updateConfig({ levelRoleRewards: next });
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </div>
+      </div>
 
       {/* Economy Commands Panel (Full Width) */}
       <div className="grid-12" style={{ marginTop: 'var(--space-5)' }}>

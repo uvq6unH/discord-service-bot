@@ -332,8 +332,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
     redis
   });
 
-  // Redis guild_cache TTL — phải khớp với GUILD_CACHE_TTL_S trong bot.js (900s)
-  const GUILD_CACHE_TTL_S = 900;
+  // Redis guild_cache TTL — phải khớp với GUILD_CACHE_TTL_S trong bot.js (2700s)
+  const GUILD_CACHE_TTL_S = 2700;
 
   const guildService = createGuildService(redis);
 
@@ -858,7 +858,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
               emitLog(latest[i]);
             }
           } catch { /* non-fatal */ }
-        }, 3000);
+        }, 5000);
         pollTimer.unref?.();
       }
 
@@ -1004,6 +1004,45 @@ export function createServer({ configStore, stateStore, redis = null }) {
     }
     if (body.levelUpAnnouncementEnabled !== undefined && typeof body.levelUpAnnouncementEnabled !== 'boolean') {
       errors.push('levelUpAnnouncementEnabled phải là boolean.');
+    }
+
+    if (body.levelRoleRewards !== undefined) {
+      if (!Array.isArray(body.levelRoleRewards)) {
+        errors.push('levelRoleRewards phải là mảng.');
+      } else if (body.levelRoleRewards.length > 25) {
+        errors.push('Tối đa 25 Level Role Rewards mỗi server.');
+      } else {
+        for (const r of body.levelRoleRewards) {
+          const lvl = Number(r?.level);
+          const roleId = String(r?.roleId ?? '').trim();
+          if (!Number.isInteger(lvl) || lvl < 1 || lvl > 500 || !snowflakePattern.test(roleId)) {
+            errors.push('Level Role Reward phải có level (1–500) và roleId hợp lệ.');
+            break;
+          }
+        }
+      }
+    }
+
+    if (body.shopItems !== undefined) {
+      if (!Array.isArray(body.shopItems)) {
+        errors.push('shopItems phải là mảng.');
+      } else if (body.shopItems.length > 25) {
+        errors.push('Tối đa 25 vật phẩm trong Role Shop mỗi server.');
+      } else {
+        const shopCurrencies = new Set(['silver', 'gold', 'diamond']);
+        for (const item of body.shopItems) {
+          const roleId = String(item?.roleId ?? '').trim();
+          const price = Number(item?.price);
+          if (!snowflakePattern.test(roleId) || !Number.isInteger(price) || price < 1 || price > 10_000_000) {
+            errors.push('Vật phẩm Shop phải có roleId hợp lệ và giá nguyên từ 1 đến 10.000.000.');
+            break;
+          }
+          if (item?.currency !== undefined && !shopCurrencies.has(item.currency)) {
+            errors.push('Đơn vị tiền của Shop chỉ hỗ trợ silver, gold hoặc diamond.');
+            break;
+          }
+        }
+      }
     }
 
     // Economy min/max bet bounds validation

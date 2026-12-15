@@ -1340,7 +1340,7 @@ async function _executeReminderTick(discordClient, configStore, redis = null) {
 
   for (const guildId of guildIds) {
     try {
-      const config = await configStore.getGuildConfig(guildId, { fresh: true });
+      const config = await configStore.getGuildConfig(guildId, { fresh: true, includeSecrets: false });
       if (!config.enabled || !config.remindersEnabled || !config.reminders?.length) continue;
       if (config.archived) continue; // Skip administratively archived guilds
 
@@ -1433,6 +1433,28 @@ export async function reminderTick(discordClient, configStore) {
 
   _isTickInProgress = true;
   _currentTickPromise = (async () => {
+    // Fast pre-check via single MGET (skips distributed lock, secrets, and per-guild roundtrips when 0 reminders are due)
+    if (typeof configStore?.listGuildIds === 'function' && typeof configStore?.peekGuildReminderConfigs === 'function') {
+      try {
+        const guildIds = await configStore.listGuildIds();
+        if (!Array.isArray(guildIds) || guildIds.length === 0) return;
+        const summaries = await configStore.peekGuildReminderConfigs(guildIds);
+        const nowMs = Date.now();
+        const hasAnyDue = Array.isArray(summaries) && summaries.some((cfg) => {
+          if (!cfg || cfg.enabled === false || cfg.remindersEnabled === false || cfg.archived) return false;
+          const rems = Array.isArray(cfg.reminders) ? cfg.reminders : [];
+          return rems.some((r) => {
+            if (!r || r.enabled === false) return false;
+            const ms = new Date(r.time).getTime();
+            return Number.isFinite(ms) && ms <= nowMs;
+          });
+        });
+        if (!hasAnyDue) return;
+      } catch {
+        // Fall through to full locked tick on transient pre-check error
+      }
+    }
+
     const redis = configStore?._redis;
     if (redis) {
       let lockAcquired = false;

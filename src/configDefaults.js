@@ -19,7 +19,8 @@ export const defaultConfig = {
       { enabled: true, type: 'duolingo', name: 'duolingo', description: 'Học tiếng Nga và tiếng Trung giống Duolingo', response: '' },
       { enabled: true, type: 'voice', name: 'voice', description: 'Điều khiển phòng thoại tạm thời VoiceMaster', response: '' },
       { enabled: true, type: 'setup', name: 'setup', description: 'Khởi tạo hệ thống phòng thoại tự động VoiceMaster', response: '' },
-      { enabled: true, type: 'counters', name: 'counters', description: 'Quản lý kênh đếm thống kê Server Counters', response: '' }
+      { enabled: true, type: 'counters', name: 'counters', description: 'Quản lý kênh đếm thống kê Server Counters', response: '' },
+      { enabled: true, type: 'remind', name: 'remind', description: 'Tạo, xem hoặc xóa lời nhắc nhở ngay trong Discord', response: '' }
     ]
   },
   moderationEnabled: true,
@@ -64,6 +65,7 @@ export const defaultConfig = {
   levelUpAnnouncementChannelId: '',
   xpBase: 100,
   xpExponent: 2.0,
+  levelRoleRewards: [],
   levels: {
     commands: [
       { enabled: true, type: 'rank', name: 'rank', description: 'Show your XP rank', response: 'Rank' },
@@ -139,9 +141,12 @@ export const defaultConfig = {
       { enabled: true, type: 'poker', name: 'poker', description: 'Play Jacks or Better video poker', response: 'Poker' },
       { enabled: true, type: 'coinflip', name: 'coinflip', description: 'Flip a coin with a bet', response: 'Coinflip' },
       { enabled: true, type: 'dice', name: 'dice', description: 'Guess a dice roll with a bet', response: 'Dice' },
-      { enabled: true, type: 'slots', name: 'slots', description: 'Spin slots with a bet', response: 'Slots' }
+      { enabled: true, type: 'slots', name: 'slots', description: 'Spin slots with a bet', response: 'Slots' },
+      { enabled: true, type: 'pay', name: 'pay', description: 'Chuyển tiền cho thành viên khác', response: 'Transfer' },
+      { enabled: true, type: 'shop', name: 'shop', description: 'Xem hoặc mua Role trong cửa hàng Economy', response: 'Shop' }
     ]
   },
+  shopItems: [],
   dailySilverAmount: 100,
   dailyGoldAmount: 5,
   dailyDiamondAmount: 0,
@@ -231,6 +236,8 @@ export const COMMAND_TYPES = new Set([
   'coinflip',
   'dice',
   'slots',
+  'pay',
+  'shop',
   'ecoadd',
   'ecoset',
   'ecoremove',
@@ -242,6 +249,7 @@ export const COMMAND_TYPES = new Set([
   'voice',
   'setup',
   'counters',
+  'remind',
   'esports',
   // ── League of Legends ──────────────────────────────────────────────────────
   'lsd',

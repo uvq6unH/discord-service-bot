@@ -12,6 +12,8 @@ import { handleDuolingo } from './handlers/duolingo.js';
 import { handleVoiceControl } from './handlers/tempVcSetup.js';
 import { handleCountersCommand } from './handlers/counters.js';
 import { handleEsports } from './handlers/esports.js';
+import { handleMusicSlash } from './handlers/music.js';
+import { handleRemind } from './handlers/reminders.js';
 
 const HANDLERS = [
   handleHelp,
@@ -25,7 +27,9 @@ const HANDLERS = [
   handleTranslate,
   handleDuolingo,
   handleVoiceControl,
-  handleCountersCommand
+  handleCountersCommand,
+  handleMusicSlash,
+  handleRemind
 ];
 
 export async function runBuiltInCommand(params) {

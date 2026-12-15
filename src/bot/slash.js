@@ -2,9 +2,20 @@ import { ApplicationCommandOptionType, ChannelType } from 'discord.js';
 import { buildLolSlashOptions } from '../lolCommands.js';
 import { buildTftSlashOptions } from '../tftCommands.js';
 
+export const MUSIC_SLASH_TYPES = new Set([
+  'musicplay',
+  'musicskip',
+  'musicstop',
+  'musicqueue',
+  'musicnp',
+  'musicpause',
+  'musicresume',
+  'musicvolume',
+]);
+
 export function buildSlashCommands(config) {
   return config.commands
-    .filter((command) => command.enabled && !command.type.startsWith('music'))
+    .filter((command) => command.enabled && (!command.type.startsWith('music') || MUSIC_SLASH_TYPES.has(command.type)))
     .map((command) => ({
       name: command.name,
       description: command.description || `Run ${command.name}`,
@@ -163,6 +174,153 @@ function buildSlashOptions(command) {
         required: true
       }
     ];
+  }
+
+  if (command.type === 'pay') {
+    return [
+      {
+        name: 'target',
+        description: 'Thành viên nhận tiền',
+        type: ApplicationCommandOptionType.User,
+        required: true
+      },
+      {
+        name: 'amount',
+        description: 'Số tiền muốn chuyển',
+        type: ApplicationCommandOptionType.Integer,
+        minValue: 1,
+        required: true
+      },
+      {
+        name: 'currency',
+        description: 'Loại tiền tệ (mặc định: Bạc)',
+        type: ApplicationCommandOptionType.String,
+        required: false,
+        choices: [
+          { name: '🥈 Bạc (silver)', value: 'silver' },
+          { name: '🪙 Vàng (gold)', value: 'gold' },
+          { name: '💎 Kim cương (diamond)', value: 'diamond' }
+        ]
+      }
+    ];
+  }
+
+  if (command.type === 'shop') {
+    return [
+      {
+        name: 'list',
+        description: 'Xem danh sách Role đang bán trong cửa hàng',
+        type: ApplicationCommandOptionType.Subcommand
+      },
+      {
+        name: 'buy',
+        description: 'Mua một Role trong cửa hàng Economy',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          {
+            name: 'item',
+            description: 'Số thứ tự (#), ID hoặc tên vật phẩm trong /shop list',
+            type: ApplicationCommandOptionType.String,
+            required: true
+          }
+        ]
+      }
+    ];
+  }
+
+  if (command.type === 'remind') {
+    return [
+      {
+        name: 'create',
+        description: 'Tạo lời nhắc nhở mới',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          {
+            name: 'message',
+            description: 'Nội dung cần nhắc',
+            type: ApplicationCommandOptionType.String,
+            required: true
+          },
+          {
+            name: 'time',
+            description: 'Thời gian (VD: 15m, 2h, 1h30m, 1d hoặc 2026-12-20 09:00)',
+            type: ApplicationCommandOptionType.String,
+            required: true
+          },
+          {
+            name: 'repeat',
+            description: 'Chu kỳ lặp lại',
+            type: ApplicationCommandOptionType.String,
+            required: false,
+            choices: [
+              { name: 'Một lần (none)', value: 'none' },
+              { name: 'Hàng giờ (hourly)', value: 'hourly' },
+              { name: 'Hàng ngày (daily)', value: 'daily' },
+              { name: 'Hàng tuần (weekly)', value: 'weekly' }
+            ]
+          },
+          {
+            name: 'channel',
+            description: 'Kênh gửi (chỉ Admin/ManageGuild)',
+            type: ApplicationCommandOptionType.Channel,
+            channelTypes: [ChannelType.GuildText, ChannelType.GuildAnnouncement],
+            required: false
+          },
+          {
+            name: 'role',
+            description: 'Tag Role (chỉ Admin/ManageGuild)',
+            type: ApplicationCommandOptionType.Role,
+            required: false
+          }
+        ]
+      },
+      {
+        name: 'list',
+        description: 'Xem danh sách lời nhắc đang bật',
+        type: ApplicationCommandOptionType.Subcommand
+      },
+      {
+        name: 'delete',
+        description: 'Xóa lời nhắc theo ID',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          {
+            name: 'id',
+            description: 'ID lời nhắc (lấy từ /remind list)',
+            type: ApplicationCommandOptionType.String,
+            required: true
+          }
+        ]
+      }
+    ];
+  }
+
+  if (command.type === 'musicplay') {
+    return [
+      {
+        name: 'query',
+        description: 'Tên bài hát hoặc link YouTube / SoundCloud / Spotify',
+        type: ApplicationCommandOptionType.String,
+        required: true
+      }
+    ];
+  }
+
+  if (command.type === 'musicvolume') {
+    return [
+      {
+        name: 'level',
+        description: 'Mức âm lượng (0–200%)',
+        type: ApplicationCommandOptionType.Integer,
+        minValue: 0,
+        maxValue: 200,
+        required: true
+      }
+    ];
+  }
+
+  if (['musicskip', 'musicstop', 'musicqueue', 'musicnp', 'musicpause', 'musicresume'].includes(command.type)) {
+    return [];
   }
 
   if (['warn', 'kick', 'ban'].includes(command.type)) {

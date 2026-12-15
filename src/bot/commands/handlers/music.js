@@ -521,3 +521,67 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
   return message.reply({ embeds: [embed] });
 }
+
+const SLASH_SUBCOMMAND_BY_TYPE = {
+  musicplay: 'play',
+  musicskip: 'skip',
+  musicstop: 'stop',
+  musicqueue: 'queue',
+  musicnp: 'np',
+  musicpause: 'pause',
+  musicresume: 'resume',
+  musicvolume: 'volume',
+};
+
+/**
+ * Adapter allowing built-in music slash commands (/play, /skip, /stop, /queue, /np, /pause, /resume, /volume)
+ * to reuse the prefix handleMusicCommand pipeline cleanly.
+ * @returns {Promise<unknown>|undefined}
+ */
+export async function handleMusicSlash(ctx) {
+  const { command, source, isInteraction, guild, channel, actorMember, user, client, config, reply } = ctx;
+  const subcommand = SLASH_SUBCOMMAND_BY_TYPE[command?.type];
+  if (!subcommand) return;
+
+  if (command.type === 'musicplay' && isInteraction && !source.deferred && !source.replied) {
+    await source.deferReply();
+  }
+
+  let args = '';
+  if (isInteraction && source.options) {
+    if (command.type === 'musicplay') {
+      args = String(source.options.getString('query') ?? '');
+    } else if (command.type === 'musicvolume') {
+      const level = source.options.getInteger('level');
+      args = level !== null && level !== undefined ? String(level) : '';
+    }
+  } else {
+    args = String(ctx.args ?? '');
+  }
+
+  const adapter = {
+    guild,
+    channel,
+    member: actorMember,
+    author: user,
+    client,
+    reply: async (payload) => {
+      const sent = await reply(payload);
+      return {
+        edit: async (nextPayload) => {
+          if (isInteraction) {
+            return source.editReply(typeof nextPayload === 'string' ? { content: nextPayload } : nextPayload);
+          }
+          return sent?.edit?.(nextPayload);
+        }
+      };
+    }
+  };
+
+  return handleMusicCommand({
+    message: adapter,
+    subcommand,
+    args,
+    config,
+  });
+}

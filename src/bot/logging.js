@@ -45,6 +45,16 @@ export async function sendTicketLog(guild, config, message) {
       console.warn(`[logging] Cannot send ticket log to #${channel.name || channel.id}: ${perm.reason}`);
       return;
     }
+    if (message && typeof message === 'object' && Array.isArray(message.files) && message.files.length > 0) {
+      const attachPerm = canBotExecuteInChannel(channel, [PermissionFlagsBits.AttachFiles], { failClosed: false });
+      if (!attachPerm.ok) {
+        const { files: _files, ...withoutFiles } = message;
+        await channel.send(withoutFiles).catch((err) => {
+          console.warn(`[logging] Failed to send ticket log to #${channel.name || channel.id}:`, err.message);
+        });
+        return;
+      }
+    }
     await channel.send(message).catch((err) => {
       console.warn(`[logging] Failed to send ticket log to #${channel.name || channel.id}:`, err.message);
     });

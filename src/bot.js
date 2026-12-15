@@ -89,8 +89,8 @@ const GUILD_CACHE_MEMBERS_KEY       = (id) => `guild_cache:${id}:members`;
 const GUILD_CACHE_MEMBERS_META_KEY  = (id) => `guild_cache:${id}:members:meta`;
 const GUILD_CACHE_MEMBERS_CHUNK_KEY = (id, idx) => `guild_cache:${id}:members:p:${idx}`;
 export const GUILD_CACHE_MEMBER_CHUNK_SIZE = 500;
-const GUILD_CACHE_TTL_S             = 900;
-const GUILD_CACHE_REFRESH_MS        = 10 * 60_000;
+const GUILD_CACHE_TTL_S             = 2700;
+const GUILD_CACHE_REFRESH_MS        = 30 * 60_000;
 
 /**
  * Persist guild member cache in bounded 500-member chunks to respect Upstash 1 MB limits,

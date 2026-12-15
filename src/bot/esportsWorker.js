@@ -77,7 +77,7 @@ export async function processEsportsWorkerCycle(client, configStore, redis, now 
 
   for (const guild of client.guilds.cache.values()) {
     try {
-      const config = await configStore.getGuildConfig(guild.id);
+      const config = await configStore.getGuildConfig(guild.id, { includeSecrets: false });
       if (!config || !config.esportsNotifyEnabled || !config.esportsChannelId) {
         continue;
       }

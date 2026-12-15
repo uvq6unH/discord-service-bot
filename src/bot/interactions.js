@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
@@ -13,6 +14,7 @@ import { buildHelpPayload } from './help.js';
 import { handleBlackjackButton, handlePokerButton } from './games.js';
 import { sendTicketLog } from './logging.js';
 import { buildControlPanel, getTempChannelOwner, setTempChannelOwner } from './tempVoice.js';
+import { buildTicketTranscriptHtml, fetchTicketMessages } from './ticketTranscript.js';
 
 async function canControlTempChannel(interaction, channel, fallbackOwnerId, client) {
   if (
@@ -441,8 +443,44 @@ export async function handleComponentInteraction(interaction, { client, config, 
       return;
     }
     try {
-      await interaction.reply({ content: 'Closing ticket in 3 seconds.', ephemeral: true });
-      await sendTicketLog(interaction.guild, config, `Ticket closed: ${interaction.channel.name}`);
+      await interaction.reply({ content: '📜 Đang xuất transcript và đóng ticket trong 3 giây...', ephemeral: true });
+
+      const openerMatch = interaction.channel.name.match(/--(\d+)$/);
+      const openerId = openerMatch ? openerMatch[1] : '';
+      const msgs = await fetchTicketMessages(interaction.channel, 500).catch(() => []);
+      const html = buildTicketTranscriptHtml({
+        guildName: interaction.guild?.name ?? 'Discord Server',
+        channelName: interaction.channel.name,
+        openerId,
+        closedByTag: interaction.user?.tag ?? interaction.user?.username ?? 'Staff',
+        messages: msgs,
+      });
+      const fileName = `${interaction.channel.name}-transcript.html`;
+      const htmlBuf = Buffer.from(html, 'utf8');
+      const logAttachment = new AttachmentBuilder(htmlBuf, { name: fileName });
+      const logEmbed = new EmbedBuilder()
+        .setTitle('🎫 Ticket Đã Đóng & Lưu Transcript')
+        .addFields(
+          { name: 'Kênh', value: `#${interaction.channel.name}`, inline: true },
+          { name: 'Người mở', value: openerId ? `<@${openerId}>` : 'Không rõ', inline: true },
+          { name: 'Người đóng', value: `<@${interaction.user.id}>`, inline: true },
+          { name: 'Số tin nhắn', value: String(msgs.length), inline: true }
+        )
+        .setColor(0xed4245)
+        .setTimestamp();
+
+      await sendTicketLog(interaction.guild, config, { embeds: [logEmbed], files: [logAttachment] });
+
+      if (openerId && interaction.client?.users?.fetch) {
+        const dmAttachment = new AttachmentBuilder(htmlBuf, { name: fileName });
+        await interaction.client.users.fetch(openerId)
+          .then((opener) => opener.send({
+            content: `📜 Bản sao lịch sử ticket **#${interaction.channel.name}** tại **${interaction.guild?.name ?? 'Server'}**:`,
+            files: [dmAttachment]
+          }))
+          .catch(() => null);
+      }
+
       setTimeout(() => interaction.channel.delete().catch(() => null), 3000);
     } catch (err) {
       console.error('[ticket] Failed to close ticket:', err.message);
