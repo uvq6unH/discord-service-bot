@@ -608,10 +608,13 @@ export async function verifyMessageSentInChannel(channel, text, maxAgeMs = 60_00
     let msgList = Array.from(fetched.values());
 
     const isMatch = (m) => {
-      const isRecent = footprint ? (now - m.createdTimestamp) <= (86400 * 1000) : (now - m.createdTimestamp) <= maxAgeMs;
       const isBot = m.author?.id === channel.client?.user?.id;
-      const matches = footprint ? m.content?.includes(footprint) : m.content === text;
-      return isRecent && isBot && matches;
+      if (!isBot) return false;
+      const ageMs = now - m.createdTimestamp;
+      if (footprint && m.content?.includes(footprint) && ageMs <= (86400 * 1000)) {
+        return true;
+      }
+      return Boolean(text) && m.content === text && ageMs <= maxAgeMs;
     };
 
     if (msgList.some(isMatch)) {
@@ -619,7 +622,7 @@ export async function verifyMessageSentInChannel(channel, text, maxAgeMs = 60_00
     }
 
     // Page 2: Phân trang tìm tiếp nếu kênh có lưu lượng lớn và tin cũ nhất vẫn nằm trong cửa sổ thời gian
-    if (footprint && msgList.length === 100) {
+    if ((footprint || text) && msgList.length === 100) {
       const oldestMsg = msgList[msgList.length - 1];
       if (oldestMsg?.id && (now - oldestMsg.createdTimestamp) < (86400 * 1000)) {
         try {
@@ -871,12 +874,17 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
 
   const mentions = [userMentions, roleMentions].filter(Boolean).join(' ');
   const resolvedMsg = resolveEmojiNames(reminder.message, guild);
-  const footprint = `\u200B[rid:${reminder.id}:${scheduledTimeMs}]\u200B`;
-  const bodyWithFootprint = `${resolvedMsg} ${footprint}`;
-  const finalText = mentions ? `${mentions} ${bodyWithFootprint}` : bodyWithFootprint;
+  const finalText = mentions ? `${mentions} ${resolvedMsg}` : resolvedMsg;
+  // Backward-compatible footprint token kept strictly for legacy Oracle message matching (not appended to outgoing text)
+  const legacyFootprint = `\u200B[rid:${reminder.id}:${scheduledTimeMs}]\u200B`;
 
   // 9. Oracle Check (Pre-flight check or Reconciliation flow)
-  const preCheck = await verifyMessageSentInChannel(channel, finalText, 60_000, footprint);
+  const preCheck = await verifyMessageSentInChannel(
+    channel,
+    isReconciliation ? finalText : null,
+    isReconciliation ? 15 * 60_000 : 60_000,
+    legacyFootprint
+  );
   if (preCheck.status === 'VERIFIED_SENT') {
     console.log(`[reminder] Oracle detected message already delivered for ${reminder.id}. Skipping duplicate send.`);
     terminalOutcome = 'dispatched';
@@ -1083,10 +1091,9 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
             .setColor(0x5865F2)
             .setImage(`attachment://${filename}`);
 
-          const intervalLabel = reminder.repeat && reminder.repeat !== 'none'
-            ? `Lặp lại: ${reminder.repeat}`
-            : 'Nhắc nhở một lần';
-          embed.setFooter({ text: `⏰ ${intervalLabel}` });
+          if (reminder.repeat && reminder.repeat !== 'none') {
+            embed.setFooter({ text: `⏰ Lặp lại: ${reminder.repeat}` });
+          }
 
           sendPayload = {
             content: finalText,
@@ -1104,10 +1111,9 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
         .setColor(0x5865F2)
         .setImage(cleanImageUrl);
 
-      const intervalLabel = reminder.repeat && reminder.repeat !== 'none'
-        ? `Lặp lại: ${reminder.repeat}`
-        : 'Nhắc nhở một lần';
-      embed.setFooter({ text: `⏰ ${intervalLabel}` });
+      if (reminder.repeat && reminder.repeat !== 'none') {
+        embed.setFooter({ text: `⏰ Lặp lại: ${reminder.repeat}` });
+      }
 
       sendPayload = {
         content: finalText,
@@ -1140,7 +1146,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
       console.log(`[reminder] ✅ Sent reminder "${reminder.message}" to #${channel.name} (${reminder.channelId}) in guild ${guild.name}${cleanImageUrl ? ' [with image]' : ''}`);
     } catch (sendErr) {
       console.warn(`[reminder] Discord send error for ${reminder.id}: ${sendErr.message}. Checking channel oracle...`);
-      const oracle = await verifyMessageSentInChannel(channel, finalText, 60_000, footprint);
+      const oracle = await verifyMessageSentInChannel(channel, finalText, 60_000, legacyFootprint);
       if (oracle.status === 'VERIFIED_SENT') {
         console.log(`[reminder] Oracle verified message was posted on Discord for ${reminder.id}.`);
         terminalOutcome = 'dispatched';

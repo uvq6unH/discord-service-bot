@@ -1694,9 +1694,9 @@ describe('Pre-Staging Verification: Interleaving Invariants (User Review A-F)', 
     // Both distinct reminder IDs must each be delivered exactly once!
     expect(mockChannel.send).toHaveBeenCalledTimes(2);
 
-    const sentFootprints = mockChannel.send.mock.calls.map(c => c[0]);
-    expect(sentFootprints.some(msg => msg.includes('rem_pre_E_alpha'))).toBe(true);
-    expect(sentFootprints.some(msg => msg.includes('rem_pre_E_beta'))).toBe(true);
+    const sentMessagesText = mockChannel.send.mock.calls.map(c => c[0]);
+    expect(sentMessagesText).toEqual(['Legitimate duplicate text message', 'Legitimate duplicate text message']);
+    expect(sentMessagesText.every(msg => !msg.includes('[rid:'))).toBe(true);
   });
 
   it('Test F: Redis claim/transition operations time out after server executes them; code reconciles state via read-back rather than assuming failure', async () => {

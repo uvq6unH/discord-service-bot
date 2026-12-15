@@ -516,9 +516,12 @@ describe('Upstash Reminder Images Feature', () => {
       await reminderTick(mockClient, configStore);
 
       expect(sentPayloads).toHaveLength(1);
+      expect(sentPayloads[0].content).toBe('Time to raid!');
+      expect(sentPayloads[0].content).not.toContain('[rid:');
       expect(sentPayloads[0].files).toHaveLength(1);
       expect(sentPayloads[0].files[0].name).toBe('reminder-banner.png');
       expect(sentPayloads[0].embeds[0].data.image.url).toBe('attachment://reminder-banner.png');
+      expect(sentPayloads[0].embeds[0].data.footer).toBeUndefined();
     });
 
     it('falls back to text-only if redis-img key was deleted before firing', async () => {
