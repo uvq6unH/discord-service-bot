@@ -244,8 +244,13 @@ function normalizeCounters(items, currentCounters = []) {
           : (existing?.currentGoalIndex || 0),
         roleId: normalizeSnowflakeId(item.roleId || existing?.roleId),
         enabled: item.enabled !== false,
-        channelId: normalizeSnowflakeId(item.channelId || existing?.channelId) || null,
-        staticValue: typeof item.staticValue === 'number' ? item.staticValue : (existing?.staticValue ?? 0)
+        channelId: item.channelId === null
+          ? null
+          : (normalizeSnowflakeId(item.channelId || existing?.channelId) || null),
+        staticValue: typeof item.staticValue === 'number' ? item.staticValue : (existing?.staticValue ?? 0),
+        lastSyncError: (item.lastSyncError !== undefined
+          ? String(item.lastSyncError ?? '')
+          : String(existing?.lastSyncError ?? '')).trim().slice(0, 200),
       };
     })
     .slice(0, 30);

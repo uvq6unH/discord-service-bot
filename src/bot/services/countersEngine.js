@@ -7,15 +7,12 @@ export const channelRenameCooldowns = new Map();
  * Standardizes retry_after units from Discord API or Discord.js into milliseconds.
  */
 export function extractRetryAfterMs(err) {
-  // 1. Raw Discord REST HTTP JSON body: retry_after (seconds)
   if (typeof err?.rawError?.retry_after === 'number') {
     return Math.max(1000, Math.ceil(err.rawError.retry_after * 1000));
   }
-  // 2. Discord.js internal retryAfter property
   if (typeof err?.retryAfter === 'number') {
     return Math.max(1000, err.retryAfter > 1000 ? Math.ceil(err.retryAfter) : Math.ceil(err.retryAfter * 1000));
   }
-  // 3. HTTP response headers: 'retry-after' header (seconds or RFC 7231)
   const headerRetryAfter = err?.response?.headers?.get?.('retry-after') ?? err?.headers?.['retry-after'];
   if (headerRetryAfter) {
     const parsedSec = parseFloat(headerRetryAfter);
@@ -26,7 +23,6 @@ export function extractRetryAfterMs(err) {
   if (typeof err?.data?.retry_after === 'number') {
     return Math.max(1000, Math.ceil(err.data.retry_after * 1000));
   }
-  // 4. Fallback backoff window if Discord omitted explicit retry-after (5 minutes = 300,000 ms)
   return 300_000;
 }
 
@@ -58,10 +54,22 @@ export function handleChannelRenameError(err, channelId, redis = null) {
   return null;
 }
 
+export async function readGuildCacheMeta(redis, guildId) {
+  if (!redis || !guildId) return null;
+  try {
+    const rawMeta = await redis.get(`guild_cache:${guildId}`).catch(() => null);
+    if (!rawMeta) return null;
+    const parsed = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Calculates current statistic count for a specific counter type in a guild.
  */
-export async function calculateCounterStat(guild, counter, redis = null, guildId = null) {
+export async function calculateCounterStat(guild, counter, redis = null, guildId = null, cachedMeta = null) {
   const targetGuildId = guild?.id || guildId;
   const type = counter.type;
   const roleId = counter.roleId;
@@ -117,29 +125,27 @@ export async function calculateCounterStat(guild, counter, redis = null, guildId
     }
   }
 
-  // Fallback if guild is null (read-only from Redis cache)
-  if (redis && targetGuildId) {
-    try {
-      const rawMeta = await redis.get(`guild_cache:${targetGuildId}`).catch(() => null);
-      if (rawMeta) {
-        const meta = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
-        const channels = Array.isArray(meta.channels) ? meta.channels : [];
-        switch (type) {
-          case 'members': return meta.memberCount || 0;
-          case 'roles': return meta.roleCount ?? meta.roles?.length ?? 0;
-          case 'channels': return meta.channelCount ?? channels.length ?? 0;
-          case 'textChannels': return channels.filter(c => c.type === ChannelType.GuildText || c.type === 0).length;
-          case 'voiceChannels': return channels.filter(c => c.type === ChannelType.GuildVoice || c.type === 2).length;
-          case 'categoryChannels': return channels.filter(c => c.type === ChannelType.GuildCategory || c.type === 4).length;
-          case 'announcementChannels': return channels.filter(c => c.type === ChannelType.GuildNews || c.type === ChannelType.GuildAnnouncement || c.type === 5).length;
-          case 'stageChannels': return channels.filter(c => c.type === ChannelType.GuildStageVoice || c.type === 13).length;
-          case 'nitroBoosts': return meta.premiumSubscriptionCount || 0;
-          case 'nitroBoostTier': return meta.premiumTier || 0;
-          case 'static': return counter.staticValue ?? 0;
-          default: return meta.memberCount || 0;
-        }
-      }
-    } catch {}
+  // Fallback if guild is null (read-only from Redis cache in Split Mode)
+  const meta = cachedMeta || await readGuildCacheMeta(redis, targetGuildId);
+  if (meta) {
+    const channels = Array.isArray(meta.channels) ? meta.channels : [];
+    switch (type) {
+      case 'members': return meta.memberCount || 0;
+      case 'users': return typeof meta.humanCount === 'number' ? meta.humanCount : (meta.memberCount || 0);
+      case 'bots': return typeof meta.botCount === 'number' ? meta.botCount : 0;
+      case 'roles': return meta.roleCount ?? meta.roles?.length ?? 0;
+      case 'channels': return meta.channelCount ?? channels.length ?? 0;
+      case 'textChannels': return channels.filter(c => c.type === ChannelType.GuildText || c.type === 0).length;
+      case 'voiceChannels': return channels.filter(c => c.type === ChannelType.GuildVoice || c.type === 2).length;
+      case 'categoryChannels': return channels.filter(c => c.type === ChannelType.GuildCategory || c.type === 4).length;
+      case 'announcementChannels': return channels.filter(c => c.type === ChannelType.GuildNews || c.type === ChannelType.GuildAnnouncement || c.type === 5).length;
+      case 'stageChannels': return channels.filter(c => c.type === ChannelType.GuildStageVoice || c.type === 13).length;
+      case 'emojis': return typeof meta.emojiCount === 'number' ? meta.emojiCount : 0;
+      case 'nitroBoosts': return meta.premiumSubscriptionCount || 0;
+      case 'nitroBoostTier': return meta.premiumTier || 0;
+      case 'static': return counter.staticValue ?? 0;
+      default: return meta.memberCount || 0;
+    }
   }
 
   return 0;
@@ -180,7 +186,7 @@ export function generateCounterChannelName(counter, currentCount, targetGoal = n
   const formattedCount = formatCountNumber(currentCount);
   const formattedGoal = targetGoal !== null ? formatCountNumber(targetGoal) : '';
 
-  let resultName = template
+  const resultName = template
     .replace(/\{count\}/gi, formattedCount)
     .replace(/\{goal\}/gi, formattedGoal);
 
@@ -189,12 +195,16 @@ export function generateCounterChannelName(counter, currentCount, targetGoal = n
 
 /**
  * Computes live calculated stats for a counter (read-only, no Discord mutations).
+ * Works in both Bot process (live guild) and Dashboard Split Mode (guild_cache:<guildId>).
  */
-export async function enrichCounterWithLiveStats(guild, counter, redis = null, guildId = null) {
+export async function enrichCounterWithLiveStats(guild, counter, redis = null, guildId = null, cachedMeta = null) {
   if (!counter) return counter;
   const targetGuildId = guild?.id || guildId;
+  const meta = !guild && redis && targetGuildId
+    ? (cachedMeta || await readGuildCacheMeta(redis, targetGuildId))
+    : cachedMeta;
 
-  const rawCount = await calculateCounterStat(guild, counter, redis, targetGuildId);
+  const rawCount = await calculateCounterStat(guild, counter, redis, targetGuildId, meta);
   let targetGoal = null;
 
   if (counter.isGoal) {
@@ -208,6 +218,9 @@ export async function enrichCounterWithLiveStats(guild, counter, redis = null, g
   if (guild && counter.channelId) {
     const ch = guild.channels.cache.get(counter.channelId) || await guild.channels.fetch(counter.channelId).catch(() => null);
     channelExists = Boolean(ch);
+  } else if (meta && counter.channelId) {
+    channelExists = Array.isArray(meta.channels) &&
+      meta.channels.some((c) => c && String(c.id) === String(counter.channelId));
   }
 
   return {
@@ -217,12 +230,36 @@ export async function enrichCounterWithLiveStats(guild, counter, redis = null, g
     targetGoal,
     formattedGoal: targetGoal !== null ? formatCountNumber(targetGoal) : null,
     evaluatedName,
-    channelExists
+    channelExists,
+    lastSyncError: String(counter.lastSyncError ?? ''),
   };
 }
 
+async function persistCounterPatch(guildId, counter, patch, configStore) {
+  if (!configStore || !guildId || !counter?.id) return;
+  if (typeof configStore.upsertCounter === 'function') {
+    await configStore.upsertCounter(guildId, {
+      counter: {
+        id: counter.id,
+        type: counter.type,
+        ...patch,
+      },
+      // Do not implicitly flip countersEnabled when persisting bot sync metadata
+      countersEnabled: undefined,
+    }).catch(() => null);
+    return;
+  }
+
+  const latestConfig = await configStore.getGuildConfig(guildId, { fresh: true }).catch(() => null);
+  if (!latestConfig) return;
+  const updatedCounters = (latestConfig.counters || []).map((c) =>
+    c.id === counter.id ? { ...c, ...patch } : c
+  );
+  await configStore.updateGuildConfig(guildId, { counters: updatedCounters }).catch(() => null);
+}
+
 /**
- * Creates a single counter voice channel on Discord.
+ * Creates (or updates if channelId still exists) a single counter voice channel on Discord.
  * Returns { success, channelId, name } or { success: false, error }.
  */
 export async function createCounterChannel(guild, counter, configStore) {
@@ -240,12 +277,12 @@ export async function createCounterChannel(guild, counter, configStore) {
     }
 
     const expectedName = generateCounterChannelName(counter, rawCount, targetGoal);
+    const redis = configStore?._redis ?? null;
 
-    // If channel already exists, just rename it
+    // If channel already exists on Discord, rename if needed and clear stale errors
     if (counter.channelId) {
       const existing = guild.channels.cache.get(counter.channelId) || await guild.channels.fetch(counter.channelId).catch(() => null);
       if (existing) {
-        const redis = configStore?._redis;
         const underCooldown = await isChannelRenameUnderCooldown(existing.id, redis);
         if (underCooldown) {
           console.log(`[countersEngine] Channel #${existing.id} is under cluster rate limit backoff. Skipping rename.`);
@@ -254,21 +291,25 @@ export async function createCounterChannel(guild, counter, configStore) {
         if (existing.name !== expectedName) {
           await existing.setName(expectedName).catch(err => handleChannelRenameError(err, existing.id, redis));
         }
+        if (counter.lastSyncError || newGoalIndex !== counter.currentGoalIndex) {
+          await persistCounterPatch(guild.id, counter, {
+            lastSyncError: '',
+            ...(newGoalIndex !== counter.currentGoalIndex ? { currentGoalIndex: newGoalIndex } : {}),
+          }, configStore);
+        }
         return { success: true, channelId: existing.id, name: expectedName, count: rawCount, targetGoal };
       }
     }
 
     // Find or create the category
-    const config = configStore ? await configStore.getGuildConfig(guild.id).catch(() => ({})) : {};
+    const config = configStore ? await configStore.getGuildConfig(guild.id, { fresh: true }).catch(() => ({})) : {};
     let category = null;
 
-    // Try stored category
     if (config.counterCategoryId) {
       category = await guild.channels.fetch(config.counterCategoryId).catch(() => null);
       if (category && category.type !== ChannelType.GuildCategory) category = null;
     }
 
-    // Search existing categories
     if (!category) {
       let fetched;
       try { fetched = await guild.channels.fetch(); } catch { fetched = guild.channels.cache; }
@@ -277,7 +318,6 @@ export async function createCounterChannel(guild, counter, configStore) {
       ) || null;
     }
 
-    // Create category only when explicitly creating a counter channel
     if (!category) {
       category = await guild.channels.create({
         name: '\uD83D\uDCCA Server Stats',
@@ -285,12 +325,10 @@ export async function createCounterChannel(guild, counter, configStore) {
       }).catch(() => null);
     }
 
-    // Save category ID
-    if (category && configStore) {
+    if (category && configStore && config.counterCategoryId !== category.id) {
       await configStore.updateGuildConfig(guild.id, { counterCategoryId: category.id }).catch(() => null);
     }
 
-    // Create voice channel
     const everyoneRoleId = guild.roles?.everyone?.id || guild.id;
     let channel = null;
 
@@ -323,25 +361,25 @@ export async function createCounterChannel(guild, counter, configStore) {
             type: ChannelType.GuildVoice
           });
         } catch (err3) {
-          console.error(`[countersEngine] CRITICAL: Channel creation failed for counter ${counter.id}:`, err3.message);
-          return { success: false, error: err3.message };
+          const errMsg = err3?.message || 'Channel creation failed';
+          console.error(`[countersEngine] CRITICAL: Channel creation failed for counter ${counter.id}:`, errMsg);
+          await persistCounterPatch(guild.id, counter, { channelId: null, lastSyncError: errMsg }, configStore);
+          return { success: false, error: errMsg };
         }
       }
     }
 
-    if (!channel) return { success: false, error: 'Channel creation returned null' };
-
-    // Save channelId to config
-    if (configStore) {
-      const latestConfig = await configStore.getGuildConfig(guild.id);
-      const updatedCounters = (latestConfig.counters || []).map(c => {
-        if (c.id === counter.id) {
-          return { ...c, channelId: channel.id, currentGoalIndex: newGoalIndex };
-        }
-        return c;
-      });
-      await configStore.updateGuildConfig(guild.id, { counters: updatedCounters });
+    if (!channel) {
+      const errMsg = 'Channel creation returned null';
+      await persistCounterPatch(guild.id, counter, { channelId: null, lastSyncError: errMsg }, configStore);
+      return { success: false, error: errMsg };
     }
+
+    await persistCounterPatch(guild.id, counter, {
+      channelId: channel.id,
+      currentGoalIndex: newGoalIndex,
+      lastSyncError: '',
+    }, configStore);
 
     console.log(`[countersEngine] Created counter channel "${channel.name}" (${channel.id})`);
 
@@ -353,8 +391,10 @@ export async function createCounterChannel(guild, counter, configStore) {
       targetGoal
     };
   } catch (err) {
+    const errMsg = err?.message || 'Unknown error';
     console.error(`[countersEngine] Error creating counter channel ${counter.id}:`, err);
-    return { success: false, error: err.message || 'Unknown error' };
+    await persistCounterPatch(guild.id, counter, { lastSyncError: errMsg }, configStore);
+    return { success: false, error: errMsg };
   }
 }
 
@@ -375,13 +415,102 @@ export async function deleteCounterChannel(guild, channelId) {
 }
 
 /**
+ * Full reconciliation for a guild's counters:
+ * - Creates channels for pending counters (!channelId) or counters whose channel was manually deleted on Discord
+ * - Renames existing channels when counts, goals, or templates changed
+ * - Persists goal index advances and sync error diagnostics
+ */
+export async function syncGuildCounters(guild, configStore, redis = null) {
+  if (!guild || !configStore) return { created: 0, updated: 0, failed: 0, errors: [] };
+
+  const config = await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false }).catch(() => null);
+  if (!config || config.countersEnabled === false) {
+    return { created: 0, updated: 0, failed: 0, errors: [] };
+  }
+
+  const countersList = Array.isArray(config.counters) ? config.counters : [];
+  const enabledCounters = countersList.filter((c) => c && c.enabled !== false);
+  if (enabledCounters.length === 0) {
+    return { created: 0, updated: 0, failed: 0, errors: [] };
+  }
+
+  await guild.channels.fetch().catch(() => null);
+
+  let created = 0;
+  let updated = 0;
+  let failed = 0;
+  const errors = [];
+  const activeRedis = redis ?? configStore?._redis ?? null;
+
+  for (const counter of enabledCounters) {
+    try {
+      const existing = counter.channelId
+        ? (guild.channels.cache.get(counter.channelId) || await guild.channels.fetch(counter.channelId).catch(() => null))
+        : null;
+
+      if (!existing?.id) {
+        const res = await createCounterChannel(guild, { ...counter, channelId: null }, configStore);
+        if (res?.success) {
+          created++;
+        } else {
+          failed++;
+          errors.push({ id: counter.id, error: res?.error || 'CREATE_FAILED' });
+        }
+        continue;
+      }
+
+      const rawCount = await calculateCounterStat(guild, counter);
+      let targetGoal = null;
+      let newGoalIndex = counter.currentGoalIndex || 0;
+      if (counter.isGoal) {
+        const goalRes = resolveGoalMilestone(counter, rawCount);
+        targetGoal = goalRes.targetGoal;
+        newGoalIndex = goalRes.updatedIndex;
+      }
+
+      const expectedName = generateCounterChannelName(counter, rawCount, targetGoal);
+      const underCooldown = await isChannelRenameUnderCooldown(existing.id, activeRedis);
+      let renameFailedMsg = '';
+
+      if (!underCooldown && existing.name !== expectedName) {
+        try {
+          await existing.setName(expectedName);
+          updated++;
+        } catch (renameErr) {
+          handleChannelRenameError(renameErr, existing.id, activeRedis);
+          renameFailedMsg = renameErr?.message || 'RENAME_FAILED';
+        }
+      }
+
+      const goalChanged = Boolean(counter.isGoal && newGoalIndex !== (counter.currentGoalIndex || 0));
+      if (renameFailedMsg) {
+        await persistCounterPatch(guild.id, counter, { lastSyncError: renameFailedMsg }, configStore);
+      } else if (goalChanged || counter.lastSyncError) {
+        await persistCounterPatch(guild.id, counter, {
+          ...(goalChanged ? { currentGoalIndex: newGoalIndex } : {}),
+          ...(counter.lastSyncError ? { lastSyncError: '' } : {}),
+        }, configStore);
+      }
+    } catch (err) {
+      failed++;
+      const msg = err?.message || 'SYNC_ERROR';
+      errors.push({ id: counter.id, error: msg });
+      console.warn(`[countersEngine] Error syncing counter ${counter.id}:`, msg);
+      await persistCounterPatch(guild.id, counter, { lastSyncError: msg }, configStore);
+    }
+  }
+
+  return { created, updated, failed, errors };
+}
+
+/**
  * Updates all existing counter channel names with current stats.
  * Only renames channels that already exist. Does NOT create or delete anything.
  */
 export async function refreshCounterNames(guild, configStore) {
   if (!guild || !configStore) return [];
 
-  const config = await configStore.getGuildConfig(guild.id);
+  const config = await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false });
   if (config.countersEnabled === false) return [];
 
   const countersList = Array.isArray(config.counters) ? config.counters : [];
@@ -396,9 +525,11 @@ export async function refreshCounterNames(guild, configStore) {
 
       const rawCount = await calculateCounterStat(guild, counter);
       let targetGoal = null;
+      let newGoalIndex = counter.currentGoalIndex || 0;
       if (counter.isGoal) {
         const goalRes = resolveGoalMilestone(counter, rawCount);
         targetGoal = goalRes.targetGoal;
+        newGoalIndex = goalRes.updatedIndex;
       }
 
       const expectedName = generateCounterChannelName(counter, rawCount, targetGoal);
@@ -413,6 +544,9 @@ export async function refreshCounterNames(guild, configStore) {
         await ch.setName(expectedName).catch(err => handleChannelRenameError(err, ch.id, redis));
         results.push({ id: counter.id, name: expectedName, count: rawCount });
       }
+      if (counter.isGoal && newGoalIndex !== (counter.currentGoalIndex || 0)) {
+        await persistCounterPatch(guild.id, counter, { currentGoalIndex: newGoalIndex }, configStore);
+      }
     } catch (err) {
       console.warn(`[countersEngine] Error refreshing counter ${counter.id}:`, err.message);
     }
@@ -422,22 +556,41 @@ export async function refreshCounterNames(guild, configStore) {
 }
 
 /**
- * Background name-refresh loop (every 30 min). Only renames, never creates/deletes.
+ * Background reconciliation & refresh loop (every 30 min).
+ * Creates pending/deleted counter channels and updates live stats.
  */
-export function startCounterRefreshLoop(client, configStore, intervalMs = 30 * 60 * 1000) {
+export function startCounterRefreshLoop(
+  client,
+  configStore,
+  intervalMs = 30 * 60 * 1000,
+  redis = null,
+  onGuildMutated = null
+) {
   if (!client || !configStore) return;
 
-  console.log('[countersEngine] Counter name-refresh loop started (every 30 min, rename only).');
+  console.log('[countersEngine] Counter sync & refresh loop started (every 30 min).');
 
-  const timer = setInterval(async () => {
+  const runPass = async () => {
     try {
       for (const [, guild] of client.guilds.cache) {
-        await refreshCounterNames(guild, configStore).catch(() => null);
+        const res = await syncGuildCounters(guild, configStore, redis).catch(() => null);
+        if (res?.created > 0 && typeof onGuildMutated === 'function') {
+          await onGuildMutated(guild).catch(() => null);
+        }
       }
     } catch (err) {
-      console.error('[countersEngine] Error in name-refresh loop:', err.message);
+      console.error('[countersEngine] Error in counter sync loop:', err.message);
     }
-  }, intervalMs);
+  };
+
+  if (client.guilds?.cache?.size > 0) {
+    const startupTimer = setTimeout(() => {
+      runPass().catch(() => null);
+    }, 10_000);
+    startupTimer.unref?.();
+  }
+
+  const timer = setInterval(runPass, intervalMs);
   timer.unref();
   return timer;
 }

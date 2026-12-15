@@ -435,14 +435,20 @@ export function registerGuildOperationsRoutes(app, deps) {
   // Counters Plugin REST Endpoints
   app.get('/api/guilds/:guildId/counters', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const { enrichCounterWithLiveStats } = await import('../bot/services/countersEngine.js');
-      const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
+      const { enrichCounterWithLiveStats, readGuildCacheMeta } = await import('../bot/services/countersEngine.js');
+      const [config, cachedMeta] = await Promise.all([
+        configStore.getGuildConfig(req.guildId, { fresh: true }),
+        readGuildCacheMeta(redis, req.guildId),
+      ]);
       const rawCounters = config.counters || [];
-      const enrichedCounters = await Promise.all(rawCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
+      const enrichedCounters = await Promise.all(
+        rawCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId, cachedMeta))
+      );
 
       return res.json({
         success: true,
         countersEnabled: config.countersEnabled !== false,
+        configVersion: config.configVersion,
         counters: enrichedCounters
       });
     } catch (err) {
@@ -531,11 +537,16 @@ export function registerGuildOperationsRoutes(app, deps) {
         });
       }
 
-      const { enrichCounterWithLiveStats } = await import('../bot/services/countersEngine.js');
+      const { enrichCounterWithLiveStats, readGuildCacheMeta } = await import('../bot/services/countersEngine.js');
 
       let queued = false;
       let queueWarning = null;
-      if (redis && latestConfig.countersEnabled !== false && (mode === 'default' || counterObj)) {
+      const shouldEnqueueSync = Boolean(
+        redis &&
+        latestConfig.countersEnabled !== false &&
+        (mode === 'default' || (counterObj && counterObj.enabled !== false) || countersEnabled === true)
+      );
+      if (shouldEnqueueSync) {
         try {
           await pushEventQueue(redis, {
             type: 'create_counter_channels',
@@ -549,13 +560,17 @@ export function registerGuildOperationsRoutes(app, deps) {
         }
       }
 
-      const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
+      const cachedMeta = await readGuildCacheMeta(redis, req.guildId);
+      const enrichedCounters = await Promise.all(
+        (latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId, cachedMeta))
+      );
 
       return res.status(queued ? 202 : 200).json({
         success: true,
         queued,
         ...(queueWarning ? { warning: queueWarning } : {}),
         countersEnabled: latestConfig.countersEnabled !== false,
+        configVersion: latestConfig.configVersion,
         counters: enrichedCounters
       });
     } catch (err) {
@@ -572,15 +587,18 @@ export function registerGuildOperationsRoutes(app, deps) {
 
       let targetCounter = null;
       let updatedCounters = [];
+      let configVersion;
       if (typeof configStore.deleteCounter === 'function') {
         const resDel = await configStore.deleteCounter(req.guildId, counterId);
         targetCounter = resDel.deletedCounter;
         updatedCounters = resDel.counters || [];
+        configVersion = resDel.configVersion ?? resDel.config?.configVersion;
       } else {
         const config = await configStore.getGuildConfig(req.guildId, { fresh: true });
         targetCounter = (config.counters || []).find(c => c.id === counterId) ?? null;
         updatedCounters = (config.counters || []).filter(c => c.id !== counterId);
-        await configStore.updateGuildConfig(req.guildId, { counters: updatedCounters });
+        const updated = await configStore.updateGuildConfig(req.guildId, { counters: updatedCounters });
+        configVersion = updated?.configVersion;
       }
 
       if (redis) {
@@ -606,10 +624,11 @@ export function registerGuildOperationsRoutes(app, deps) {
         }
       }
 
-      const { enrichCounterWithLiveStats } = await import('../bot/services/countersEngine.js');
-      const enrichedCounters = await Promise.all(updatedCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
+      const { enrichCounterWithLiveStats, readGuildCacheMeta } = await import('../bot/services/countersEngine.js');
+      const cachedMeta = await readGuildCacheMeta(redis, req.guildId);
+      const enrichedCounters = await Promise.all(updatedCounters.map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId, cachedMeta)));
 
-      return res.json({ success: true, channelDeleteQueued, counters: enrichedCounters });
+      return res.json({ success: true, channelDeleteQueued, configVersion, counters: enrichedCounters });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }
@@ -617,7 +636,7 @@ export function registerGuildOperationsRoutes(app, deps) {
 
   app.post('/api/guilds/:guildId/counters/sync', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
-      const { enrichCounterWithLiveStats } = await import('../bot/services/countersEngine.js');
+      const { enrichCounterWithLiveStats, readGuildCacheMeta } = await import('../bot/services/countersEngine.js');
 
       if (!redis) {
         return res.status(503).json({ error: 'Redis event queue is not configured.' });
@@ -640,12 +659,18 @@ export function registerGuildOperationsRoutes(app, deps) {
         details: { guildId: req.guildId }
       });
 
-      const latestConfig = await configStore.getGuildConfig(req.guildId, { fresh: true });
-      const enrichedCounters = await Promise.all((latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId)));
+      const [latestConfig, cachedMeta] = await Promise.all([
+        configStore.getGuildConfig(req.guildId, { fresh: true }),
+        readGuildCacheMeta(redis, req.guildId),
+      ]);
+      const enrichedCounters = await Promise.all(
+        (latestConfig.counters || []).map(c => enrichCounterWithLiveStats(null, c, redis, req.guildId, cachedMeta))
+      );
 
       return res.status(202).json({
         success: true,
         queued: true,
+        configVersion: latestConfig.configVersion,
         counters: enrichedCounters,
         message: `Đã gửi yêu cầu tạo/cập nhật ${enrichedCounters.length} kênh Counter.`
       });

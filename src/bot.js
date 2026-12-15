@@ -178,6 +178,12 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
       }))
       .sort((a, b) => b.rawPosition - a.rawPosition);
 
+    const cachedMembers = [...(guild.members?.cache?.values?.() || [])];
+    const hasFullMembers = cachedMembers.length > 0 && cachedMembers.length >= (guild.memberCount || 0);
+    const humanCount = hasFullMembers ? cachedMembers.filter((m) => !m.user?.bot).length : undefined;
+    const botCount = hasFullMembers ? cachedMembers.filter((m) => m.user?.bot).length : undefined;
+    const emojiCount = guild.emojis?.cache ? guild.emojis.cache.size : undefined;
+
     // Key 1: meta — kích thước nhỏ, dùng cho /api/guild-data
     const metaPayload = JSON.stringify({
       name:        guild.name,
@@ -185,6 +191,8 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
       channels,
       roles,
       memberCount: guild.memberCount,
+      ...(humanCount !== undefined ? { humanCount, botCount } : {}),
+      ...(emojiCount !== undefined ? { emojiCount } : {}),
       ownerId:     guild.ownerId,
       premiumSubscriptionCount: guild.premiumSubscriptionCount ?? 0,
       premiumTier: guild.premiumTier ?? 0,
@@ -563,7 +571,13 @@ export function createBot(configStore, stateStore, redis = null) {
         startReminderWorker(readyClient, configStore);
         const esportsHandle = startEsportsWorker(readyClient, configStore, redis);
         if (esportsHandle) cleanupCallbacks.add(() => clearInterval(esportsHandle));
-        const counterHandle = startCounterRefreshLoop(readyClient, configStore);
+        const counterHandle = startCounterRefreshLoop(
+          readyClient,
+          configStore,
+          30 * 60 * 1000,
+          redis,
+          (guild) => writeGuildMetaCache(guild, redis)
+        );
         if (counterHandle) cleanupCallbacks.add(() => clearInterval(counterHandle));
         const stopQueue = _startEventQueueWorker(readyClient, configStore, redis);
         if (typeof stopQueue === 'function') cleanupCallbacks.add(stopQueue);
@@ -1111,21 +1125,12 @@ function _startEventQueueWorker(client, configStore, redis) {
       if (!guildId) return;
       const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
       if (guild) {
-        try { await guild.channels.fetch(); } catch {}
-        const { createCounterChannel } = await import('./bot/services/countersEngine.js');
-        const config = await configStore.getGuildConfig(guildId);
-        const counters = Array.isArray(config.counters) ? config.counters : [];
-        let created = 0;
-        for (const counter of counters) {
-          if (!counter.channelId && counter.enabled !== false) {
-            const res = await createCounterChannel(guild, counter, configStore).catch(() => null);
-            if (res?.success) created++;
-          }
-        }
+        const { syncGuildCounters } = await import('./bot/services/countersEngine.js');
+        const res = await syncGuildCounters(guild, configStore, redis);
         await writeGuildCache(guild, redis).catch(() => null);
-        console.log(`[event-queue] Created ${created} counter channel(s) for guild ${guildId}`);
+        console.log(`[event-queue] Counters synced for guild ${guildId}: created=${res.created}, updated=${res.updated}, failed=${res.failed}`);
       } else {
-        console.warn(`[event-queue] Could not fetch guild ${guildId} for counter creation`);
+        console.warn(`[event-queue] Could not fetch guild ${guildId} for counter sync`);
       }
     } else if (type === 'delete_counter_channel') {
       if (!guildId || !job.channelId) return;
@@ -1306,7 +1311,7 @@ function _startEventQueueWorker(client, configStore, redis) {
     }
   };
 
-  const SLOW_POLL_MS = 30_000;  // 30s idle poll (~2.88k LPOP/day)
+  const SLOW_POLL_MS = 15_000;  // 15s idle poll for faster Dashboard IPC response
   const FAST_POLL_MS = 2_000;   // 2s burst poll for 30s after activity
   let lastActiveAt = 0;
 

@@ -1,5 +1,5 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { createCounterChannel, refreshCounterNames, calculateCounterStat, formatCountNumber } from '../../services/countersEngine.js';
+import { createCounterChannel, syncGuildCounters, calculateCounterStat, formatCountNumber } from '../../services/countersEngine.js';
 
 export async function handleCountersCommand(ctx) {
   const { command, reply, args, source, guild, actorMember, configStore, isInteraction } = ctx;
@@ -25,21 +25,15 @@ export async function handleCountersCommand(ctx) {
     try {
       // /counter sync — create missing channels + refresh names
       if (sub === 'sync') {
-        const config = await store.getGuildConfig(guild.id);
-        const counters = config.counters || [];
-        let created = 0;
-        for (const c of counters) {
-          if (!c.channelId && c.enabled !== false) {
-            const res = await createCounterChannel(guild, c, store).catch(() => null);
-            if (res?.success) created++;
-          }
-        }
-        await refreshCounterNames(guild, store).catch(() => null);
+        const res = await syncGuildCounters(guild, store, store?._redis ?? null);
+        const errNote = res.failed > 0
+          ? `\n⚠️ Lỗi (${res.failed}): ${res.errors.map(e => e.error).join('; ')}`
+          : '';
 
         const embed = new EmbedBuilder()
           .setTitle('📊 Counters Sync')
-          .setDescription(`Đã tạo **${created}** kênh mới và cập nhật tên tất cả kênh Counter.`)
-          .setColor(0x00FF88)
+          .setDescription(`Đã tạo **${res.created}** kênh mới và cập nhật **${res.updated}** kênh Counter.${errNote}`)
+          .setColor(res.failed > 0 ? 0xFFAA00 : 0x00FF88)
           .setTimestamp();
         return reply({ embeds: [embed] });
       }

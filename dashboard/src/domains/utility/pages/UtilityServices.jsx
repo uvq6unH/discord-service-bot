@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
@@ -9,7 +9,7 @@ import { useCommands } from '../../core/hooks/useCommands.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { apiFetch } from '../../../api.js';
-import { Wrench, Mic, Languages, BellRing, BarChart3, Plus, Trash2, Flame, Check, AlertTriangle } from 'lucide-react';
+import { Wrench, Mic, Languages, BellRing, BarChart3, Plus, Trash2, Flame, Check, AlertTriangle, RefreshCw } from 'lucide-react';
 
 const UTILITY_TYPES = ['translate', 'duolingo'];
 
@@ -218,10 +218,28 @@ const TEMPLATE_PRESETS = {
   static: '📌 Stat: {count}'
 };
 
+function stripEnrichedCounterFields(list) {
+  return (Array.isArray(list) ? list : []).map((c) => {
+    const {
+      liveCount: _liveCount,
+      formattedCount: _formattedCount,
+      targetGoal: _targetGoal,
+      formattedGoal: _formattedGoal,
+      evaluatedName: _evaluatedName,
+      channelExists: _channelExists,
+      ...persisted
+    } = c || {};
+    return persisted;
+  });
+}
+
 function CountersManager({ guildId, roles = [], onSyncConfig }) {
   const { t } = useLanguage();
   const [counters, setCounters] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [statusNotice, setStatusNotice] = useState(null);
+  const pollTimerRef = useRef(null);
 
   // Form state
   const [type, setType] = useState('members');
@@ -230,30 +248,103 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
   const [goalsStr, setGoalsStr] = useState('100, 250, 500, 1000');
   const [roleId, setRoleId] = useState('');
 
-  const syncState = (list) => {
-    setCounters(list);
-    if (onSyncConfig) {
-      onSyncConfig({ counters: list });
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
   };
 
-  const loadCounters = async () => {
+  const syncState = (list, configVersion) => {
+    setCounters(list);
+    if (onSyncConfig) {
+      onSyncConfig({
+        counters: stripEnrichedCounterFields(list),
+        ...(Number.isInteger(Number(configVersion)) ? { configVersion: Number(configVersion) } : {}),
+      });
+    }
+  };
+
+  const evaluatePending = (list) =>
+    (Array.isArray(list) ? list : []).some((c) => c && c.enabled !== false && !c.channelExists && !c.lastSyncError);
+
+  const startSyncPolling = () => {
+    stopPolling();
+    if (!guildId) return;
+    let attempts = 0;
+    pollTimerRef.current = setInterval(async () => {
+      attempts += 1;
+      try {
+        const res = await apiFetch(`/api/guilds/${guildId}/counters`);
+        const data = await res.json();
+        const list = data.counters || [];
+        syncState(list, data.configVersion);
+        const stillPending = evaluatePending(list);
+        const errored = list.find((c) => c && c.enabled !== false && !c.channelExists && c.lastSyncError);
+        if (!stillPending || attempts >= 6) {
+          stopPolling();
+          if (errored) {
+            setStatusNotice({ type: 'error', text: `Lỗi tạo kênh: ${errored.lastSyncError}` });
+          } else if (!stillPending && list.some((c) => c.enabled !== false && c.channelExists)) {
+            setStatusNotice({ type: 'success', text: 'Đã đồng bộ kênh Counter thành công lên Discord!' });
+          }
+        }
+      } catch {
+        if (attempts >= 6) stopPolling();
+      }
+    }, 4000);
+  };
+
+  const loadCounters = async ({ allowAutoPoll = false } = {}) => {
     if (!guildId) return;
     setLoading(true);
     try {
       const res = await apiFetch(`/api/guilds/${guildId}/counters`);
       const data = await res.json();
-      syncState(data.counters || []);
+      const list = data.counters || [];
+      syncState(list, data.configVersion);
+      if (allowAutoPoll && evaluatePending(list)) {
+        startSyncPolling();
+      }
     } catch (err) {
       console.error('Failed to load counters:', err);
+      setStatusNotice({ type: 'error', text: err?.message || 'Không thể tải danh sách Counter.' });
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadCounters();
+    stopPolling();
+    setStatusNotice(null);
+    loadCounters({ allowAutoPoll: true });
+    return () => stopPolling();
   }, [guildId]);
+
+  const handleSyncCounters = async () => {
+    if (!guildId) return;
+    setSyncing(true);
+    setStatusNotice(null);
+    try {
+      const res = await apiFetch(`/api/guilds/${guildId}/counters/sync`, { method: 'POST' });
+      const data = await res.json();
+      if (data.error) {
+        setStatusNotice({ type: 'error', text: data.error });
+        return;
+      }
+      const list = data.counters || [];
+      syncState(list, data.configVersion);
+      setStatusNotice({
+        type: 'info',
+        text: data.message || 'Đã gửi lệnh đồng bộ tới Bot, đang kiểm tra kết quả...'
+      });
+      startSyncPolling();
+    } catch (err) {
+      setStatusNotice({ type: 'error', text: err?.message || 'Không thể gửi yêu cầu đồng bộ.' });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const handleCreateCounter = async (e) => {
     e.preventDefault();
@@ -271,20 +362,30 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
     };
 
     setLoading(true);
+    setStatusNotice(null);
     try {
       const res = await apiFetch(`/api/guilds/${guildId}/counters`, {
         method: 'POST',
         body: { counter: newCounter }
       });
       const data = await res.json();
-      if (!data.error) {
+      if (data.error) {
+        setStatusNotice({ type: 'error', text: data.error });
+      } else {
         const list = data.counters || [];
-        syncState(list);
+        syncState(list, data.configVersion);
         setChannelNameTemplate('👥 Members: {count}');
         setIsGoal(false);
+        if (data.queued) {
+          setStatusNotice({ type: 'info', text: 'Đã lưu Counter & gửi lệnh tạo kênh tới Bot, đang chờ đồng bộ...' });
+          startSyncPolling();
+        } else if (data.warning) {
+          setStatusNotice({ type: 'error', text: 'Đã lưu Counter nhưng hàng đợi Redis chưa khả dụng để đẩy lệnh tới Bot.' });
+        }
       }
     } catch (err) {
       console.error('Error creating counter:', err);
+      setStatusNotice({ type: 'error', text: err?.message || 'Không thể tạo Counter.' });
     } finally {
       setLoading(false);
     }
@@ -300,10 +401,11 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       const data = await res.json();
       if (!data.error) {
         const list = data.counters || [];
-        syncState(list);
+        syncState(list, data.configVersion);
       }
     } catch (err) {
       console.error('Error deleting counter:', err);
+      setStatusNotice({ type: 'error', text: err?.message || 'Không thể xóa Counter.' });
     } finally {
       setLoading(false);
     }
@@ -318,10 +420,12 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       });
       const data = await res.json();
       if (!data.error) {
-        syncState(data.counters || []);
+        syncState(data.counters || [], data.configVersion);
+        if (data.queued) startSyncPolling();
       }
     } catch (err) {
       console.error('Error toggling counter:', err);
+      setStatusNotice({ type: 'error', text: err?.message || 'Không thể cập nhật trạng thái Counter.' });
     }
   };
 
@@ -341,10 +445,49 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
             {t("Discord Live Stat Counters & Goal Milestones")}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '2px' }}>
-            Hiển thị thống kê Server dạng kênh Voice tự động cập nhật mỗi 30 phút.
+            Hiển thị thống kê Server dạng kênh Voice tự động cập nhật mỗi 30 phút (yêu cầu Bot có quyền Manage Channels).
           </div>
         </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={loading || syncing || !guildId}
+            onClick={() => loadCounters()}
+            style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: 'var(--space-1-5) var(--space-3)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            <RefreshCw size={12} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={loading || syncing || !guildId}
+            onClick={handleSyncCounters}
+            style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: 'var(--space-1-5) var(--space-3)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            <RefreshCw size={12} />
+            {syncing ? 'Syncing...' : 'Sync Now'}
+          </button>
+        </div>
       </div>
+
+      {statusNotice && (
+        <div style={{
+          padding: 'var(--space-2-5) var(--space-3)',
+          background: statusNotice.type === 'error'
+            ? 'rgba(239, 68, 68, 0.1)'
+            : statusNotice.type === 'success'
+              ? 'rgba(16, 185, 129, 0.1)'
+              : 'rgba(88, 101, 242, 0.12)',
+          border: `1px solid ${statusNotice.type === 'error' ? 'var(--red)' : statusNotice.type === 'success' ? 'var(--green, #10b981)' : 'var(--accent)'}`,
+          fontSize: '11px',
+          fontFamily: 'var(--font-mono)',
+          color: statusNotice.type === 'error' ? 'var(--red)' : statusNotice.type === 'success' ? 'var(--green, #10b981)' : 'var(--text-1)',
+        }}>
+          {statusNotice.text}
+        </div>
+      )}
 
       {/* Add New Counter Form */}
       <form onSubmit={handleCreateCounter} style={{
@@ -550,7 +693,14 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
                       </span>
                     )}
                     <span>
-                      Status: {c.channelExists ? '🟢 Connected' : '🟡 Pending Sync'}
+                      Status:{' '}
+                      {c.enabled === false
+                        ? '⏸️ Disabled'
+                        : c.channelExists
+                          ? '🟢 Connected'
+                          : c.lastSyncError
+                            ? `🔴 Sync Error: ${c.lastSyncError}`
+                            : '🟡 Pending Sync'}
                     </span>
                   </div>
                 </div>
