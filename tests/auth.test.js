@@ -1060,6 +1060,7 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
     it('keeps OAuth routes working as expected', async () => {
       const oauthCases = [
         { method: 'POST', url: 'https://proxy.workers.dev/api/v10/oauth2/token', body: 'code=abc' },
+        { method: 'POST', url: 'https://proxy.workers.dev/api/oauth2/token', body: 'code=abc' },
         { method: 'GET', url: 'https://proxy.workers.dev/api/v10/users/@me' },
         { method: 'GET', url: 'https://proxy.workers.dev/api/v10/users/@me/guilds' },
       ];
@@ -1079,6 +1080,7 @@ describe('OAuth2 Flow: prompt=none, Error Handling & State Validation', () => {
         expect(res.status).toBe(200);
       }
       expect(global.fetch).toHaveBeenCalledTimes(oauthCases.length);
+      expect(global.fetch.mock.calls[1][0]).toBe('https://discord.com/api/v10/oauth2/token');
     });
   });
 });

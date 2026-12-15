@@ -56,14 +56,15 @@ services:
         sync: false
       - key: DASHBOARD_URL
         sync: false
-      - key: LAVALINK_HOST
-        sync: false
-      - key: LAVALINK_PORT
-        value: "2333"
-      - key: LAVALINK_PASSWORD
-        sync: false
-      - key: LAVALINK_SECURE
-        value: "false"
+      # Optional private Lavalink/NodeLink override (omit or set to "auto" for built-in Public v4 Auto-Discovery)
+      # - key: LAVALINK_HOST
+      #   sync: false
+      # - key: LAVALINK_PORT
+      #   value: "2333"
+      # - key: LAVALINK_PASSWORD
+      #   sync: false
+      # - key: LAVALINK_SECURE
+      #   value: "false"
 
   # ── Dashboard (Web — React SPA + Express API + OAuth2) ────────────────────
   - type: web
@@ -98,7 +99,7 @@ services:
       - key: CONFIG_ENCRYPTION_KEY
         sync: false
 
-  # ── Lavalink (Docker — tùy chọn, cần cho music commands) ─────────────────
+  # ── Lavalink (Docker — tùy chọn private node; bỏ trống để dùng Public v4 Auto-Discovery) ──
   - type: web
     name: lavalink
     runtime: docker

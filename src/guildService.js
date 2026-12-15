@@ -4,6 +4,9 @@ function getDiscordApiBaseUrl() {
   const raw = process.env.DISCORD_API_BASE_URL?.trim();
   if (!raw) return 'https://discord.com/api/v10';
   const clean = raw.replace(/\/+$/, '');
+  if (clean.endsWith('/api')) {
+    return `${clean}/v10`;
+  }
   if (!clean.includes('/api')) {
     return `${clean}/api/v10`;
   }

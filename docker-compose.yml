@@ -1,8 +1,7 @@
 services:
   bot:
     build: .
-    command: >
-      sh -c "npx nodemon --legacy-watch --delay 1 --watch src src/index.bot.js"
+    command: node --watch src/index.bot.js
     env_file: .env
     environment:
       NODE_ENV: development
@@ -18,8 +17,7 @@ services:
 
   dashboard:
     build: .
-    command: >
-      sh -c "npx nodemon --legacy-watch --delay 1 --watch src src/index.server.js"
+    command: node --watch src/index.server.js
     env_file: .env
     environment:
       NODE_ENV: development

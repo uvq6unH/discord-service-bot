@@ -26,7 +26,12 @@ import { runBuiltInCommand }                   from './bot/commands.js';
 import { sanitizeAnnouncementText, memberCanUseCommand } from './commandAccess.js';
 import { handleComponentInteraction }          from './bot/interactions.js';
 import { handleMusicCommand }                  from './bot/commands/handlers/music.js';
-import { initLavalink, forwardVoiceEvent, getLavalinkHealthStatus } from './bot/music/lavalink.js';
+import {
+  initLavalink,
+  forwardVoiceEvent,
+  getLavalinkHealthStatus,
+  stopLavalinkAutoDiscovery,
+} from './bot/music/lavalink.js';
 import { startReminderWorker, stopReminderWorker } from './bot/reminderWorker.js';
 import { startEsportsWorker }                  from './bot/esportsWorker.js';
 import { startCounterRefreshLoop }              from './bot/services/countersEngine.js';
@@ -374,6 +379,7 @@ export function createBot(configStore, stateStore, redis = null) {
 
   const cleanupCallbacks = new Set();
   cleanupCallbacks.add(() => commandCooldowns.destroy?.());
+  cleanupCallbacks.add(() => stopLavalinkAutoDiscovery());
   let isBotShuttingDown = false;
 
   client.stopBackgroundWorkers = async () => {
@@ -700,8 +706,24 @@ export function createBot(configStore, stateStore, redis = null) {
     console.log(`[bot] Left or deleted guild: ${guild.name} (${guild.id})`);
     if (redis) {
       await setGuildLifecycle(redis, guild.id, false, Date.now(), 'kicked');
-      await redis.del(`guild_cache:${guild.id}`).catch(() => null);
-      await redis.del(`guild_cache:${guild.id}:members`).catch(() => null);
+      const keysToDelete = [
+        `guild_cache:${guild.id}`,
+        `guild_cache:${guild.id}:members`,
+        `guild_cache:${guild.id}:members:meta`,
+      ];
+      try {
+        const rawMeta = await redis.get(`guild_cache:${guild.id}:members:meta`);
+        if (rawMeta) {
+          const parsedMeta = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
+          const chunkCount = Math.min(100, Math.max(0, Number(parsedMeta?.chunks) || 0));
+          for (let i = 0; i < chunkCount; i += 1) {
+            keysToDelete.push(`guild_cache:${guild.id}:members:p:${i}`);
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+      await Promise.all(keysToDelete.map((k) => redis.del(k).catch(() => null)));
     }
     _updatePresence(client);
   });

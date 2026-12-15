@@ -7,6 +7,8 @@ import { EmbedBuilder } from 'discord.js';
 import { memberCanUseCommand } from '../../../commandAccess.js';
 import {
   getLavalinkManager,
+  ensureLavalinkNodes,
+  selectBestLavalinkNode,
   buildLavalinkQuery,
   sourceLabel,
   fmt,
@@ -181,12 +183,17 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       return message.reply('❌ Bot đang phát nhạc ở **Voice Channel** khác. Hãy vào cùng kênh thoại với Bot!');
     }
 
-    // Check Lavalink node is actually connected
+    // Check Lavalink node is actually connected; trigger on-demand discovery/recovery if none connected
     // manager.nodes là MiniMap (extends Map) — dùng .values() thay .filter()
-    const allNodes = [...(manager.nodeManager?.nodes?.values() ?? [])];
-    const hasConnected = allNodes.some(n => n.connected);
+    let allNodes = [...(manager.nodeManager?.nodes?.values() ?? [])];
+    let hasConnected = allNodes.some(n => n.connected);
     if (!hasConnected) {
-      return message.reply('⚠️ Lavalink server chưa kết nối. Đang thử lại tự động — vui lòng thử lại sau 10 giây.');
+      await ensureLavalinkNodes({ force: true }).catch(() => 0);
+      allNodes = [...(manager.nodeManager?.nodes?.values() ?? [])];
+      hasConnected = allNodes.some(n => n.connected);
+    }
+    if (!hasConnected) {
+      return message.reply('⚠️ Lavalink server chưa kết nối. Đang thử tìm & kết nối tự động — vui lòng thử lại sau 10 giây.');
     }
 
     const botMember = message.guild.members.me;
@@ -203,12 +210,14 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
         : 70;
       let player = manager.getPlayer(guildId);
       if (!player) {
+        const bestNode = selectBestLavalinkNode();
         player = await manager.createPlayer({
           guildId,
           voiceChannelId: voiceChannel.id,
           textChannelId:  message.channel.id,
           selfDeaf:       true,
           volume:         defaultVolume,
+          ...(bestNode ? { node: bestNode } : {}),
         });
       }
 

@@ -1,79 +1,588 @@
-// ── Lavalink Client Wrapper ────────────────────────────────────────────────────
+// ── Lavalink Client Wrapper (Hybrid Auto-Discovery & Self-Healing) ────────────
 // Audio pipeline:
 //   Bot (Node.js)  ──sendVoiceUpdate──►  Discord Gateway
-//   Bot (Node.js)  ──REST/WS──────────►  Lavalink Server (Java)
+//   Bot (Node.js)  ──REST/WS──────────►  Lavalink / NodeLink Server
 //                                              ↓
-//                                        youtube-source plugin
-//                                        LavaSrc (Spotify / Apple / Deezer)
+//                                        youtube-source / LavaSrc
 //
-// Environment variables:
-//   LAVALINK_HOST      — hostname (default: localhost)
-//   LAVALINK_PORT      — port     (default: 2333)
-//   LAVALINK_PASSWORD  — password (default: youshallnotpass)
-//   LAVALINK_SECURE    — "true" for wss/https (default: false)
-//
-// Public nodes for testing (no self-host needed):
-//   Host: lavalink.darrennathanael.com  Port: 80  Password: LL.darrennathanael.com  Secure: false
+// Modes (resolved automatically from environment):
+//   1. auto_public (default when LAVALINK_HOST is unset or "auto"):
+//      Auto-discovers, probes (/v4/info + ytsearch/scsearch), and maintains up
+//      to 3 healthy public Lavalink v4 nodes from distinct providers. Zero Render config needed.
+//   2. hybrid (when LAVALINK_HOST is set to a private host/IP):
+//      Connects private "main" node with highest priority and falls back to public pool
+//      unless LAVALINK_PUBLIC_FALLBACK="false".
+//   3. local (when LAVALINK_HOST is "localhost" or "127.0.0.1"):
+//      Connects local node only (no external directory requests).
 
+import net from 'node:net';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { LavalinkManager } from 'lavalink-client';
 
+export const PUBLIC_LAVALINK_DIRECTORY_URLS = [
+  'https://lavalink-list.ajieblogs.eu.org/All',
+  'https://lavalink-list-api.pages.dev/nodes.json',
+];
+
+export const MAX_PUBLIC_NODES = 3;
+export const MIN_HEALTHY_NODES = 2;
+export const MAINTENANCE_INTERVAL_MS = 15 * 60_000;
+export const DISCOVERY_COOLDOWN_MS = 60_000;
+export const FORCE_DISCOVERY_FLOOR_MS = 15_000;
+export const MAX_DISCOVERY_BACKOFF_MS = 10 * 60_000;
+export const ERROR_DECAY_MS = 10 * 60_000;
+
+const TWO_LEVEL_PUBLIC_SUFFIXES = new Set(['co', 'com', 'net', 'org', 'my', 'eu', 'gov', 'edu']);
+
 /** @type {LavalinkManager | null} */
 let _manager = null;
+let _maintenanceTimer = null;
+let _recoveryTimer = null;
+let _discoveryInFlight = null;
+let _lastDiscoveryAt = 0;
+let _consecutiveDiscoveryFailures = 0;
 
-// ── Node config ───────────────────────────────────────────────────────────────
+/** @type {Map<string, { isPrivate: boolean, score: number, host: string, port: number, secure: boolean, providerKey: string, trackErrors: number, lastErrorAt: number }>} */
+const _nodeMeta = new Map();
 
-function buildNodeConfigs() {
-  const nodes = [];
+// ── Mode & Validation Helpers ─────────────────────────────────────────────────
 
-  const envHost = process.env.LAVALINK_HOST;
-  if (envHost && envHost !== 'localhost') {
-    nodes.push({
-      id: 'main',
-      host: envHost,
-      port: Number(process.env.LAVALINK_PORT ?? (process.env.LAVALINK_SECURE === 'true' ? 443 : 2333)),
-      authorization: process.env.LAVALINK_PASSWORD ?? 'youshallnotpass',
-      secure: process.env.LAVALINK_SECURE === 'true',
-      retryAmount: 5,
-      retryDelay: 10_000,
+export function getDirectoryUrls(env = process.env) {
+  const custom = String(env?.LAVALINK_DIRECTORY_URLS ?? '').trim();
+  if (!custom) return [...PUBLIC_LAVALINK_DIRECTORY_URLS];
+  const parsed = custom
+    .split(',')
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u));
+  return parsed.length > 0 ? parsed : [...PUBLIC_LAVALINK_DIRECTORY_URLS];
+}
+
+export function resolveLavalinkMode(env = process.env) {
+  const host = String(env?.LAVALINK_HOST ?? '').trim();
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower === '127.0.0.1') return 'local';
+  if (host && lower !== 'auto') return 'hybrid';
+  return 'auto_public';
+}
+
+function isPrivateOrReservedIpv4(ip) {
+  const octets = ip.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+/**
+ * SSRF guard for public Lavalink directory candidates.
+ * Rejects loopback, private, link-local, metadata, IPv6, and malformed hosts.
+ */
+export function isSafePublicLavalinkHost(rawHost) {
+  if (typeof rawHost !== 'string') return false;
+  const host = rawHost.trim().toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (/[\s/\\?#@:[\]]/.test(host)) return false;
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.arpa')
+  ) {
+    return false;
+  }
+
+  const ipType = net.isIP(host);
+  if (ipType === 6) return false;
+  if (ipType === 4) return !isPrivateOrReservedIpv4(host);
+
+  return host.includes('.') && /^[a-z0-9.-]+$/.test(host) && !host.startsWith('.') && !host.endsWith('.');
+}
+
+export function rootProviderKey(host) {
+  const parts = String(host ?? '').trim().toLowerCase().split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const tld = parts[parts.length - 1];
+  const sld = parts[parts.length - 2];
+  if ((tld.length === 2 && TWO_LEVEL_PUBLIC_SUFFIXES.has(sld)) || (sld === 'eu' && tld === 'org')) {
+    return parts.slice(-3).join('.');
+  }
+  return parts.slice(-2).join('.');
+}
+
+function makePublicNodeId(host, port, secure) {
+  return `pub:${host.toLowerCase()}:${port}${secure ? ':tls' : ''}`;
+}
+
+export function normalizePublicNodeCandidate(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.version != null && String(raw.version).trim().toLowerCase() !== 'v4') {
+    return null;
+  }
+  if (!isSafePublicLavalinkHost(raw.host)) return null;
+
+  const host = raw.host.trim();
+  const port = Number(raw.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  const password = typeof raw.password === 'string' ? raw.password : '';
+  if (!password) return null;
+
+  const secure = Boolean(raw.secure);
+  return {
+    host,
+    port,
+    password,
+    secure,
+    providerKey: rootProviderKey(host),
+    id: makePublicNodeId(host, port, secure),
+  };
+}
+
+// ── Public Node Probing & Discovery ───────────────────────────────────────────
+
+/**
+ * Probe a candidate Lavalink v4 node with /v4/info + quick ytsearch / scsearch checks.
+ * Never logs node authorization passwords.
+ */
+export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch) {
+  if (!candidate || typeof fetchImpl !== 'function') return null;
+  const proto = candidate.secure ? 'https' : 'http';
+  const base = `${proto}://${candidate.host}:${candidate.port}`;
+  const headers = { Authorization: candidate.password };
+
+  const startMs = Date.now();
+  try {
+    const infoRes = await fetchImpl(`${base}/v4/info`, {
+      headers,
+      signal: AbortSignal.timeout(3_500),
     });
-  } else {
-    nodes.push({
+    if (!infoRes?.ok) return null;
+
+    const info = await infoRes.json().catch(() => null);
+    if (!info || !Array.isArray(info.sourceManagers)) return null;
+    const latencyMs = Date.now() - startMs;
+    const sources = info.sourceManagers.map((s) => String(s).toLowerCase());
+
+    let ytOk = false;
+    if (sources.length === 0 || sources.some((s) => s.includes('youtube'))) {
+      try {
+        const ytRes = await fetchImpl(
+          `${base}/v4/loadtracks?identifier=${encodeURIComponent('ytsearch:lofi')}`,
+          { headers, signal: AbortSignal.timeout(3_500) }
+        );
+        if (ytRes?.ok) {
+          const yt = await ytRes.json().catch(() => null);
+          ytOk = yt?.loadType === 'search' && Array.isArray(yt?.data) && yt.data.length > 0;
+        }
+      } catch {
+        ytOk = false;
+      }
+    }
+
+    let scOk = false;
+    if (sources.includes('soundcloud')) {
+      try {
+        const scRes = await fetchImpl(
+          `${base}/v4/loadtracks?identifier=${encodeURIComponent('scsearch:lofi')}`,
+          { headers, signal: AbortSignal.timeout(3_000) }
+        );
+        if (scRes?.ok) {
+          const sc = await scRes.json().catch(() => null);
+          scOk = sc?.loadType === 'search' && Array.isArray(sc?.data) && sc.data.length > 0;
+        }
+      } catch {
+        scOk = false;
+      }
+    }
+
+    if (!ytOk && !scOk) return null;
+
+    const hasRichSources = ['spotify', 'applemusic', 'deezer', 'jiosaavn'].some((s) => sources.includes(s));
+    const score =
+      (ytOk ? 50 : 0) +
+      (scOk ? 20 : 0) +
+      (hasRichSources ? 15 : 0) +
+      (candidate.secure ? 10 : 0) -
+      Math.min(30, latencyMs / 100);
+
+    return {
+      ...candidate,
+      infoOk: true,
+      latencyMs,
+      ytOk,
+      scOk,
+      hasRichSources,
+      score: Number(score.toFixed(2)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch public Lavalink v4 directories, probe candidates concurrently,
+ * deduplicate by root provider domain, and return top N healthy nodes.
+ */
+export async function discoverPublicLavalinkNodes(options = {}) {
+  const {
+    maxNodes = MAX_PUBLIC_NODES,
+    directoryUrls = getDirectoryUrls(),
+    fetchImpl = globalThis.fetch,
+    excludeEndpoints = new Set(),
+    excludeProviders = new Set(),
+  } = options;
+
+  if (typeof fetchImpl !== 'function' || maxNodes <= 0) return [];
+
+  const dirSettled = await Promise.allSettled(
+    directoryUrls.map(async (url) => {
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(5_000) });
+      if (!res?.ok) throw new Error(`HTTP ${res?.status ?? '?'}`);
+      const json = await res.json();
+      if (!Array.isArray(json)) throw new Error('Expected JSON array');
+      return json;
+    })
+  );
+
+  const uniqueCandidates = new Map();
+  for (const entry of dirSettled) {
+    if (entry.status !== 'fulfilled') continue;
+    for (const raw of entry.value) {
+      const norm = normalizePublicNodeCandidate(raw);
+      if (!norm) continue;
+      const endpointKey = `${norm.host.toLowerCase()}:${norm.port}:${norm.secure}`;
+      if (excludeEndpoints.has(endpointKey) || excludeProviders.has(norm.providerKey)) continue;
+      if (!uniqueCandidates.has(endpointKey)) {
+        uniqueCandidates.set(endpointKey, norm);
+      }
+    }
+  }
+
+  const candidates = [...uniqueCandidates.values()].slice(0, 20);
+  if (candidates.length === 0) return [];
+
+  const probeSettled = await Promise.allSettled(
+    candidates.map((cand) => probeLavalinkNode(cand, fetchImpl))
+  );
+
+  const bestByProvider = new Map();
+  for (const res of probeSettled) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    const probed = res.value;
+    const prev = bestByProvider.get(probed.providerKey);
+    if (!prev || probed.score > prev.score) {
+      bestByProvider.set(probed.providerKey, probed);
+    }
+  }
+
+  return [...bestByProvider.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxNodes);
+}
+
+// ── Node Scoring & Selection ──────────────────────────────────────────────────
+
+function getNodeId(node) {
+  return String(node?.options?.id ?? node?.id ?? 'unknown');
+}
+
+function getRecentTrackErrors(meta, now = Date.now()) {
+  if (!meta || !meta.trackErrors) return 0;
+  if (now - (meta.lastErrorAt || 0) > ERROR_DECAY_MS) {
+    meta.trackErrors = 0;
+    return 0;
+  }
+  return meta.trackErrors;
+}
+
+function getEffectiveNodeScore(node, now = Date.now()) {
+  const id = getNodeId(node);
+  const meta = _nodeMeta.get(id);
+  const baseScore = meta?.score ?? 0;
+  const errors = getRecentTrackErrors(meta, now);
+  const players = Number(node?.stats?.players ?? 0);
+  return baseScore - errors * 25 - players * 5;
+}
+
+/**
+ * Pick the healthiest connected node (preferring private node, then highest-scoring public node).
+ */
+export function selectBestLavalinkNode() {
+  if (!_manager?.nodeManager?.nodes) return null;
+  const connected = [..._manager.nodeManager.nodes.values()].filter((n) => n?.connected);
+  if (connected.length === 0) return null;
+
+  const now = Date.now();
+  const privateHealthy = connected.filter((n) => {
+    const meta = _nodeMeta.get(getNodeId(n));
+    return meta?.isPrivate && getRecentTrackErrors(meta, now) < 5;
+  });
+  if (privateHealthy.length > 0) {
+    return privateHealthy.sort((a, b) => (a.stats?.players ?? 0) - (b.stats?.players ?? 0))[0];
+  }
+
+  return connected.sort((a, b) => getEffectiveNodeScore(b, now) - getEffectiveNodeScore(a, now))[0];
+}
+
+// ── Initial Node Config Builder ───────────────────────────────────────────────
+
+function buildInitialNodeConfigs(env = process.env) {
+  const mode = resolveLavalinkMode(env);
+  if (mode === 'auto_public') return [];
+
+  if (mode === 'local') {
+    const port = Number(env.LAVALINK_PORT ?? 2333);
+    const nodeCfg = {
       id: 'local',
-      host: 'localhost',
-      port: Number(process.env.LAVALINK_PORT ?? 2333),
-      authorization: process.env.LAVALINK_PASSWORD ?? 'youshallnotpass',
+      host: String(env.LAVALINK_HOST).trim(),
+      port,
+      authorization: env.LAVALINK_PASSWORD ?? 'youshallnotpass',
       secure: false,
       retryAmount: 3,
       retryDelay: 5_000,
+    };
+    _nodeMeta.set('local', {
+      isPrivate: true,
+      score: 200,
+      host: nodeCfg.host,
+      port: nodeCfg.port,
+      secure: false,
+      providerKey: 'local',
+      trackErrors: 0,
+      lastErrorAt: 0,
     });
+    return [nodeCfg];
   }
 
-  return nodes;
+  const secure = env.LAVALINK_SECURE === 'true';
+  const port = Number(env.LAVALINK_PORT ?? (secure ? 443 : 2333));
+  const nodeCfg = {
+    id: 'main',
+    host: String(env.LAVALINK_HOST).trim(),
+    port,
+    authorization: env.LAVALINK_PASSWORD ?? 'youshallnotpass',
+    secure,
+    retryAmount: 5,
+    retryDelay: 10_000,
+  };
+  _nodeMeta.set('main', {
+    isPrivate: true,
+    score: 200,
+    host: nodeCfg.host,
+    port: nodeCfg.port,
+    secure,
+    providerKey: rootProviderKey(nodeCfg.host),
+    trackErrors: 0,
+    lastErrorAt: 0,
+  });
+  return [nodeCfg];
 }
 
-// ── Init ──────────────────────────────────────────────────────────────────────
+// ── Self-Healing Pool Refresh ─────────────────────────────────────────────────
+
+function getConnectedNodes() {
+  if (!_manager?.nodeManager?.nodes) return [];
+  return [..._manager.nodeManager.nodes.values()].filter((n) => Boolean(n?.connected));
+}
+
+function waitForAnyConnectedNode(timeoutMs = 2_500) {
+  if (getConnectedNodes().length > 0) return Promise.resolve(true);
+  if (!_manager?.nodeManager) return Promise.resolve(false);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      _manager?.nodeManager?.off?.('connect', onConnect);
+      resolve(ok);
+    };
+    const onConnect = () => finish(true);
+    _manager.nodeManager.on?.('connect', onConnect);
+    const timer = setTimeout(() => finish(getConnectedNodes().length > 0), timeoutMs);
+    timer.unref?.();
+  });
+}
+
+function scheduleDiscoveryRecovery(delayMs = 2_000) {
+  if (_recoveryTimer || !_manager) return;
+  _recoveryTimer = setTimeout(() => {
+    _recoveryTimer = null;
+    ensureLavalinkNodes({ force: false }).catch((err) =>
+      console.warn('[lavalink] Scheduled recovery failed:', err?.message ?? err)
+    );
+  }, delayMs);
+  _recoveryTimer.unref?.();
+}
+
+/**
+ * Ensure healthy Lavalink nodes are connected.
+ * Skips network discovery when already healthy (>= MIN_HEALTHY_NODES or connected private node).
+ */
+export async function ensureLavalinkNodes({
+  force = false,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (_discoveryInFlight) return _discoveryInFlight;
+
+  _discoveryInFlight = (async () => {
+    if (!_manager?.nodeManager) return 0;
+
+    const mode = resolveLavalinkMode(env);
+    const connectedBefore = getConnectedNodes();
+
+    if (mode === 'local') return connectedBefore.length;
+    if (mode === 'hybrid') {
+      const privateConnected = connectedBefore.some((n) => _nodeMeta.get(getNodeId(n))?.isPrivate);
+      if (privateConnected) return connectedBefore.length;
+      if (env?.LAVALINK_PUBLIC_FALLBACK === 'false') return connectedBefore.length;
+    }
+
+    if (!force && connectedBefore.length >= MIN_HEALTHY_NODES) {
+      return connectedBefore.length;
+    }
+
+    const now = Date.now();
+    const minWindow = force
+      ? FORCE_DISCOVERY_FLOOR_MS
+      : Math.min(MAX_DISCOVERY_BACKOFF_MS, DISCOVERY_COOLDOWN_MS * (2 ** _consecutiveDiscoveryFailures));
+    if (_lastDiscoveryAt > 0 && now - _lastDiscoveryAt < minWindow) {
+      return connectedBefore.length;
+    }
+    _lastDiscoveryAt = now;
+
+    // Prune dead public nodes before adding fresh replacements
+    for (const node of [..._manager.nodeManager.nodes.values()]) {
+      const id = getNodeId(node);
+      if (!node?.connected && id.startsWith('pub:')) {
+        try {
+          _manager.nodeManager.deleteNode?.(id, true);
+        } catch {
+          // ignore if player move not needed or already removed
+        }
+        _nodeMeta.delete(id);
+      }
+    }
+
+    const remainingConnected = getConnectedNodes();
+    const needed = Math.max(0, MAX_PUBLIC_NODES - remainingConnected.length);
+    if (needed === 0) return remainingConnected.length;
+
+    const excludeEndpoints = new Set();
+    const excludeProviders = new Set();
+    for (const node of remainingConnected) {
+      const id = getNodeId(node);
+      const meta = _nodeMeta.get(id);
+      const host = meta?.host ?? node?.options?.host;
+      const port = meta?.port ?? node?.options?.port;
+      const secure = meta?.secure ?? Boolean(node?.options?.secure);
+      if (host && port) {
+        excludeEndpoints.add(`${String(host).toLowerCase()}:${port}:${secure}`);
+        excludeProviders.add(meta?.providerKey ?? rootProviderKey(host));
+      }
+    }
+
+    const discovered = await discoverPublicLavalinkNodes({
+      maxNodes: needed,
+      directoryUrls: getDirectoryUrls(env),
+      fetchImpl,
+      excludeEndpoints,
+      excludeProviders,
+    });
+
+    if (discovered.length === 0) {
+      _consecutiveDiscoveryFailures = Math.min(4, _consecutiveDiscoveryFailures + 1);
+      console.warn('[lavalink] Auto-discovery found 0 reachable v4 nodes (will retry after backoff).');
+      return remainingConnected.length;
+    }
+
+    _consecutiveDiscoveryFailures = 0;
+
+    const connectPromises = [];
+    for (const cand of discovered) {
+      if (_manager.nodeManager.nodes.has(cand.id)) continue;
+      _nodeMeta.set(cand.id, {
+        isPrivate: false,
+        score: cand.score,
+        host: cand.host,
+        port: cand.port,
+        secure: cand.secure,
+        providerKey: cand.providerKey,
+        trackErrors: 0,
+        lastErrorAt: 0,
+      });
+
+      try {
+        const created = _manager.nodeManager.createNode({
+          id: cand.id,
+          host: cand.host,
+          port: cand.port,
+          authorization: cand.password,
+          secure: cand.secure,
+          retryAmount: 2,
+          retryDelay: 10_000,
+        });
+        console.log(
+          `[lavalink] 🌐 Selected public node "${cand.id}" (latency=${cand.latencyMs}ms, yt=${cand.ytOk}, sc=${cand.scOk}, score=${cand.score})`
+        );
+        if (typeof created?.connect === 'function') {
+          connectPromises.push(Promise.resolve(created.connect()).catch(() => null));
+        }
+      } catch (err) {
+        console.warn(`[lavalink] Failed to register public node ${cand.id}: ${err?.message ?? err}`);
+      }
+    }
+
+    if (connectPromises.length > 0 && (force || remainingConnected.length === 0)) {
+      await Promise.race([
+        Promise.allSettled(connectPromises),
+        waitForAnyConnectedNode(2_500),
+      ]);
+      if (getConnectedNodes().length > 0) {
+        _manager.initiated = true;
+      }
+    }
+
+    return getConnectedNodes().length;
+  })().finally(() => {
+    _discoveryInFlight = null;
+  });
+
+  return _discoveryInFlight;
+}
+
+// ── Init & Lifecycle ──────────────────────────────────────────────────────────
 
 /**
  * Call once inside ClientReady.
- * Never throws — connection failures are logged and retried in background.
+ * Never throws — connection failures & public discovery run without blocking startup.
  * @param {import('discord.js').Client} client
  * @returns {Promise<LavalinkManager>}
  */
 export async function initLavalink(client) {
   if (_manager) return _manager;
 
+  const initialNodes = buildInitialNodeConfigs();
+  const mode = resolveLavalinkMode();
+
   _manager = new LavalinkManager({
-    nodes: buildNodeConfigs(),
+    nodes: initialNodes,
 
-    // Tự động chọn Node hoạt động tốt nhất và ít quá tải nhất
-    nodeResolver: (nodes) => {
-      const connected = [...nodes.values()].filter(n => n.connected);
-      if (connected.length === 0) return null;
-      return connected.sort((a, b) => (a.stats?.players ?? 0) - (b.stats?.players ?? 0))[0];
-    },
+    nodeResolver: () => selectBestLavalinkNode(),
 
-    // Forward raw voice state/server events to Lavalink
     sendToShard: (guildId, payload) => {
       const guild = client.guilds.cache.get(guildId);
       if (guild?.shard) guild.shard.send(payload);
@@ -86,11 +595,11 @@ export async function initLavalink(client) {
 
     playerOptions: {
       leaveOnEnd: true,
-      leaveOnEndCooldown: 90_000,  // 90 s — time to queue next track
+      leaveOnEndCooldown: 90_000,
       leaveOnEmpty: true,
-      leaveOnEmptyCooldown: 20_000,  // 20 s — survive brief disconnects
+      leaveOnEmptyCooldown: 20_000,
       selfDeaf: true,
-      defaultVolume: 70, // 70% volume headroom - ngăn ngừa hoàn toàn digital clipping / xé âm thanh (rè rè)
+      defaultVolume: 70,
       volumeDecrementer: 0.85,
       clientBasedPositionUpdateInterval: 1000,
     },
@@ -99,26 +608,41 @@ export async function initLavalink(client) {
   // ── Node events on NodeManager ─────────────────────────────────────────────
 
   _manager.nodeManager.on('connect', (node) => {
-    console.log(`[lavalink] ✅ Node "${node.id}" connected → ${node.options.host}:${node.options.port}`);
+    _manager.initiated = true;
+    const id = getNodeId(node);
+    const meta = _nodeMeta.get(id);
+    if (meta) {
+      meta.trackErrors = 0;
+    }
+    console.log(`[lavalink] ✅ Node "${id}" connected → ${node.options.host}:${node.options.port}`);
   });
 
   _manager.nodeManager.on('disconnect', (node, reason) => {
-    console.warn(`[lavalink] ⚠️ Node "${node.id}" disconnected — code ${reason?.code ?? '?'} | will retry every 10 s`);
+    const id = getNodeId(node);
+    console.warn(`[lavalink] ⚠️ Node "${id}" disconnected — code ${reason?.code ?? '?'}`);
+    if (getConnectedNodes().length === 0 && resolveLavalinkMode() !== 'local') {
+      scheduleDiscoveryRecovery(2_000);
+    }
   });
 
   _manager.nodeManager.on('error', (node, error) => {
-    // lavalink-client v2 sometimes emits weird function objects as errors — ignore or handle safely
     if (error == null || typeof error === 'function' || typeof error?.message === 'function') return;
-    // Log but DO NOT rethrow — prevents unhandled rejection from killing the process
-    console.error(`[lavalink] ❌ Node "${node.id}" error: ${error?.message ?? error}`);
+    console.error(`[lavalink] ❌ Node "${getNodeId(node)}" error: ${error?.message ?? error}`);
   });
 
   _manager.nodeManager.on('reconnecting', (node) => {
-    console.log(`[lavalink] 🔄 Node "${node.id}" reconnecting…`);
+    console.log(`[lavalink] 🔄 Node "${getNodeId(node)}" reconnecting…`);
   });
 
   _manager.nodeManager.on('destroy', (node, destroyReason) => {
-    console.warn(`[lavalink] 💀 Node "${node.id}" destroyed — reason: ${destroyReason ?? 'unknown'}`);
+    const id = getNodeId(node);
+    console.warn(`[lavalink] 💀 Node "${id}" destroyed — reason: ${destroyReason ?? 'unknown'}`);
+    if (id.startsWith('pub:')) {
+      _nodeMeta.delete(id);
+    }
+    if (getConnectedNodes().length === 0 && resolveLavalinkMode() !== 'local') {
+      scheduleDiscoveryRecovery(1_500);
+    }
   });
 
   // ── Player events ──────────────────────────────────────────────────────────
@@ -128,13 +652,12 @@ export async function initLavalink(client) {
     const ch = player.get('textChannel');
     ch?.send(`▶️ Bắt đầu phát: **${track.info.title}**`).catch(() => null);
 
-    // Persist queue to Redis (TTL 2h)
     const stateStore = client.stateStore;
     if (stateStore && player.guildId) {
       const queueData = {
         current: { title: track.info.title, uri: track.info.uri, author: track.info.author, duration: track.info.duration },
-        tracks: (player.queue.tracks || []).map(t => ({ title: t.info?.title, uri: t.info?.uri, author: t.info?.author, duration: t.info?.duration })),
-        updatedAt: new Date().toISOString()
+        tracks: (player.queue.tracks || []).map((t) => ({ title: t.info?.title, uri: t.info?.uri, author: t.info?.author, duration: t.info?.duration })),
+        updatedAt: new Date().toISOString(),
       };
       stateStore.saveMusicQueue(player.guildId, queueData).catch(() => null);
     }
@@ -145,10 +668,17 @@ export async function initLavalink(client) {
   });
 
   _manager.on('trackError', (player, track, payload) => {
+    const nodeId = player?.node ? getNodeId(player.node) : null;
+    if (nodeId && _nodeMeta.has(nodeId)) {
+      const meta = _nodeMeta.get(nodeId);
+      const now = Date.now();
+      meta.trackErrors = getRecentTrackErrors(meta, now) + 1;
+      meta.lastErrorAt = now;
+    }
+
     console.error(`[lavalink] ❌ trackError: "${track?.info?.title}" | ${payload?.exception?.message}`);
     const ch = player.get('textChannel');
     ch?.send(`⚠️ Lỗi phát nhạc: ${payload?.exception?.message ?? 'unknown error'}`).catch(() => null);
-    // Auto-skip to next track
     player.skip().catch(() => null);
   });
 
@@ -175,7 +705,7 @@ export async function initLavalink(client) {
           console.log(`[lavalink] 📻 Auto-Play triggering search for "${searchQuery}"...`);
           const res = await player.search({ query: searchQuery }, lastTrack.requester);
           if (res?.tracks?.length > 0) {
-            const nextTrack = res.tracks.find(t => t.info.identifier !== lastTrack.info.identifier) ?? res.tracks[0];
+            const nextTrack = res.tracks.find((t) => t.info.identifier !== lastTrack.info.identifier) ?? res.tracks[0];
             player.queue.add(nextTrack);
             const ch = player.get('textChannel');
             ch?.send(`📻 **Auto-Play (Radio Mode):** Tự động phát bài liên quan tiếp theo: **[${nextTrack.info.title}](${nextTrack.info.uri})**`).catch(() => null);
@@ -193,8 +723,8 @@ export async function initLavalink(client) {
 
   _manager.on('playerCreate', (player) => {
     console.log(`[lavalink] playerCreate | guild ${player.guildId}`);
-    player.set('autoplay', true); // Mặc định tự động phát nhạc liên quan
-    player.setVolume(70); // Set clean 70% volume headroom cho âm thanh mượt mà không xé tiếng
+    player.set('autoplay', true);
+    player.setVolume(70);
   });
 
   _manager.on('playerDestroy', (player) => {
@@ -205,23 +735,81 @@ export async function initLavalink(client) {
     }
   });
 
-  // ── manager-level error catch ─────────────────────────────────────────────
   _manager.on('error', (err) => {
     console.error('[lavalink] manager error (caught):', err?.message ?? err);
   });
 
   // ── Init manager ───────────────────────────────────────────────────────────
-  try {
-    await _manager.init({
-      id: client.user.id,
-      username: client.user.username,
-    });
-    console.log('[lavalink] Manager initialised. Connecting to node…');
-  } catch (err) {
-    console.error('[lavalink] Initial node connection failed (will retry):', err?.message ?? err);
+  if (initialNodes.length > 0) {
+    try {
+      await _manager.init({
+        id: client.user.id,
+        username: client.user.username,
+      });
+      console.log(`[lavalink] Manager initialised in ${mode} mode.`);
+    } catch (err) {
+      console.error('[lavalink] Initial node connection failed (will retry):', err?.message ?? err);
+    }
+    if (mode === 'hybrid' && getConnectedNodes().length === 0) {
+      ensureLavalinkNodes({ force: false }).catch((err) =>
+        console.warn('[lavalink] Hybrid public fallback failed:', err?.message ?? err)
+      );
+    }
+  } else {
+    console.log('[lavalink] Manager initialised in auto_public mode. Discovering healthy nodes in background…');
+    ensureLavalinkNodes({ force: false }).catch((err) =>
+      console.warn('[lavalink] Background auto-discovery failed:', err?.message ?? err)
+    );
+  }
+
+  if (!_maintenanceTimer && mode !== 'local') {
+    _maintenanceTimer = setInterval(() => {
+      if (getConnectedNodes().length < MIN_HEALTHY_NODES) {
+        ensureLavalinkNodes({ force: false }).catch(() => null);
+      }
+    }, MAINTENANCE_INTERVAL_MS);
+    _maintenanceTimer.unref?.();
   }
 
   return _manager;
+}
+
+export function stopLavalinkAutoDiscovery() {
+  if (_maintenanceTimer) {
+    clearInterval(_maintenanceTimer);
+    _maintenanceTimer = null;
+  }
+  if (_recoveryTimer) {
+    clearTimeout(_recoveryTimer);
+    _recoveryTimer = null;
+  }
+}
+
+export function _resetLavalinkForTest() {
+  stopLavalinkAutoDiscovery();
+  _manager = null;
+  _discoveryInFlight = null;
+  _lastDiscoveryAt = 0;
+  _consecutiveDiscoveryFailures = 0;
+  _nodeMeta.clear();
+}
+
+export function _setLavalinkManagerForTest(mgr, metaEntries = []) {
+  _manager = mgr;
+  _nodeMeta.clear();
+  for (const [id, meta] of metaEntries) {
+    _nodeMeta.set(id, {
+      isPrivate: false,
+      score: 0,
+      host: 'test',
+      port: 2333,
+      secure: false,
+      providerKey: 'test',
+      trackErrors: 0,
+      lastErrorAt: 0,
+      ...meta,
+    });
+  }
 }
 
 // ── Getters ───────────────────────────────────────────────────────────────────
@@ -250,7 +838,7 @@ export function getLavalinkHealthStatus() {
   const rawNodes = _manager.nodeManager.nodes;
   const nodeIterable = typeof rawNodes?.values === 'function' ? [...rawNodes.values()] : [];
   const nodes = nodeIterable.map((node) => ({
-    id: String(node?.id ?? 'unknown'),
+    id: getNodeId(node),
     connected: Boolean(node?.connected),
     sessionId: node?.sessionId ?? null,
   }));
@@ -320,9 +908,9 @@ export function fmt(msOrTrack) {
 }
 
 /**
-  * Tạo ActionRow chứa các nút bấm tương tác phát nhạc (Pause, Skip, Stop, Shuffle, Auto-Play)
-  * @param {import('lavalink-client').Player} [player]
-  */
+ * Tạo ActionRow chứa các nút bấm tương tác phát nhạc (Pause, Skip, Stop, Shuffle, Auto-Play)
+ * @param {import('lavalink-client').Player} [player]
+ */
 export function buildMusicControlRow(player) {
   const isPaused = player?.paused ?? false;
   const isAutoplay = player?.get('autoplay') ?? true;

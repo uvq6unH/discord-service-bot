@@ -174,14 +174,11 @@ function parseOptionalVersion(raw) {
 }
 
 /**
- * Push a job into event_queue AND set a signal key so the bot worker wakes up
- * from its idle-sleep within ~3 seconds instead of waiting up to 30 seconds.
+ * Push a job into event_queue for the Bot worker to pick up and drain.
  */
 async function pushEventQueue(redis, job) {
   if (!redis) return;
   await redis.rpush('event_queue', JSON.stringify(job));
-  // Signal key with 15s TTL — bot worker checks this to fast-poll
-  await redis.set('event_queue:signal', '1', 'EX', 15).catch(() => null);
 }
 
 function requireGuildId(req, res, next) {
@@ -546,21 +543,20 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
     if (redis) {
       try {
-        const [rawBot, rawDash, slashSynced, cacheRefresh, discordErrors, eventLen, legacyLen, rawDbsize, rawInfo, redisText, redisType, redisStreamUrl] = await Promise.all([
+        const [rawBot, rawDash, slashSynced, cacheRefresh, discordErrors, eventLen, rawDbsize, rawInfo, redisText, redisType, redisStreamUrl] = await Promise.all([
           redis.get('heartbeat:bot').catch(() => null),
           isBotAdmin ? redis.get('heartbeat:dashboard').catch(() => null) : Promise.resolve(null),
           redis.get('stats:slash_sync_processed').catch(() => null),
           redis.get('stats:guild_cache_refresh').catch(() => null),
           redis.get('stats:discord_errors').catch(() => null),
           typeof redis.llen === 'function' ? redis.llen('event_queue').catch(() => 0) : Promise.resolve(0),
-          typeof redis.llen === 'function' ? redis.llen('slash_sync_queue').catch(() => 0) : Promise.resolve(0),
           isBotAdmin && typeof redis.dbsize === 'function' ? redis.dbsize().catch(() => null) : Promise.resolve(null),
           isBotAdmin && typeof redis.info === 'function' ? redis.info().catch(() => null) : Promise.resolve(null),
           isBotAdmin ? redis.get('config:global:bot_status_text').catch(() => null) : Promise.resolve(null),
           isBotAdmin ? redis.get('config:global:bot_status_type').catch(() => null) : Promise.resolve(null),
           isBotAdmin ? redis.get('config:global:bot_status_stream_url').catch(() => null) : Promise.resolve(null),
         ]);
-        const queueLen = (eventLen || 0) + (legacyLen || 0);
+        const queueLen = eventLen || 0;
         redisConnected = true;
         dbText = redisText;
         dbType = redisType;

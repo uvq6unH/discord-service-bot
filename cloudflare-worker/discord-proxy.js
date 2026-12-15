@@ -41,9 +41,11 @@ export default {
       });
     }
 
-    // Chuẩn hóa pathname: Thêm /api/v10 nếu caller chỉ truyền path ngắn
+    // Chuẩn hóa pathname: Thêm /api/v10 nếu caller truyền path ngắn hoặc chỉ có /api/...
     let pathname = url.pathname;
-    if (!pathname.startsWith('/api')) {
+    if (pathname.startsWith('/api/') && !/^\/api\/v\d+(\/|$)/i.test(pathname)) {
+      pathname = `/api/v10${pathname.slice('/api'.length)}`;
+    } else if (!pathname.startsWith('/api')) {
       pathname = `/api/v10${pathname}`;
     }
 
