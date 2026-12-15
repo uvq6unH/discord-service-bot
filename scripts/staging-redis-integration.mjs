@@ -830,6 +830,8 @@ async function main() {
         id: chSynthetic,
         name: 'staging-oracle',
         isTextBased: () => true,
+        client: { user: { id: 'bot_stg' } },
+        guild: { id: gRem, members: { me: { id: 'bot_stg' } } },
         send: async () => { oracleSends += 1; return { id: 'dup_should_not_happen' }; },
         messages: { fetch: async () => oracleHistory },
         permissionsFor: () => ({ has: () => true })
@@ -871,6 +873,8 @@ async function main() {
         id: chSynthetic,
         name: 'staging-restart',
         isTextBased: () => true,
+        client: { user: { id: 'bot_stg' } },
+        guild: { id: gRem, members: { me: { id: 'bot_stg' } } },
         send: async () => { restartSends += 1; return { id: 'dup_restart' }; },
         messages: { fetch: async () => new Map() },
         permissionsFor: () => ({ has: () => true })
