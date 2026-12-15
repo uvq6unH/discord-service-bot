@@ -1,5 +1,20 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { formatRetryAfter } from '../../../cooldowns.js';
+import {
+  MAX_REMINDER_UPLOAD_BYTES,
+  parseRedisImageRef,
+  saveReminderImage,
+  deleteReminderImage,
+} from '../../../reminderImageStore.js';
+
+function isTrustedDiscordAttachmentUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl ?? ''));
+    return u.protocol === 'https:' && (u.hostname === 'cdn.discordapp.com' || u.hostname === 'media.discordapp.net');
+  } catch {
+    return false;
+  }
+}
 
 export const MAX_PERSONAL_REMINDERS = 5;
 
@@ -181,6 +196,16 @@ export async function handleRemind(ctx) {
         : `❌ Không thể xóa lời nhắc (${delRes?.reason ?? 'CONFLICT'}).`);
     }
 
+    // Clean up orphaned Redis image if no remaining reminder references it
+    const orphanImgId = parseRedisImageRef(existing.imageUrl);
+    if (orphanImgId) {
+      const stillReferenced = (delRes.reminders ?? []).some((r) => parseRedisImageRef(r?.imageUrl) === orphanImgId);
+      if (!stillReferenced) {
+        const redis = configStore._redis ?? client?.stateStore?._redis ?? null;
+        await deleteReminderImage(redis, guild.id, orphanImgId).catch(() => {});
+      }
+    }
+
     return reply(isInteraction
       ? { content: `🗑️ Đã xóa lời nhắc \`${id}\`.`, ephemeral: true }
       : `🗑️ Đã xóa lời nhắc \`${id}\`.`);
@@ -192,6 +217,7 @@ export async function handleRemind(ctx) {
   let repeat = 'none';
   let requestedChannel = null;
   let requestedRole = null;
+  let attachment = null;
 
   if (isInteraction) {
     msgText = String(source.options.getString('message') ?? '').trim();
@@ -199,6 +225,7 @@ export async function handleRemind(ctx) {
     repeat = String(source.options.getString('repeat') ?? 'none').trim() || 'none';
     requestedChannel = source.options.getChannel('channel');
     requestedRole = source.options.getRole('role');
+    attachment = source.options.getAttachment?.('image') ?? null;
   } else {
     timeRaw = parts[1] ?? '';
     msgText = parts.slice(2).join(' ').trim();
@@ -236,6 +263,41 @@ export async function handleRemind(ctx) {
     }
   }
 
+  const redis = configStore._redis ?? client?.stateStore?._redis ?? null;
+  let savedImg = null;
+  if (attachment) {
+    if (!isTrustedDiscordAttachmentUrl(attachment.url)) {
+      return reply(isInteraction
+        ? { content: '❌ Nguồn ảnh đính kèm không hợp lệ (chỉ chấp nhận Discord CDN).', ephemeral: true }
+        : '❌ Nguồn ảnh đính kèm không hợp lệ.');
+    }
+    if (Number(attachment.size) > MAX_REMINDER_UPLOAD_BYTES) {
+      return reply(isInteraction
+        ? { content: '❌ Ảnh đính kèm quá lớn (tối đa 2 MB trước khi nén).', ephemeral: true }
+        : '❌ Ảnh đính kèm quá lớn (tối đa 2 MB).');
+    }
+
+    if (isInteraction && typeof source.deferReply === 'function' && !source.deferred && !source.replied) {
+      await source.deferReply().catch(() => {});
+    }
+
+    try {
+      const resp = await fetch(attachment.url, { signal: AbortSignal.timeout(10_000) });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const rawBuffer = Buffer.from(await resp.arrayBuffer());
+      savedImg = await saveReminderImage(redis, guild.id, {
+        buffer: rawBuffer,
+        name: attachment.name || 'discord-image',
+        createdBy: user.id,
+      });
+    } catch (err) {
+      const msg = err?.message || 'Không thể tải hoặc nén ảnh đính kèm.';
+      return reply({ content: `❌ Lỗi xử lý ảnh đính kèm: ${msg}`, ...(isInteraction && !source.deferred ? { ephemeral: true } : {}) });
+    }
+  }
+
   const created = await configStore.createReminder(guild.id, {
     channelId: targetChannelId,
     message: msgText,
@@ -243,15 +305,19 @@ export async function handleRemind(ctx) {
     repeat: ['none', 'hourly', 'daily', 'weekly'].includes(repeat) ? repeat : 'none',
     userIds: requestedRole && isAdmin ? [] : [user.id],
     roleIds: requestedRole && isAdmin ? [requestedRole.id] : [],
+    imageUrl: savedImg?.ref ?? '',
     enabled: true,
     createdByUserId: user.id,
   });
 
   if (!created?.ok) {
+    if (savedImg?.id) {
+      await deleteReminderImage(redis, guild.id, savedImg.id).catch(() => {});
+    }
     const errText = created?.reason === 'LIMIT_EXCEEDED'
       ? '❌ Server đã đạt giới hạn tối đa 50 reminders.'
       : `❌ Không thể tạo lời nhắc (${created?.reason ?? 'INVALID'}).`;
-    return reply(isInteraction ? { content: errText, ephemeral: true } : errText);
+    return reply(isInteraction && !source.deferred ? { content: errText, ephemeral: true } : errText);
   }
 
   const unixSec = Math.floor(parsedTime.targetMs / 1000);
@@ -264,7 +330,8 @@ export async function handleRemind(ctx) {
           `**ID:** \`${created.reminder.id}\``,
           `**Nội dung:** ${created.reminder.message}`,
           `**Thời gian:** <t:${unixSec}:F> (<t:${unixSec}:R>, khoảng ${deltaStr} nữa)`,
-          `**Kênh:** <#${created.reminder.channelId}> · **Lặp lại:** \`${created.reminder.repeat}\``
+          `**Kênh:** <#${created.reminder.channelId}> · **Lặp lại:** \`${created.reminder.repeat}\``,
+          ...(savedImg ? [`**Ảnh đính kèm:** \`${savedImg.name}\` (${Math.round(savedImg.size / 1024)} KB)`] : [])
         ].join('\n'))
         .setColor(0x3ba55d)
     ]

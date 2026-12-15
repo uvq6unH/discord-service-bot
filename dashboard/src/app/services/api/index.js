@@ -192,4 +192,18 @@ export const api = {
       headers,
     }).then(r => r.json());
   },
+
+  listReminderImages: (guildId) =>
+    apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminder-images`).then(r => r.json()),
+
+  uploadReminderImage: (guildId, { name, dataBase64 }) =>
+    apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminder-images`, {
+      method: 'POST',
+      body: { name, dataBase64 },
+    }).then(r => r.json()),
+
+  deleteReminderImage: (guildId, imgId) =>
+    apiFetch(`/api/guilds/${encodeURIComponent(guildId)}/reminder-images/${encodeURIComponent(imgId)}`, {
+      method: 'DELETE',
+    }).then(r => r.json()),
 };

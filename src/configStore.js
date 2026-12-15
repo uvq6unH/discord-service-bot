@@ -5,6 +5,7 @@ import { createUpstashFromEnv } from './upstash.js';
 import { defaultConfig, COMMAND_TYPES, builtInTypesByName } from './configDefaults.js';
 import { createMutexPool } from './asyncMutex.js';
 import { withRedisLock } from './distributedLock.js';
+import { parseRedisImageRef, formatRedisImageRef } from './reminderImageStore.js';
 const snowflakePattern = /^\d{17,20}$/;
 
 function clone(value) {
@@ -148,7 +149,9 @@ function normalizeReminders(reminders, previousReminders = []) {
     const repeat = ['none', 'hourly', 'daily', 'weekly', 'monthly'].includes(item?.repeat) ? item.repeat : 'none';
     const enabled = item?.enabled !== false;
 
-    const imageUrl = sanitizeHttpUrl(item?.imageUrl);
+    const trimmedImg = typeof item?.imageUrl === 'string' ? item.imageUrl.trim() : '';
+    const redisImgId = parseRedisImageRef(trimmedImg);
+    const imageUrl = redisImgId ? formatRedisImageRef(redisImgId) : sanitizeHttpUrl(trimmedImg);
 
     if (!id || !channelId || !message || !time) continue;
 

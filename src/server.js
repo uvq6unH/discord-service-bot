@@ -14,6 +14,15 @@ import { safeJsonParse } from './safeJson.js';
 import { createLogger } from './logger.js';
 import { registerAnalyticsRoutes } from './routes/analyticsRoutes.js';
 import { registerGuildOperationsRoutes } from './routes/guildOperationsRoutes.js';
+import {
+  isValidReminderImageUrl,
+  listReminderImages,
+  saveReminderImage,
+  getReminderImage,
+  deleteReminderImage,
+  parseImageDataUriOrBase64,
+  IMG_ID_PATTERN,
+} from './reminderImageStore.js';
 const snowflakePattern = /^\d{17,20}$/;
 const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{4,128}$/;
 // React build output (pnpm build:ui → public-react/)
@@ -150,8 +159,8 @@ function validateReminderPayload(item, { partial = false, label = 'Lời nhắc'
   if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
     errors.push(`${label}: Trạng thái enabled phải là boolean.`);
   }
-  if (item.imageUrl !== undefined && !isValidHttpUrl(item.imageUrl)) {
-    errors.push(`${label}: imageUrl phải là URL http/https hợp lệ (tối đa 500 ký tự).`);
+  if (item.imageUrl !== undefined && !(isValidHttpUrl(item.imageUrl) || isValidReminderImageUrl(item.imageUrl))) {
+    errors.push(`${label}: imageUrl phải là URL http/https hợp lệ hoặc ảnh đã tải lên (redis-img:...).`);
   }
   if (item.userIds !== undefined) {
     if (!Array.isArray(item.userIds) || item.userIds.length > 25 || item.userIds.some((u) => !snowflakePattern.test(String(u ?? '').trim()))) {
@@ -318,6 +327,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
     },
   }));
 
+  app.use('/api/guilds/:guildId/reminder-images', express.json({ limit: '512kb' }));
   app.use(express.json({ limit: '128kb' }));
   const writeRateLimit = createRateLimiter({
     windowMs: 60_000,
@@ -1333,6 +1343,91 @@ export function createServer({ configStore, stateStore, redis = null }) {
       reminders: result.reminders,
       configVersion: result.configVersion,
     });
+  });
+
+  app.get('/api/guilds/:guildId/reminder-images', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    try {
+      const images = await listReminderImages(redis, req.guildId);
+      return res.json({ images });
+    } catch (err) {
+      console.error('[reminder-images:list] error:', err.message);
+      return res.status(500).json({ error: 'Không thể tải thư viện ảnh nhắc nhở.' });
+    }
+  });
+
+  app.post('/api/guilds/:guildId/reminder-images', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    try {
+      const rawData = req.body?.dataBase64 ?? req.body?.dataUri;
+      const rawName = req.body?.name ?? '';
+      const rawBuffer = parseImageDataUriOrBase64(rawData);
+      const saved = await saveReminderImage(redis, req.guildId, {
+        buffer: rawBuffer,
+        name: rawName,
+        createdBy: req.user?.id ?? req.session?.user?.id ?? 'dashboard',
+      });
+
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'UPLOAD_REMINDER_IMAGE',
+          details: { imgId: saved.id, name: saved.name, size: saved.size, mimeType: saved.mimeType }
+        });
+      }
+
+      return res.status(201).json({
+        image: saved,
+        url: `/api/guilds/${encodeURIComponent(req.guildId)}/reminder-images/${encodeURIComponent(saved.id)}`,
+      });
+    } catch (err) {
+      const code = err?.code || 'UPLOAD_FAILED';
+      const status = code === 'IMAGE_TOO_LARGE' ? 413 : 400;
+      return res.status(status).json({ error: err.message || 'Không thể tải ảnh lên.', code });
+    }
+  });
+
+  app.get('/api/guilds/:guildId/reminder-images/:imgId', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    const imgId = String(req.params.imgId ?? '').trim();
+    if (!IMG_ID_PATTERN.test(imgId)) {
+      return res.status(400).json({ error: 'ID ảnh không hợp lệ.', code: 'INVALID_IMAGE_ID' });
+    }
+    try {
+      const image = await getReminderImage(redis, req.guildId, imgId);
+      if (!image) {
+        return res.status(404).json({ error: 'Không tìm thấy ảnh.', code: 'NOT_FOUND' });
+      }
+      res.setHeader('Content-Type', image.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `inline; filename="${image.id}.${image.ext}"`);
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+      return res.send(image.buffer);
+    } catch (err) {
+      console.error('[reminder-images:get] error:', err.message);
+      return res.status(500).json({ error: 'Lỗi đọc ảnh từ lưu trữ.' });
+    }
+  });
+
+  app.delete('/api/guilds/:guildId/reminder-images/:imgId', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+    const imgId = String(req.params.imgId ?? '').trim();
+    if (!IMG_ID_PATTERN.test(imgId)) {
+      return res.status(400).json({ error: 'ID ảnh không hợp lệ.', code: 'INVALID_IMAGE_ID' });
+    }
+    try {
+      const result = await deleteReminderImage(redis, req.guildId, imgId);
+      if (!result.deleted) {
+        return res.status(404).json({ error: 'Không tìm thấy ảnh để xóa.', code: 'NOT_FOUND' });
+      }
+      if (redis) {
+        await addAuditLog(redis, req.guildId, {
+          ...getAuditActor(req),
+          action: 'DELETE_REMINDER_IMAGE',
+          details: { imgId }
+        });
+      }
+      return res.json({ success: true, imgId });
+    } catch (err) {
+      console.error('[reminder-images:delete] error:', err.message);
+      return res.status(500).json({ error: 'Không thể xóa ảnh.' });
+    }
   });
 
   app.get('/api/state', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {

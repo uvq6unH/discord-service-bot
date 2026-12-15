@@ -271,6 +271,12 @@ function buildSlashOptions(command) {
             description: 'Tag Role (chỉ Admin/ManageGuild)',
             type: ApplicationCommandOptionType.Role,
             required: false
+          },
+          {
+            name: 'image',
+            description: 'Ảnh đính kèm nhắc nhở (tự nén & lưu Upstash)',
+            type: ApplicationCommandOptionType.Attachment,
+            required: false
           }
         ]
       },

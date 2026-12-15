@@ -1,14 +1,100 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import IMEInput from '../../../shared/primitives/IMEInput.jsx';
 import { useReminders } from '../hooks/useReminders.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
-import { Trash2, Plus, Image as ImageIcon, X } from 'lucide-react';
+import { Trash2, Plus, Image as ImageIcon, X, Upload, HardDrive } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { REMINDER_IMAGE_PRESETS } from '../services/reminder.service.js';
+import { api } from '../../../app/services/api/index.js';
 
-function ReminderItemRow({ reminder, channels, members, roles, onUpdate, onRemove }) {
+const MAX_CLIENT_IMAGE_BYTES = 280 * 1024;
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không thể đọc file ảnh.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function estimateDataUriBytes(dataUri) {
+  const idx = dataUri.indexOf('base64,');
+  if (idx === -1) return dataUri.length;
+  const b64 = dataUri.slice(idx + 7);
+  return Math.floor((b64.length * 3) / 4);
+}
+
+async function compressImageFileForUpload(file) {
+  if (!file) throw new Error('Chưa chọn file ảnh.');
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Ảnh quá lớn (tối đa 10 MB trước khi nén).');
+  }
+
+  if (file.type === 'image/gif') {
+    if (file.size > MAX_CLIENT_IMAGE_BYTES) {
+      throw new Error('Ảnh GIF động vượt quá 280 KB. Vui lòng chọn GIF nhỏ hơn hoặc ảnh PNG/JPG.');
+    }
+    return { name: file.name, dataBase64: await readFileAsDataUrl(file) };
+  }
+
+  if (file.size <= MAX_CLIENT_IMAGE_BYTES && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    return { name: file.name, dataBase64: await readFileAsDataUrl(file) };
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('File không phải ảnh hợp lệ.'));
+      el.src = objectUrl;
+    });
+
+    const tryWidths = img.width > 1024 ? [1024, 720, 512] : [img.width, 640];
+    for (const targetW of tryWidths) {
+      const ratio = img.width > targetW ? targetW / img.width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * ratio));
+      canvas.height = Math.max(1, Math.round(img.height * ratio));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Trình duyệt không hỗ trợ nén ảnh canvas.');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      for (const quality of [0.84, 0.72, 0.6, 0.45]) {
+        const dataUri = canvas.toDataURL('image/jpeg', quality);
+        if (estimateDataUriBytes(dataUri) <= MAX_CLIENT_IMAGE_BYTES) {
+          return { name: file.name, dataBase64: dataUri };
+        }
+      }
+    }
+    throw new Error('Không thể nén ảnh xuống dưới 280 KB. Vui lòng chọn ảnh khác.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function resolveReminderPreviewUrl(imageUrl, guildId) {
+  const trimmed = String(imageUrl ?? '').trim();
+  if (trimmed.startsWith('redis-img:') && guildId) {
+    const imgId = trimmed.slice('redis-img:'.length);
+    return `/api/guilds/${encodeURIComponent(guildId)}/reminder-images/${encodeURIComponent(imgId)}`;
+  }
+  return trimmed;
+}
+
+function ReminderItemRow({ reminder, channels, members, roles, guildId, uploadedImages, onImagesChange, onUpdate, onRemove }) {
+  const fileInputRef = useRef(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  const previewUrl = resolveReminderPreviewUrl(reminder.imageUrl, guildId);
+  useEffect(() => {
+    setPreviewFailed(false);
+  }, [previewUrl]);
   const { t } = useLanguage();
   const textChannels = channels.filter(c => c.type === 0 || c.type === 5);
 
@@ -241,6 +327,141 @@ function ReminderItemRow({ reminder, channels, members, roles, onUpdate, onRemov
               )}
             </div>
 
+            {/* Upload from computer + Quick Presets */}
+            <div style={{ marginBottom: 'var(--space-2)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-2)' }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file || !guildId) return;
+                  setUploadError('');
+                  setUploadingImage(true);
+                  try {
+                    const payload = await compressImageFileForUpload(file);
+                    const res = await api.uploadReminderImage(guildId, payload);
+                    if (res?.image?.ref) {
+                      onImagesChange((prev) => [res.image, ...prev.filter((i) => i.id !== res.image.id)]);
+                      onUpdate(reminder.id, { imageUrl: res.image.ref });
+                    }
+                  } catch (err) {
+                    setUploadError(err?.message || 'Tải ảnh lên thất bại.');
+                  } finally {
+                    setUploadingImage(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn--secondary"
+                disabled={uploadingImage || !guildId}
+                onClick={() => fileInputRef.current?.click()}
+                style={{
+                  fontSize: '11px',
+                  padding: 'var(--space-1) var(--space-2-5)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Upload size={12} />
+                {uploadingImage ? t("Compressing & Uploading...") : t("Choose Image from Device")}
+              </button>
+              <span style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
+                PNG / JPG / WebP / GIF (≤ 300 KB Upstash)
+              </span>
+            </div>
+
+            {uploadError && (
+              <div style={{ fontSize: '11px', color: 'var(--red)', fontFamily: 'var(--font-mono)', marginBottom: 'var(--space-2)' }}>
+                ⚠️ {uploadError}
+              </div>
+            )}
+
+            {/* Guild Upstash Uploaded Images Library */}
+            {uploadedImages?.length > 0 && (
+              <div style={{ marginBottom: 'var(--space-2-5)' }}>
+                <span style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', gap: '4px', marginBottom: 'var(--space-1-5)' }}>
+                  <HardDrive size={11} /> {t("Server Saved Images (Upstash)")} ({uploadedImages.length}/20):
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1-5)' }}>
+                  {uploadedImages.map((img) => {
+                    const isSelected = String(reminder.imageUrl ?? '').trim() === img.ref;
+                    return (
+                      <div
+                        key={img.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          background: isSelected ? 'rgba(88, 101, 242, 0.15)' : 'var(--surface-2)',
+                          border: isSelected ? '1px solid var(--primary, #5865F2)' : '1px solid var(--border)',
+                          borderRadius: '4px',
+                          padding: '3px 6px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onUpdate(reminder.id, { imageUrl: isSelected ? '' : img.ref })}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            cursor: 'pointer',
+                            color: isSelected ? 'var(--primary, #5865F2)' : 'var(--text-2)',
+                            fontSize: '11px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
+                          }}
+                          title={`${img.name} (${Math.round((img.size || 0) / 1024)} KB)`}
+                        >
+                          <img
+                            src={`/api/guilds/${encodeURIComponent(guildId)}/reminder-images/${encodeURIComponent(img.id)}`}
+                            alt={img.name}
+                            style={{ width: '20px', height: '14px', objectFit: 'cover', borderRadius: '2px' }}
+                          />
+                          <span style={{ maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {img.name}
+                          </span>
+                          {isSelected && <span style={{ fontSize: '10px', fontWeight: 'bold' }}>✓</span>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.deleteReminderImage(guildId, img.id);
+                              onImagesChange((prev) => prev.filter((item) => item.id !== img.id));
+                              if (isSelected) {
+                                onUpdate(reminder.id, { imageUrl: '' });
+                              }
+                            } catch (err) {
+                              setUploadError(err?.message || 'Không thể xóa ảnh.');
+                            }
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: '0 2px',
+                            cursor: 'pointer',
+                            color: 'var(--text-3)',
+                            display: 'inline-flex',
+                            alignItems: 'center'
+                          }}
+                          title={t("Delete from Upstash")}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Quick Presets Selection ("Ảnh chọn trước") */}
             <div style={{ marginBottom: 'var(--space-2)' }}>
               <span style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', display: 'block', marginBottom: 'var(--space-1-5)' }}>
@@ -289,7 +510,11 @@ function ReminderItemRow({ reminder, channels, members, roles, onUpdate, onRemov
             </div>
 
             {/* Live Image Preview Card */}
-            {String(reminder.imageUrl ?? '').trim() && (
+            {String(reminder.imageUrl ?? '').trim() && (() => {
+              const rawImg = String(reminder.imageUrl ?? '').trim();
+              const previewSrc = resolveReminderPreviewUrl(rawImg, guildId);
+              const isRedisStored = rawImg.startsWith('redis-img:');
+              return (
               <div style={{
                 marginTop: 'var(--space-2-5)',
                 padding: 'var(--space-2)',
@@ -311,31 +536,32 @@ function ReminderItemRow({ reminder, channels, members, roles, onUpdate, onRemov
                   alignItems: 'center',
                   justifyContent: 'center'
                 }}>
-                  <img
-                    src={String(reminder.imageUrl ?? '').trim()}
-                    alt="Reminder Banner Preview"
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                      if (e.currentTarget.parentElement) {
-                        e.currentTarget.parentElement.innerHTML = '<span style="font-size: 10px; color: var(--red); font-family: var(--font-mono);">Failed</span>';
-                      }
-                    }}
-                  />
+                  {previewFailed ? (
+                    <span style={{ fontSize: '10px', color: 'var(--red)', fontFamily: 'var(--font-mono)' }}>Failed</span>
+                  ) : (
+                    <img
+                      key={previewSrc}
+                      src={previewSrc}
+                      alt="Reminder Banner Preview"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      onError={() => setPreviewFailed(true)}
+                    />
+                  )}
                 </div>
                 <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                   <div style={{ fontSize: '11px', color: 'var(--text-1)', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span>{t("Image Preview")}</span>
                     <span style={{ fontSize: '9px', background: 'rgba(88, 101, 242, 0.2)', color: 'var(--primary, #5865F2)', padding: '1px 5px', borderRadius: '3px', fontFamily: 'var(--font-mono)' }}>
-                      ATTACHED
+                      {isRedisStored ? 'UPSTASH' : 'ATTACHED'}
                     </span>
                   </div>
                   <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                    {String(reminder.imageUrl ?? '').trim()}
+                    {rawImg}
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
 
           {/* Target Channel */}
@@ -392,6 +618,25 @@ export default function ReminderServicesPage() {
     updateReminder
   } = useReminders();
   const { t } = useLanguage();
+  const [uploadedImages, setUploadedImages] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedGuild?.id) {
+      setUploadedImages([]);
+      return;
+    }
+    api.listReminderImages(selectedGuild.id)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.images)) {
+          setUploadedImages(res.images);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setUploadedImages([]);
+      });
+    return () => { cancelled = true; };
+  }, [selectedGuild?.id]);
 
   if (loading || !config) {
     return (
@@ -493,6 +738,9 @@ export default function ReminderServicesPage() {
                   channels={channels}
                   roles={roles}
                   members={members}
+                  guildId={selectedGuild?.id}
+                  uploadedImages={uploadedImages}
+                  onImagesChange={setUploadedImages}
                   onUpdate={updateReminder}
                   onRemove={removeReminder}
                 />

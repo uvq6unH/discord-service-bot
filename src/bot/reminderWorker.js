@@ -15,13 +15,15 @@
  */
 
 import crypto from 'node:crypto';
-import { PermissionFlagsBits, EmbedBuilder } from 'discord.js';
+import { PermissionFlagsBits, EmbedBuilder, AttachmentBuilder } from 'discord.js';
 import { resolveEmojiNames } from './emojiMap.js';
 import { withRedisLock } from '../distributedLock.js';
 import { isGuildInaccessible, setGuildLifecycle } from '../guildLifecycle.js';
+import { parseRedisImageRef, getReminderImage } from '../reminderImageStore.js';
 
 export function isValidImageUrl(url) {
   if (!url || typeof url !== 'string') return false;
+  if (parseRedisImageRef(url) !== null) return true;
   try {
     const parsed = new URL(url.trim());
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
@@ -1070,7 +1072,34 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
     
     let sendPayload = finalText;
     const cleanImageUrl = typeof reminder.imageUrl === 'string' ? reminder.imageUrl.trim() : '';
-    if (cleanImageUrl && isValidImageUrl(cleanImageUrl)) {
+    const redisImgId = parseRedisImageRef(cleanImageUrl);
+    if (redisImgId) {
+      try {
+        const storedImg = await getReminderImage(redis, guild.id, redisImgId);
+        if (storedImg) {
+          const filename = `reminder-banner.${storedImg.ext}`;
+          const attachment = new AttachmentBuilder(storedImg.buffer, { name: filename });
+          const embed = new EmbedBuilder()
+            .setColor(0x5865F2)
+            .setImage(`attachment://${filename}`);
+
+          const intervalLabel = reminder.repeat && reminder.repeat !== 'none'
+            ? `Lặp lại: ${reminder.repeat}`
+            : 'Nhắc nhở một lần';
+          embed.setFooter({ text: `⏰ ${intervalLabel}` });
+
+          sendPayload = {
+            content: finalText,
+            embeds: [embed],
+            files: [attachment],
+          };
+        } else {
+          console.warn(`[reminder] Image ref ${cleanImageUrl} missing for ${reminder.id} in guild ${guild.id}; sending text-only.`);
+        }
+      } catch (imgErr) {
+        console.warn(`[reminder] Failed loading image ${cleanImageUrl} for ${reminder.id}: ${imgErr.message}; sending text-only.`);
+      }
+    } else if (cleanImageUrl && isValidImageUrl(cleanImageUrl)) {
       const embed = new EmbedBuilder()
         .setColor(0x5865F2)
         .setImage(cleanImageUrl);
