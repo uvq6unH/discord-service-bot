@@ -73,6 +73,9 @@ function makeMockRedis() {
     rpush: vi.fn(async () => 1),
     lpush: vi.fn(async () => 1),
     ltrim: vi.fn(async () => 'OK'),
+    smembers: vi.fn(async () => []),
+    sadd: vi.fn(async () => 1),
+    srem: vi.fn(async () => 1),
   };
 }
 
@@ -319,7 +322,7 @@ describe('Wave 3 Scalability & Security Fixes', () => {
       process.env.ADMIN_USER_IDS = 'u_admin';
 
       const redis = makeMockRedis();
-      const configStore = new ConfigStore('./data/test-wave3-missing.json', { redis: null });
+      const configStore = new ConfigStore(null, redis);
 
       const app = createServer({
         configStore,
