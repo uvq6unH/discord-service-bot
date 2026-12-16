@@ -41,6 +41,31 @@ import { runAutoMod, runMentionReact }         from './bot/autoMod.js';
 import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig }                       from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
+import {
+  GUILD_CACHE_MEMBER_CHUNK_SIZE,
+  GUILD_CACHE_REFRESH_MS,
+  REDIS_PENDING_RECONCILE_KEY,
+  pendingReconcileGuilds,
+  metaDebounceTimers,
+  writeMemberChunksToRedis,
+  writeGuildMetaCache,
+  reconcilePendingGuilds,
+  scheduleGuildMetaRefresh,
+  writeGuildCache,
+} from './bot/guildCache.js';
+import { startEventQueueWorker }               from './bot/eventQueueWorker.js';
+
+export {
+  GUILD_CACHE_MEMBER_CHUNK_SIZE,
+  REDIS_PENDING_RECONCILE_KEY,
+  pendingReconcileGuilds,
+  metaDebounceTimers,
+  writeMemberChunksToRedis,
+  writeGuildMetaCache,
+  reconcilePendingGuilds,
+  scheduleGuildMetaRefresh,
+  writeGuildCache,
+};
 
 export function extractApplicationOwnerIds(botClient) {
   const owner = botClient?.application?.owner;
@@ -76,229 +101,6 @@ function isCommandDisabled(config, name, type = null) {
   if (name && disabledSet.has(String(name).trim().toLowerCase())) return true;
   if (type && disabledSet.has(String(type).trim().toLowerCase())) return true;
   return false;
-}
-
-// ── Guild Cache ───────────────────────────────────────────────────────────────
-// Hai key tách biệt để tránh Upstash 1 MB REST limit trên guild lớn:
-//   guild_cache:{id}         → meta (name, iconURL, channels[], roles[], memberCount)
-//   guild_cache:{id}:members → members[] riêng biệt
-// TTL: 15 phút. Bot refresh mỗi 10 phút + GuildCreate/GuildUpdate.
-
-const GUILD_CACHE_KEY               = (id) => `guild_cache:${id}`;
-const GUILD_CACHE_MEMBERS_KEY       = (id) => `guild_cache:${id}:members`;
-const GUILD_CACHE_MEMBERS_META_KEY  = (id) => `guild_cache:${id}:members:meta`;
-const GUILD_CACHE_MEMBERS_CHUNK_KEY = (id, idx) => `guild_cache:${id}:members:p:${idx}`;
-export const GUILD_CACHE_MEMBER_CHUNK_SIZE = 500;
-const GUILD_CACHE_TTL_S             = 2700;
-const GUILD_CACHE_REFRESH_MS        = 30 * 60_000;
-
-/**
- * Persist guild member cache in bounded 500-member chunks to respect Upstash 1 MB limits,
- * cleaning up any stale higher-indexed chunks and legacy monolithic :members key.
- */
-export async function writeMemberChunksToRedis(
-  redis,
-  guildId,
-  members,
-  ttlSeconds = GUILD_CACHE_TTL_S,
-  chunkSize = GUILD_CACHE_MEMBER_CHUNK_SIZE
-) {
-  if (!redis || !guildId) return { chunks: 0, total: 0, totalBytes: 0 };
-
-  const safeList = Array.isArray(members) ? members : [];
-  const effectiveChunkSize = Math.max(1, Number(chunkSize) || GUILD_CACHE_MEMBER_CHUNK_SIZE);
-  const chunkCount = safeList.length === 0 ? 0 : Math.ceil(safeList.length / effectiveChunkSize);
-
-  let prevChunks = 0;
-  try {
-    const rawPrevMeta = await redis.get(GUILD_CACHE_MEMBERS_META_KEY(guildId));
-    if (rawPrevMeta) {
-      const parsedPrev = typeof rawPrevMeta === 'string' ? JSON.parse(rawPrevMeta) : rawPrevMeta;
-      if (Number.isInteger(parsedPrev?.chunks) && parsedPrev.chunks > chunkCount) {
-        prevChunks = parsedPrev.chunks;
-      }
-    }
-  } catch {
-    // non-fatal
-  }
-
-  let totalBytes = 0;
-  for (let idx = 0; idx < chunkCount; idx += 1) {
-    const slice = safeList.slice(idx * effectiveChunkSize, (idx + 1) * effectiveChunkSize);
-    const payload = JSON.stringify(slice);
-    totalBytes += Buffer.byteLength(payload);
-    await redis.set(GUILD_CACHE_MEMBERS_CHUNK_KEY(guildId, idx), payload, 'EX', ttlSeconds);
-  }
-
-  const metaPayload = JSON.stringify({
-    chunks: chunkCount,
-    total: safeList.length,
-    chunkSize: effectiveChunkSize,
-    updatedAt: new Date().toISOString(),
-  });
-  await redis.set(GUILD_CACHE_MEMBERS_META_KEY(guildId), metaPayload, 'EX', ttlSeconds);
-
-  // Clean up excess chunks if member count shrank, plus legacy monolithic key
-  const staleKeys = [GUILD_CACHE_MEMBERS_KEY(guildId)];
-  for (let idx = chunkCount; idx < prevChunks; idx += 1) {
-    staleKeys.push(GUILD_CACHE_MEMBERS_CHUNK_KEY(guildId, idx));
-  }
-  if (typeof redis.del === 'function') {
-    await Promise.all(staleKeys.map((k) => redis.del(k).catch(() => null)));
-  }
-
-  return { chunks: chunkCount, total: safeList.length, totalBytes };
-}
-
-export async function writeGuildMetaCache(guild, redis, retries = 2) {
-  if (!redis || !guild) return { ok: false, metaBytes: 0 };
-  try {
-    let fetchedChannels;
-    try {
-      fetchedChannels = await guild.channels.fetch();
-    } catch {
-      fetchedChannels = guild.channels.cache;
-    }
-    const channels = [...(fetchedChannels?.values?.() || [])]
-      .filter((c) => c && c.id)
-      .map((c) => ({ id: c.id, name: c.name, type: c.type }));
-
-    let fetchedRoles;
-    try {
-      fetchedRoles = await guild.roles.fetch();
-    } catch {
-      fetchedRoles = guild.roles.cache;
-    }
-
-    const roles = [...(fetchedRoles?.values?.() || [])]
-      .filter((r) => r && r.id)
-      .map((r) => ({
-        id: r.id, name: r.name, rawPosition: r.rawPosition,
-        color: r.color ? `#${r.color.toString(16).padStart(6, '0')}` : null,
-      }))
-      .sort((a, b) => b.rawPosition - a.rawPosition);
-
-    const cachedMembers = [...(guild.members?.cache?.values?.() || [])];
-    const hasFullMembers = cachedMembers.length > 0 && cachedMembers.length >= (guild.memberCount || 0);
-    const humanCount = hasFullMembers ? cachedMembers.filter((m) => !m.user?.bot).length : undefined;
-    const botCount = hasFullMembers ? cachedMembers.filter((m) => m.user?.bot).length : undefined;
-    const emojiCount = guild.emojis?.cache ? guild.emojis.cache.size : undefined;
-
-    // Key 1: meta — kích thước nhỏ, dùng cho /api/guild-data
-    const metaPayload = JSON.stringify({
-      name:        guild.name,
-      iconURL:     guild.iconURL?.({ size: 64 }) ?? null,
-      channels,
-      roles,
-      memberCount: guild.memberCount,
-      ...(humanCount !== undefined ? { humanCount, botCount } : {}),
-      ...(emojiCount !== undefined ? { emojiCount } : {}),
-      ownerId:     guild.ownerId,
-      premiumSubscriptionCount: guild.premiumSubscriptionCount ?? 0,
-      premiumTier: guild.premiumTier ?? 0,
-      updatedAt:   new Date().toISOString(),
-    });
-    await redis.set(GUILD_CACHE_KEY(guild.id), metaPayload, 'EX', GUILD_CACHE_TTL_S);
-    pendingReconcileGuilds.delete(guild.id);
-    redis.srem?.(REDIS_PENDING_RECONCILE_KEY, guild.id).catch?.(() => null);
-    console.log(`[guild-cache] ⚡ Meta updated for ${guild.name} (${guild.id}): ${channels.length} channels, ${roles.length} roles`);
-    return { ok: true, metaBytes: Buffer.byteLength(metaPayload) };
-  } catch (err) {
-    console.error(`[guild-cache] ❌ Failed to write meta cache for ${guild.id}:`, err.message);
-    if (retries > 0) {
-      setTimeout(() => writeGuildMetaCache(guild, redis, retries - 1).catch(() => null), 1500).unref?.();
-    } else {
-      pendingReconcileGuilds.add(guild.id);
-      redis.sadd?.(REDIS_PENDING_RECONCILE_KEY, guild.id).catch?.(() => null);
-    }
-    return { ok: false, metaBytes: 0 };
-  }
-}
-
-export const REDIS_PENDING_RECONCILE_KEY = 'cache:pending_reconcile_guilds';
-export const pendingReconcileGuilds = new Set();
-export async function reconcilePendingGuilds(client, redis) {
-  if (!redis || !client?.guilds?.cache) return 0;
-
-  // Restore any pending guilds persisted in Redis from prior crashed process
-  try {
-    const persisted = await redis.smembers?.(REDIS_PENDING_RECONCILE_KEY);
-    if (Array.isArray(persisted)) {
-      for (const id of persisted) pendingReconcileGuilds.add(id);
-    }
-  } catch {}
-
-  if (pendingReconcileGuilds.size === 0) return 0;
-  let recovered = 0;
-  for (const guildId of [...pendingReconcileGuilds]) {
-    const guild = client.guilds.cache.get(guildId);
-    if (guild) {
-      const res = await writeGuildMetaCache(guild, redis, 0);
-      if (res?.ok) {
-        recovered++;
-      }
-    } else {
-      pendingReconcileGuilds.delete(guildId);
-      redis.srem?.(REDIS_PENDING_RECONCILE_KEY, guildId).catch?.(() => null);
-    }
-  }
-  return recovered;
-}
-
-export const metaDebounceTimers = new Map();
-export function scheduleGuildMetaRefresh(guild, redis, delayMs = 2000) {
-  if (!guild || !redis) return;
-  const existing = metaDebounceTimers.get(guild.id);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(() => {
-    metaDebounceTimers.delete(guild.id);
-    writeGuildMetaCache(guild, redis).catch((err) =>
-      console.error(`[guild-cache] Debounced meta update failed for ${guild.id}:`, err.message)
-    );
-  }, delayMs);
-  timer.unref?.();
-  metaDebounceTimers.set(guild.id, timer);
-  return timer;
-}
-
-export async function writeGuildCache(guild, redis) {
-  if (!redis) return;
-  try {
-    const metaRes = await writeGuildMetaCache(guild, redis);
-
-    // Key 2: members — scale theo kích thước guild, dùng cho /api/members
-    let membersFetched;
-    try {
-      membersFetched = await Promise.race([
-        guild.members.fetch(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8_000)),
-      ]);
-    } catch {
-      membersFetched = guild.members.cache;
-    }
-
-    const members = [...membersFetched.values()]
-      .filter((m) => m?.user?.id)
-      .map((m) => ({
-        id:          m.user.id,
-        username:    m.user.username,
-        displayName: m.displayName,
-        avatar:      m.user.avatar ?? null,
-        joinedAt:    m.joinedAt ? m.joinedAt.toISOString() : null,
-      }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
-
-    const chunkStats = await writeMemberChunksToRedis(redis, guild.id, members, GUILD_CACHE_TTL_S);
-    redis.incr('stats:guild_cache_refresh').catch(() => null);
-
-    console.log(
-      `[guild-cache] ✅ ${guild.name} (${guild.id})` +
-      ` — meta ${Math.round((metaRes?.metaBytes ?? 0) / 1024)}KB,` +
-      ` members ${members.length} in ${chunkStats.chunks} chunk(s) (${Math.round(chunkStats.totalBytes / 1024)}KB)`
-    );
-  } catch (err) {
-    console.error(`[guild-cache] ❌ Failed to write cache for ${guild.id}:`, err.message);
-  }
 }
 
 // ── Bot factory ───────────────────────────────────────────────────────────────
@@ -579,7 +381,11 @@ export function createBot(configStore, stateStore, redis = null) {
           (guild) => writeGuildMetaCache(guild, redis)
         );
         if (counterHandle) cleanupCallbacks.add(() => clearInterval(counterHandle));
-        const stopQueue = _startEventQueueWorker(readyClient, configStore, redis);
+        const stopQueue = startEventQueueWorker(readyClient, configStore, redis, {
+          writeGuildCache,
+          writeGuildMetaCache,
+          updatePresence: _updatePresence,
+        });
         if (typeof stopQueue === 'function') cleanupCallbacks.add(stopQueue);
       }
 
@@ -1080,278 +886,6 @@ export function createBot(configStore, stateStore, redis = null) {
 }
 
 // ── Internal workers (private) ────────────────────────────────────────────────
-
-function _startEventQueueWorker(client, configStore, redis) {
-  if (!redis) return;
-
-  const EVENT_QUEUE = 'event_queue';
-  const MAX_RETRIES = 3;
-  let isRunning = true;
-
-  const processJob = async (job) => {
-    if (!job || typeof job !== 'object') return;
-    const type = job.type || 'sync_commands';
-    const guildId = job.guildId;
-
-    if (guildId && typeof configStore?.invalidate === 'function') {
-      configStore.invalidate(guildId);
-    }
-
-    if (type === 'sync_commands') {
-      if (!guildId) return;
-      const config = await configStore.getGuildConfig(guildId).catch(() => null);
-      if (!config) return;
-
-      try {
-        const result = await client.syncGuildCommands(guildId, config);
-        redis.incr('stats:slash_sync_processed').catch(() => null);
-        console.log(`[event-queue] Synced commands for ${guildId}:`, result);
-      } catch (err) {
-        const retries = job.retries || 0;
-        if (retries < MAX_RETRIES) {
-          await redis.rpush(EVENT_QUEUE, JSON.stringify({
-            ...job,
-            retries: retries + 1,
-            lastError: err.message,
-            retriedAt: new Date().toISOString(),
-          }));
-          console.warn(`[event-queue] Retry ${retries + 1}/${MAX_RETRIES} for ${guildId}: ${err.message}`);
-        } else {
-          console.error(`[event-queue] Giving up on ${guildId} after ${MAX_RETRIES} retries: ${err.message}`);
-          redis.incr('stats:slash_sync_failed').catch(() => null);
-        }
-      }
-    } else if (type === 'sync_counters' || type === 'create_counter_channels') {
-      if (!guildId) return;
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (guild) {
-        const { syncGuildCounters } = await import('./bot/services/countersEngine.js');
-        const res = await syncGuildCounters(guild, configStore, redis);
-        await writeGuildCache(guild, redis).catch(() => null);
-        console.log(`[event-queue] Counters synced for guild ${guildId}: created=${res.created}, updated=${res.updated}, failed=${res.failed}`);
-      } else {
-        console.warn(`[event-queue] Could not fetch guild ${guildId} for counter sync`);
-      }
-    } else if (type === 'delete_counter_channel') {
-      if (!guildId) return;
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (guild) {
-        const { deleteCounterChannel, cleanupEmptyCounterCategory } = await import('./bot/services/countersEngine.js');
-        if (job.channelId) {
-          await deleteCounterChannel(guild, job.channelId, configStore);
-        } else {
-          await cleanupEmptyCounterCategory(guild, configStore);
-        }
-        await writeGuildMetaCache(guild, redis).catch(() => null);
-      }
-    } else if (type === 'refresh_guild') {
-      if (!guildId) return;
-      const guild = await client.guilds.fetch(guildId).catch(() => null);
-      if (guild) {
-        await writeGuildCache(guild, redis).catch(() => null);
-        console.log(`[event-queue] Refreshed guild cache for ${guildId}`);
-      }
-    } else if (type === 'purge_sessions') {
-      await client.stateStore?.purgeStaleGameSessions?.().catch(() => null);
-      console.log('[event-queue] Purged stale game sessions');
-    } else if (type === 'update_presence') {
-      const [dbText, dbType, dbStreamUrl] = await redis.mget(
-        'config:global:bot_status_text',
-        'config:global:bot_status_type',
-        'config:global:bot_status_stream_url'
-      ).catch(() => [null, null, null]);
-      if (dbText !== null) process.env.BOT_STATUS_TEXT = dbText;
-      if (dbType !== null) process.env.BOT_STATUS_TYPE = dbType;
-      if (dbStreamUrl !== null) process.env.BOT_STATUS_STREAM_URL = dbStreamUrl;
-      _updatePresence(client);
-    } else if (type === 'esports_test_notify') {
-      if (!guildId || !job.channelId) return;
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (!guild) return;
-      const channel = guild.channels.cache.get(job.channelId) || await guild.channels.fetch(job.channelId).catch(() => null);
-      if (!channel || !channel.isTextBased()) return;
-
-      const { EmbedBuilder } = await import('discord.js');
-      const nowSec = Math.floor(Date.now() / 1000);
-      const match1Time = `<t:${nowSec}:t>`;
-      const match1Rel = `<t:${nowSec}:R>`;
-
-      const embed1 = new EmbedBuilder()
-        .setTitle('🇰🇷 LCK KOREA 2026 — TRẬN 1')
-        .setDescription(
-          `⚔️ **T1** 🆚 **Gen.G Esports**\n\n` +
-          `⏰ **Thời gian:** ${match1Time} (${match1Rel})\n` +
-          `🎮 **Thể thức:** \`BO3\` | 🔴 **TRỰC TIẾP**`
-        )
-        .setThumbnail('http://static.lolesports.com/leagues/lck-color-on-black.png')
-        .setColor(0xFF4655);
-
-      const embedResult = new EmbedBuilder()
-        .setTitle('🏆 KẾT QUẢ THI ĐẤU — 🇰🇷 LCK KOREA')
-        .setDescription(
-          `### 🇰🇷 **T1** [ **2** ] 🆚 [ **1** ] **Gen.G Esports**\n\n` +
-          `> 🏆 **CHIẾN THẮNG:** **T1**\n` +
-          `> ⏰ **Thời gian:** ${match1Time}\n` +
-          `> 🎮 **Thể thức:** \`BO3\` | 🏁 **KẾT THÚC**`
-        )
-        .setThumbnail('http://static.lolesports.com/leagues/lck-color-on-black.png')
-        .setColor(0x00FF88)
-        .setFooter({ text: 'Riot Games LoL Esports Pipeline • Real-time Test Result' })
-        .setTimestamp();
-
-      await channel.send({
-        content: '🧪 **[TEST ESPORTS NOTIFICATION & MATCH RESULT]**',
-        embeds: [embed1, embedResult]
-      }).catch((err) => console.error('[esportsTest] Error sending test alert:', err.message));
-    } else if (type === 'post_selfrole_panel') {
-      if (!guildId || !job.panelId) return;
-      const config = await configStore.getGuildConfig(guildId).catch(() => null);
-      if (!config) return;
-      const panels = config.selfRolePanels ?? [];
-      const panel = panels.find(p => p.id === job.panelId);
-      if (!panel || !panel.channelId || !panel.roles || panel.roles.length === 0) return;
-
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (!guild) return;
-      const channel = guild.channels.cache.get(panel.channelId) || await guild.channels.fetch(panel.channelId).catch(() => null);
-      if (!channel || !channel.isTextBased()) return;
-
-      const { EmbedBuilder } = await import('discord.js');
-      const colorInt = Number.parseInt((panel.color || '#5865F2').replace('#', ''), 16) || 0x5865F2;
-
-      // Build ultra-premium formatted role list text
-      const rolesListText = (panel.roles ?? []).map(r => {
-        const emojiStr = r.emoji && r.emoji.trim() ? `${r.emoji.trim()} ` : '🔹 ';
-        const roleMention = r.roleId ? `<@&${r.roleId}>` : r.label;
-        const labelStr = r.label && r.label !== r.roleId ? `  •  \`${r.label.toUpperCase()}\`` : '';
-        return `> ${emojiStr}┊ ${roleMention}${labelStr}`;
-      }).join('\n');
-
-      const divider = '✦ ───────────────────────────── ✦';
-
-      const fullDescription = [
-        panel.description ? `> 📜 *${panel.description}*` : '',
-        '',
-        divider,
-        `### 📌 **DANH SÁCH ROLE & REACTION:**`,
-        rolesListText || '> *Chưa cấu hình Role nào*',
-        divider,
-      ].filter(Boolean).join('\n');
-
-      const embed = new EmbedBuilder()
-        .setTitle(panel.title ? `🎮 ║ ${panel.title.toUpperCase()}` : '🎮 ║ SELF ROLE SELECTOR')
-        .setDescription(fullDescription)
-        .setColor(colorInt)
-        .setFooter({
-          text: '💡 Thả cảm xúc bên dưới để nhận Role • Gỡ cảm xúc để hủy Role',
-          iconURL: guild?.iconURL({ size: 64 }) ?? undefined
-        })
-        .setTimestamp();
-
-      if (panel.thumbnailUrl) {
-        embed.setThumbnail(panel.thumbnailUrl);
-      }
-      if (panel.imageUrl) {
-        embed.setImage(panel.imageUrl);
-      }
-
-      try {
-        const msg = await channel.send({ embeds: [embed] });
-        if (panel.id && msg?.id) {
-          const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
-          await configStore.updateGuildConfig(guildId, { selfRolePanels: updatedPanels }).catch(() => null);
-        }
-        console.log(`[event-queue] Posted reaction self-role panel "${panel.title}" to ${panel.channelId}`);
-
-        // React with each configured emoji
-        for (const r of panel.roles) {
-          if (r.emoji && r.emoji.trim()) {
-            await msg.react(r.emoji.trim()).catch(err => console.warn(`[reaction-role] Failed to react ${r.emoji}:`, err.message));
-          }
-        }
-      } catch (err) {
-        console.error('[event-queue] Error posting reaction selfrole panel:', err.message);
-      }
-    } else if (type === 'setup_temp_vc') {
-      if (!guildId) return;
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (!guild) {
-        console.warn(`[event-queue] Could not fetch guild ${guildId} for VoiceMaster setup`);
-        return;
-      }
-      try {
-        const { executeSetupDefault } = await import('./bot/commands/handlers/tempVcSetup.js');
-        const resSetup = await executeSetupDefault(guild, configStore, {
-          categoryId: job.categoryId,
-          channelName: job.channelName,
-        });
-        await writeGuildCache(guild, redis).catch(() => null);
-        console.log(`[event-queue] VoiceMaster setup completed for ${guildId}: master=${resSetup?.masterChannel?.id}`);
-      } catch (err) {
-        console.error(`[event-queue] VoiceMaster setup failed for ${guildId}:`, err.message);
-      }
-    } else if (type === 'reset_temp_vc') {
-      if (!guildId) return;
-      const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
-      if (!guild) {
-        console.warn(`[event-queue] Could not fetch guild ${guildId} for VoiceMaster reset`);
-        return;
-      }
-      try {
-        // Delete previously active Master/Control channels if passed before config fields were cleared
-        for (const chId of [job.masterChannelId, job.controlChannelId].filter(Boolean)) {
-          const ch = guild.channels.cache.get(chId) || await guild.channels.fetch(chId).catch(() => null);
-          if (ch) await ch.delete('VoiceMaster reset via Dashboard').catch(() => null);
-        }
-        const { executeSetupReset } = await import('./bot/commands/handlers/tempVcSetup.js');
-        await executeSetupReset(guild, configStore);
-        await writeGuildCache(guild, redis).catch(() => null);
-        console.log(`[event-queue] VoiceMaster reset completed for ${guildId}`);
-      } catch (err) {
-        console.error(`[event-queue] VoiceMaster reset failed for ${guildId}:`, err.message);
-      }
-    }
-  };
-
-  const SLOW_POLL_MS = 15_000;  // 15s idle poll for faster Dashboard IPC response
-  const FAST_POLL_MS = 2_000;   // 2s burst poll for 30s after activity
-  let lastActiveAt = 0;
-
-  const loop = async () => {
-    while (isRunning) {
-      try {
-        const raw = await redis.lpop(EVENT_QUEUE).catch(() => null);
-
-        if (raw) {
-          lastActiveAt = Date.now();
-          let job;
-          try {
-            job = typeof raw === 'string' ? JSON.parse(raw) : raw;
-          } catch {
-            job = null;
-          }
-          if (job) {
-            await processJob(job);
-          }
-          // Drain remaining jobs immediately
-          await new Promise(resolve => setImmediate(resolve));
-        } else {
-          const inBurst = Date.now() - lastActiveAt < 30_000;
-          const waitMs = inBurst ? FAST_POLL_MS : SLOW_POLL_MS;
-          await new Promise(resolve => setTimeout(resolve, waitMs));
-        }
-      } catch (err) {
-        console.error('[event-queue] Worker error:', err.message);
-        await new Promise(resolve => setTimeout(resolve, SLOW_POLL_MS));
-      }
-    }
-  };
-
-  loop();
-  console.log('[event-queue] Unified Real-time IPC Worker started (BLPOP / Fast-drain active)');
-
-  return () => { isRunning = false; };
-}
 
 function _startHeartbeat(client, redis) {
   if (!redis) return;
