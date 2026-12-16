@@ -1,100 +1,188 @@
-# Discord Service Bot & Community Operations Platform
+<div align="center">
 
-> Một hệ thống bot Discord đa chức năng và bảng quản trị (Dashboard) trực quan giúp tự động hóa và vận hành máy chủ Discord hiệu quả.
+<img src="./docs/assets/banner.png" alt="Discord Service Bot Banner" width="100%" />
 
-Hệ thống được thiết kế theo kiến trúc **mô-đun hóa 2 tiến trình độc lập (Split-Mode Architecture)** và **dữ liệu tập trung qua Upstash Redis**, đảm bảo tính ổn định tối đa và khả năng mở rộng không giới hạn.
+<br />
+<br />
 
----
+# Discord Service Bot & Telemetry Dashboard
 
-## 🚀 Tính năng nổi bật
+**A production-hardened, Split-Mode Discord Operations Bot and Real-Time React Control Plane backed by Upstash Redis Lua, Lavalink v4, and Riot Games APIs.**
 
-- **Quản trị server (Moderation)**: Cảnh cáo, kick, ban, xóa tin nhắn (purge), tự động kiểm duyệt link/từ cấm (Anti-spam/AutoMod), và hệ thống Ticket hỗ trợ thành viên.
-- **Nhật ký quản trị (Audit Logs)**: Ghi vết toàn bộ lịch sử thay đổi cấu hình, bật/tắt lệnh từ Admin trên Dashboard.
-- **Kinh tế & Giải trí (Economy & Games)**: Đồng bạc (Silver), vàng (Gold) và kim cương (Diamond), quà tặng hàng ngày (`/daily`), cá cược giải trí (Blackjack, Coinflip, Slots, Video Poker).
-- **Hệ thống cấp độ (XP & Leveling)**: Tự động cộng XP nguyên tử (atomic Lua scripts) khi tương tác trong kênh chat và hiển thị bảng xếp hạng trực tiếp.
-- **Tích hợp Riot Games (League & TFT)**: Liên kết tài khoản bằng Riot ID (`puuid`), kiểm tra lịch sử đấu, thông tin người chơi, và game đố vui LoLdle.
-- **Hệ thống nhạc cao cấp (Music & Lavalink v4)**:
-  - Nghe nhạc chất lượng cao với Lavalink v4.
-  - Kết nối tới node Lavalink cấu hình qua `LAVALINK_HOST` / `LAVALINK_PORT`.
-  - Giao diện Embed nhạc tùy biến hiển thị thanh tiến trình phát nhạc và **danh sách hàng chờ queue** phía dưới.
-  - Nút bấm điều khiển tương tác trực tiếp (Pause/Resume, Skip, Stop, Shuffle, Vol+).
-- **Bảng điều khiển trực quan (Dashboard SPA & PWA)**:
-  - Cấu hình bot, quản lý thành viên, xem thông số vận hành (Telemetry, Heartbeat, Slash command sync status).
-  - Hỗ trợ PWA (Progressive Web App) cài đặt mượt mà trên thiết bị di động.
+[![CI Pipeline](https://github.com/uvq6unH/discord-service-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/uvq6unH/discord-service-bot/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
+[![React](https://img.shields.io/badge/React-18%20%2B%20Vite-20232A?logo=react&logoColor=61DAFB)](https://react.dev/)
+[![Redis](https://img.shields.io/badge/Upstash-Redis%20Lua-00E9A3?logo=redis&logoColor=black)](https://upstash.com/)
+[![Tests](https://img.shields.io/badge/Vitest-499%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
----
+[Live Dashboard](https://discord-dashboard-g3xb.onrender.com) · [Architecture](#-system-architecture) · [Engineering Highlights](#-engineering-highlights) · [Commands](#-command-reference) · [Quick Start](#-quick-start) · [Security](./SECURITY.md) · [Changelog](./CHANGELOG.md)
 
-## 🛠️ Công nghệ sử dụng
-
-- **Core Engine**: Node.js 20+ (ESM), Discord.js v14
-- **Database / Cache**: Upstash Redis (REST client tự thiết kế qua `fetch`, không phụ thuộc TCP socket)
-- **Dashboard Backend**: Express.js v5, Helmet (CSP whitelists), Session Store qua Redis
-- **Dashboard Frontend**: React 18 (SPA), Vite, Vanilla CSS với Design System tokenized (Telemetry Theme), PWA Manifest
-- **Audio Engine**: Lavalink Client v2 / Lavalink v4
-- **Testing & CI/CD**: Vitest, GitHub Actions Workflow (`.github/workflows/ci.yml`)
+</div>
 
 ---
 
-## 📐 Kiến trúc hệ thống
+## Overview
 
-Dự án chạy theo kiến trúc **Split Mode (2 processes độc lập)**, đề xuất cho cả local dev và Production (Render.com, Cloud VPS):
+**Discord Service Bot** separates the Discord Gateway runtime from the web control plane using a **decoupled Split-Mode architecture**. Both processes share a single source of truth over **Upstash Redis REST + Lua scripts**, allowing the Bot (`src/index.bot.js`) and Dashboard (`src/index.server.js`) to deploy, scale, and restart independently without dropping user sessions or corrupting state.
 
-- **Bot service** (`src/index.bot.js`): Phụ trách Gateway Discord, Slash commands, XP handler, Audio pipeline (Lavalink) và background workers.
-- **Dashboard service** (`src/index.server.js`): Đóng vai trò Web Server phục vụ REST API, OAuth2 và React SPA Frontend.
-- **Giao tiếp bất đồng bộ qua Redis**: Mọi cấu hình, session, guild cache và hàng đợi sự kiện liên tiến trình (`event_queue` với `rpush`/`lpop` + `event_queue:signal`) được truyền tải qua Upstash Redis.
-- **Keep-alive**: Sử dụng UptimeRobot để duy trì 24/7 (loại bỏ hoàn toàn PM2 và script self-ping).
+- **Zero shared filesystem dependency**: Designed for ephemeral PaaS environments (Render, Docker, Fly.io) using granular Redis keys and in-memory read-through caches.
+- **End-to-end financial & config correctness**: Atomic Redis Lua transfers, idempotent game settlement recovery, lease-fenced workers, and Optimistic Concurrency Control (OCC).
 
 ---
 
-## 💻 Hướng dẫn khởi chạy Local
+## System Architecture
 
-### 1. Chuẩn bị môi trường
+```mermaid
+flowchart LR
+    User["Discord Users & Guilds"] <-->|"WebSocket Gateway & REST"| Bot["Bot Worker (src/index.bot.js)"]
+    Admin["Server Admins (Browser / PWA)"] <-->|"HTTPS + OAuth2 + CSRF"| Dash["Dashboard API + React SPA (src/index.server.js)"]
 
-- Cài đặt **Node.js** 20+ và **pnpm** (`npm i -g pnpm`).
-- Bản sao cấu hình biến môi trường:
-  ```bash
-  cp .env.example .env
-  ```
-  *Mở file `.env` và điền đầy đủ thông tin (Discord Token, Upstash URL/Token, Client ID/Secret).*
+    Bot <-->|"WS / REST Audio"| Lava["Lavalink v4 Pool (Auto-Discovery)"]
+    Bot <-->|"LoL & TFT v1 / DDragon"| Riot["Riot Games & CDragon APIs"]
 
-### 2. Cài đặt Dependencies
+    Bot <-->|"Lua Ledger, Guild Cache, Locks, Heartbeat"| Redis[("Upstash Redis REST")]
+    Dash <-->|"Config OCC, Sessions, AES Vault, Event Queue"| Redis
+```
+
+| Service | Entrypoint | Core Responsibilities |
+| :--- | :--- | :--- |
+| **Bot Service** | `src/index.bot.js` | Discord Gateway events, slash & prefix commands, Lavalink v4 audio pipeline, XP/Leveling, AutoMod, Reminder/Esports/Counter workers, `event_queue` consumer |
+| **Dashboard API** | `src/index.server.js` | Express v5 REST API, Discord OAuth2 with single-use Lua state binding, CSRF & Redis rate limiting, RBAC, static hosting for built React SPA |
+| **Frontend UI** | `dashboard/src/` | React 18 + TanStack Query + React Router v7 SPA with dark Telemetry design system, Smart SaaS routing, `BotAdminGuard`, i18n (`EN`/`VI`), and PWA support |
+| **Data Bus** | `src/stateStore.js` & `src/configStore.js` | Hash-tagged Economy v3 Lua scripts, AES-256-GCM encrypted per-guild secret vault, chunked `guild_cache`, distributed locks, and `event_queue` IPC |
+
+---
+
+## Engineering Highlights
+
+| Pillar | Implementation |
+| :--- | :--- |
+| **Atomic Economy v3** | Per-user hash-tagged keys (`{guild:{id}}:economy:{userId}`) execute single-write Lua balance updates with embedded `_ops` idempotency ledgers, atomic `MSET` peer transfers, durable pre-bet game session recovery, and scheduled ledger GC. |
+| **Fenced Reminder Delivery** | Atomic per-reminder mutations (`mutateReminder`), short-lived distributed Redis leases (`ACQUIRE_LEASE_LUA`) with fencing tokens, and a Delivery Oracle that prevents duplicate sends across ambiguous timeouts and worker restarts. |
+| **Optimistic Concurrency (OCC)** | `PUT /api/config` and per-reminder `POST`/`PATCH`/`DELETE` enforce version matching (`428 VERSION_REQUIRED` / `409 CONFLICT`) with Dashboard partial-save recovery to eliminate multi-admin lost updates. |
+| **Split-Mode Security** | OAuth2 state session binding, session regeneration on login, CSRF verification on all mutating routes, per-guild AES-256-GCM secret encryption (`CONFIG_ENCRYPTION_KEY`), `/voice` & RBAC checks, and `BotAdminGuard` on host telemetry. |
+| **Hybrid Lavalink v4 Pool** | Connects to dedicated `LAVALINK_HOST` nodes with automatic fallback discovery, self-healing reconnects, and Redis-persisted playback queues. |
+| **Riot & TFT v1 Pipeline** | Dedicated `/tft/*` v1 and LoL endpoints with per-API-key PUUID cache isolation, exponential 429 backoff, versioned Data Dragon avatars, and CommunityDragon Set 18 localization. |
+
+---
+
+## Core Capabilities
+
+- **Moderation, AutoMod & Tickets**: Purge, warn with configurable auto-ban threshold, kick, ban, timeout, link/word filtering, interactive self-role panels, ticket panels with HTML transcript export, and redacted admin audit logs.
+- **Economy & Interactive Games**: Multi-currency system (Silver, Gold, Diamond), daily streaks, `/pay` atomic transfers, role `/shop`, and interactive button games (Blackjack with split/double, Video Poker, Coinflip, Dice, Slots).
+- **Leveling & Rank Cards**: Anti-spam cooldown XP tracking, level role rewards, server leaderboards, and custom server-rendered Rank Cards powered by Jimp.
+- **Riot Games, TFT & Esports**: Account linking, LoL & TFT profiles, recent match breakdowns, champion/item/rune lookup, daily LoLdle champion quiz with server leaderboards, and automated Esports schedule alerts (LCK, LCP, Worlds, MSI).
+- **Music & VoiceMaster**: Lavalink v4 slash & prefix controls, queue pagination embeds, radio autoplay, plus temporary VoiceMaster channels (`/setup`, `/voice`) with owner controls.
+- **Reminders, Counters & Language Tools**: One-time and recurring scheduled reminders with Upstash-backed guild image uploads/library, live Discord voice Stat Counters & Goals with empty category cleanup, multi-language translation, and Duolingo-style vocabulary practice.
+
+---
+
+## Command Reference
+
+<details>
+<summary><strong>Click to expand all registered Slash & Module Commands</strong></summary>
+
+| Category | Commands |
+| :--- | :--- |
+| **Core & Utility** | `/ping`, `/help`, `/config`, `/server`, `/user`, `/avatar`, `/say`, `/announce`, `/translate`, `/duolingo`, `/voice`, `/setup`, `/counters`, `/remind` |
+| **Moderation & Support** | `/purge`, `/warn`, `/kick`, `/ban`, `/timeout`, `/warnings`, `/clearwarns`, `/ticketpanel`, `/rolepanel` |
+| **Levels & Economy** | `/rank`, `/leaderboard`, `/balance`, `/daily`, `/economy-leaderboard`, `/eco-add`, `/eco-set`, `/eco-remove`, `/pay`, `/shop` |
+| **Mini-Games** | `/blackjack`, `/poker`, `/coinflip`, `/dice`, `/slots`, `/lolquiz` |
+| **Riot Games & Esports** | `/lol`, `/lsd`, `/lolmatch`, `/lolchamp`, `/lolitem`, `/lolrunes`, `/lolpatch`, `/lollink`, `/lolunlink`, `/tft`, `/tftlsd`, `/tftmatch`, `/tftlink`, `/tftunlink`, `/esports` |
+| **Music (Slash + Prefix)** | `/play`, `/skip`, `/stop`, `/pause`, `/resume`, `/queue`, `/np`, `/volume` · prefix-only: `loop`, `remove`, `autoplay` |
+
+</details>
+
+---
+
+## Tech Stack
+
+- **Runtime & Backend**: Node.js `>=20` (ESM), Discord.js `^14.28.1`, Express `^5.3.0`, Helmet `^8.2.0`, Express-Session
+- **Persistence & Messaging**: Upstash Redis REST API (custom fetch + Lua `EVAL` client), AES-256-GCM crypto
+- **Media & Graphics**: Lavalink Client (`lavalink-client`), Jimp `^1.7.0`
+- **Frontend**: React `18`, React Router `v7`, TanStack Query `v5`, Vite `v7`, Lucide Icons, TypeScript (`checkJs`)
+- **Testing & Tooling**: Vitest (`43` suites / `499` tests), ESLint (`0` warnings), GitHub Actions CI
+
+---
+
+## Preview Gallery
+
+> Visual showcases are managed in [`docs/assets/`](./docs/assets/README.md). Drop `dashboard-overview.png`, `dashboard-reminders.png`, or `discord-riot-tft.png` into `docs/assets/` and uncomment below to render them on the front page.
+
+<!--
+| Telemetry Dashboard | Discord LoL / TFT Embeds |
+| :---: | :---: |
+| ![Dashboard Overview](./docs/assets/dashboard-overview.png) | ![Discord Riot & TFT](./docs/assets/discord-riot-tft.png) |
+-->
+
+---
+
+## Quick Start
+
+### 1. Prerequisites
+
+- **Node.js** `>= 20.0.0`
+- **pnpm** `>= 9.0.0` (`npm install -g pnpm` or `corepack enable`)
+- An **Upstash Redis** database (optional for local single-process file fallback, required for Split Mode)
+- A **Discord Application** (Bot Token, Client ID, Client Secret, and OAuth2 Redirect URI)
+
+### 2. Install & Configure
+
 ```bash
+git clone https://github.com/uvq6unH/discord-service-bot.git
+cd discord-service-bot
 pnpm install --frozen-lockfile
+cp .env.example .env
 ```
 
-### 3. Build giao diện Dashboard
+Edit `.env` with your credentials (`DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `SESSION_SECRET`, and a shared `CONFIG_ENCRYPTION_KEY`).
+
+### 3. Build & Run (Split Mode)
+
 ```bash
+# Build production UI bundle into public-react/
 pnpm build:ui
-```
 
-### 4. Khởi chạy dự án (Split Mode)
-- **Terminal 1 (Bot service)**:
-  ```bash
-  pnpm dev:bot
-  ```
-- **Terminal 2 (Server API)**:
-  ```bash
-  pnpm dev:server
-  ```
-- **Terminal 3 (Frontend dev server với Hot Reload)**:
-  ```bash
-  pnpm dev:ui
-  ```
-
-### 5. Kiểm thử & Kiểm tra mã nguồn (Testing & Check)
-```bash
-# Kiểm tra cú pháp mã nguồn
-pnpm check
-
-# Chạy Unit Tests bằng Vitest
-pnpm test
+# Start independent services in separate terminals:
+pnpm dev:bot      # Terminal 1 — Discord Gateway & background workers
+pnpm dev:server   # Terminal 2 — Express REST API & OAuth2 server
+pnpm dev:ui       # Terminal 3 — Vite React dev server (optional HMR)
 ```
 
 ---
 
-## 📦 Triển khai Production (Render.com)
+## Verification & Quality Gates
 
-Để tối ưu chi phí 100% miễn phí trên Render (750 giờ/tháng):
-- **Tài khoản A**: Triển khai `discord-bot` (`node src/index.bot.js`).
-- **Tài khoản B**: Triển khai `discord-dashboard` (`node src/index.server.js`).
-- **UptimeRobot**: Cài đặt HTTP Monitor trỏ tới URL của 2 Web Services để giữ cho Bot và Dashboard luôn sống.
+All checks enforced by [`.github/workflows/ci.yml`](./.github/workflows/ci.yml):
+
+```bash
+pnpm check                  # Syntax & environment guard check across all JS/MJS files
+pnpm lint                   # ESLint static analysis (--max-warnings=0)
+pnpm -C dashboard typecheck # TypeScript type checking across React SPA
+pnpm build:ui               # Vite production build verification
+pnpm test                   # Vitest unit & integration suite (43 suites, 499 tests)
+```
+
+---
+
+## Documentation
+
+| Document | Description |
+| :--- | :--- |
+| [Architecture Guide](./docs/ARCHITECTURE.md) | Split-Mode design, Redis key schemas, module boundaries & data flows |
+| [Architecture Decisions (ADR)](./docs/ADR.md) | Technical rationale behind Redis-first storage, Split Mode, IPC & caching |
+| [Deployment Runbook](./docs/DEPLOYMENT.md) | Production deployment on Render / Docker, env matrix & checklists |
+| [Backup & Recovery](./docs/BACKUP.md) | Upstash snapshot procedures & `pnpm backup:redis` CLI usage |
+| [System Debug Guide](./docs/SYSTEM_DEBUG.md) | Health probes (`/health`), Redis key inspection & incident troubleshooting |
+| [Staging Redis Gate](./docs/staging-redis-integration.md) | Fail-closed real Redis integration verification runbook |
+| [Security Policy](./SECURITY.md) | Cryptographic controls, auth defenses & responsible disclosure |
+| [Contributing](./CONTRIBUTING.md) | Development workflow, quality gates & PR checklist |
+| [Changelog](./CHANGELOG.md) | Full version history up to `v3.0.0` |
+
+---
+
+## License
+
+Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for full terms.

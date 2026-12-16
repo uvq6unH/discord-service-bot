@@ -1,6 +1,9 @@
-# Discord Bot — Roadmap
+# Discord Bot — Historical Roadmap (Archived)
 
-> **Current state:** Phases 1–3 complete. Bot and dashboard run independently via Redis data bus.  
+> **Note (v3.0.0):** Tài liệu roadmap lịch sử từ giai đoạn đầu tách Split Mode.  
+> Toàn bộ Phases 1–4, gỡ bỏ hoàn toàn Monolith (`botClient` / `slash_sync_queue`), chuẩn hóa `event_queue` IPC, Economy v3, Riot/TFT v1 và Dashboard Smart Routing đã được triển khai xong. Xem [ARCHITECTURE.md](./ARCHITECTURE.md) để biết kiến trúc hiện hành.
+
+> **Historical state:** Phases 1–3 complete. Bot and dashboard run independently via Redis data bus.  
 > Riot/TFT API updated to puuid-based endpoints (League-v4, Match-v5, Mastery-v4).
 
 ---

@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a reproducible bug in the Discord Bot or Web Dashboard
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill in the details below so we can reproduce and fix it quickly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      description: Which subsystem is experiencing the issue?
+      options:
+        - Bot Gateway / Slash Commands
+        - Web Dashboard UI (React)
+        - Dashboard Backend / OAuth2
+        - StateStore / Redis / Economy v3
+        - ConfigStore / Reminders / Counters
+        - Music / Lavalink v4
+        - Riot Games (LoL / TFT / Esports)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands, clicks, or API calls that trigger the bug.
+      placeholder: |
+        1. Go to '...'
+        2. Run command '/...'
+        3. Observe error...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Error Output
+      description: Paste sanitized logs (redact tokens, secrets, and Redis URLs).
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Version / Commit SHA
+      placeholder: "e.g. v3.0.0 or main"

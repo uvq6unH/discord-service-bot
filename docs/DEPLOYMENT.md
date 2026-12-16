@@ -99,15 +99,15 @@
 
 3. **UptimeRobot Keep-alive**:
    - Thêm Monitor 1 (HTTP 5 min): `https://<bot-service>.onrender.com/health`
-   - Thêm Monitor 2 (HTTP 5 min): `https://<dashboard-service>.onrender.com/api/status`
+   - Thêm Monitor 2 (HTTP 5 min): `https://<dashboard-service>.onrender.com/health` *(không dùng `/api/status` vì endpoint này yêu cầu quyền Bot Admin)*
 
 ---
 
 ## Lavalink Configuration
 
-Hệ thống cấu hình 1 node trong `buildNodeConfigs()` (`src/bot/music/lavalink.js`):
+Hệ thống hỗ trợ cơ chế **Hybrid Lavalink v4 Auto-Discovery & Self-Healing Pool** (`src/bot/music/lavalink.js`):
 - Nếu `LAVALINK_HOST` được thiết lập (khác `localhost`), kết nối node `main` (`LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE`).
-- Nếu chưa thiết lập `LAVALINK_HOST`, mặc định dùng `local` (`localhost:2333`).
+- Hỗ trợ tự động dò và xoay vòng sang các public Lavalink v4 nodes khả dụng (nếu cấu hình / bật auto-discovery) hoặc fallback `local` (`localhost:2333`).
 - Thử kết nối lại với `retryAmount: 5`, `retryDelay: 10000ms`.
 
 ---
@@ -119,7 +119,7 @@ Hệ thống cấu hình 1 node trong `buildNodeConfigs()` (`src/bot/music/laval
 □ SESSION_SECRET dài ít nhất 32 ký tự
 □ UPSTASH_REDIS_REST_URL và _TOKEN giống nhau trên cả 2 service
 □ CONFIG_ENCRYPTION_KEY (và DISCORD_PROXY_SECRET nếu dùng Cloudflare Worker) giống nhau trên cả 2 service
-□ Đã chạy kiểm thử Staging Redis Gate theo docs/staging-redis-integration.md trước khi mở Closed Beta
+□ Đã chạy kiểm thử Staging Redis Gate theo ./staging-redis-integration.md trước khi mở Closed Beta
 □ pnpm build:ui đã chạy trước khi deploy dashboard
 □ Không set CONFIG_PATH hay STATE_PATH trên production
 □ NODE_ENV=production trên cả 2 service

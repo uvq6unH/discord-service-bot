@@ -1,6 +1,19 @@
 # Changelog
 
-Format: `[vX.Y] — Mô tả ngắn` → chi tiết thay đổi.
+Format: `[vX.Y.Z] — Short Summary` → detailed changes.
+
+---
+
+## [v3.0.0] — Production Hardening, Feature Expansion & Platform Polish (2026-12-16)
+
+**Security & Data Integrity Hardening (AUD-01..14), Waves 1–4, Economy v3, Riot/TFT v1 & Smart Routing**
+- **Security & Authorization (AUD-01..08, AUD-06 Tier 1 & 2)**: Enforced ownership RBAC on `/voice` and Music commands; fixed Self-Role whitelist validation; unified `CONFIG_ENCRYPTION_KEY` AES-256-GCM secret encryption across Split Mode; fixed `ConfigStore` boolean & moderation sync normalization; upgraded runtime & tooling dependencies cleanly (`express@5.3.0`, `discord.js@14.28.1`, `jimp@1.7.0`, `eslint@10.17.0`).
+- **Atomic Economy v3 & Game Session Recovery (AUD-10)**: Replaced legacy blob storage with hash-tag per-user aggregates (`{guild:{id}}:economy:{userId}`) supporting single-write Lua balance + `_ops` idempotency ledgers, atomic `MSET` transfers, durable game bet/double/split sub-transactions, scheduled ledger GC, schema v1/v2 migration & reverse rollback, and split-mode version fencing.
+- **Reminder Concurrency & Image Delivery (AUD-12, Reminders Upgrade)**: Eliminated lost-update race conditions via atomic `mutateReminder()`, distributed lease fencing tokens, Delivery Oracle reconciliation, and cleanly formatted image embeds with Upstash-backed guild image uploads/library & Discord attachments.
+- **ConfigStore Consistency & Audit Logging (AUD-14)**: Added fail-closed Redis write handling, Optimistic Concurrency Control (`expectedConfigVersion`, per-reminder `POST`/`PATCH`/`DELETE` `expectedVersion` `428`/`409`), partial save-plan recovery, and secret-redacted structured audit logs.
+- **Scalability, Observability & Core Features**: Reduced idle Upstash polling by ~70%; added `/pay`, `/shop`, Music Slash commands with hybrid Lavalink v4 auto-discovery & self-healing pool, Jimp Rank Cards, Level Role Rewards, Ticket HTML transcripts, and Split-Mode Server Counters & Goals with empty category auto-cleanup.
+- **Riot Games (LoL & TFT v1) & Dashboard UX**: Migrated TFT queries to official `/tft/*` v1 endpoints with per-key PUUID cache isolation, versioned Data Dragon avatars, CommunityDragon Set 18 localization, unified floating bottom-right telemetry notifications, Smart SaaS routing with safe `returnTo`, guild auto-selection, and `BotAdminGuard` (`43` test files, `499/499` tests passing).
+- **GitHub & Repository Standards**: Added MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, GitHub Issue/PR YAML templates, custom Telemetry banners (`docs/assets/`), consolidated technical docs under `docs/`, and an English-first showcase `README.md`.
 
 ---
 

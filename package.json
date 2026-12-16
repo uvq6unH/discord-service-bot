@@ -1,8 +1,32 @@
 {
   "name": "discord-service-bot",
-  "version": "0.1.0",
+  "version": "3.0.0",
+  "description": "Modular Split-Mode Discord Community Operations Bot & Telemetry Web Dashboard powered by Upstash Redis Lua, Lavalink v4, Riot/TFT APIs, and React 18.",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://discord-dashboard-g3xb.onrender.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uvq6unH/discord-service-bot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/uvq6unH/discord-service-bot/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "keywords": [
+    "discord-bot",
+    "discordjs",
+    "react",
+    "express",
+    "upstash-redis",
+    "lavalink",
+    "riot-api",
+    "dashboard"
+  ],
   "packageManager": "pnpm@9.15.4",
   "scripts": {
     "start:bot": "node src/index.bot.js",

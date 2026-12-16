@@ -8,8 +8,12 @@
 ## Kiểm tra nhanh trạng thái hệ thống
 
 ```bash
-# Xem bot + dashboard có online không
-curl https://<dashboard-url>/api/status
+# Unauthenticated liveness probe (dùng cho UptimeRobot / Render health check)
+curl https://<dashboard-url>/health
+curl https://<bot-url>/health
+
+# Telemetry chi tiết (yêu cầu đăng nhập phiên Bot Admin):
+curl -b cookies.txt https://<dashboard-url>/api/status
 
 # Expected response khi mọi thứ OK:
 {
@@ -34,7 +38,7 @@ curl https://<dashboard-url>/api/status
 }
 ```
 
-Nếu không access được `/api/status` → dashboard bị down.
+Nếu `/health` không phản hồi → service bị down (chú ý `/api/status` yêu cầu đăng nhập Bot Admin).
 
 ---
 
@@ -100,7 +104,7 @@ GET config:guild:{id}
 - Server Lavalink công cộng hoặc tự host bị đổi password, ép cổng mã hóa WSS (443), hoặc dừng dịch vụ.
 
 **Cách khắc phục:**
-- Hệ thống cấu hình 1 node (`main` từ `LAVALINK_HOST` hoặc `local` tại `localhost:2333`).
+- Hỗ trợ **Hybrid Lavalink v4 Auto-Discovery & Self-Healing Pool** kết hợp node chính (`main` từ `LAVALINK_HOST` hoặc `local` tại `localhost:2333`).
 - Cập nhật `LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE` (`false` mặc định cho HTTP/WS nội bộ; `true` nếu dùng WSS/HTTPS 443) trên Render (hoặc deploy service `lavalink` trong `render.yaml`) để trỏ tới node Lavalink đang hoạt động.
 
 ---

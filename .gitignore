@@ -26,3 +26,8 @@ backups/
 
 # Coverage
 coverage/
+
+# Local AI / audit / staging artifacts (never commit)
+.claude/
+staging-report.json
+docs/audit/progress-report.md

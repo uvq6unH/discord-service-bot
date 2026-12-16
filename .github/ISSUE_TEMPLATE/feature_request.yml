@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a new bot command, dashboard capability, or architecture improvement
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to improve Discord Service Bot or its Telemetry Dashboard? Describe it below!
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - Bot Commands / Workers
+        - Dashboard UI / UX
+        - Moderation / Economy / Leveling
+        - Riot / TFT / Esports
+        - Music / VoiceMaster
+        - DevOps / Infrastructure / Docs
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What use case or pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should the command, UI, or backend behavior work?
+    validations:
+      required: true
