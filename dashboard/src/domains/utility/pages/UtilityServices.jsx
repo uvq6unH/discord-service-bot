@@ -29,9 +29,9 @@ const DEFAULT_SOCIAL_FIX = {
 };
 
 const SOCIAL_PLATFORM_OPTIONS = [
-  { key: 'tiktok', label: 'TikTok', hint: 'tnktok.com' },
+  { key: 'tiktok', label: 'TikTok', hint: 'tiktokez.com' },
   { key: 'twitter', label: 'X / Twitter', hint: 'fixupx.com' },
-  { key: 'instagram', label: 'Instagram', hint: 'kkinstagram.com' },
+  { key: 'instagram', label: 'Instagram', hint: 'eeinstagram.com' },
   { key: 'facebook', label: 'Facebook', hint: 'facebed.com' },
   { key: 'reddit', label: 'Reddit', hint: 'rxddit.com' },
   { key: 'threads', label: 'Threads', hint: 'fixthreads.net' },

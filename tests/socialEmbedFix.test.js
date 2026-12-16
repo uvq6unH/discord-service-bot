@@ -156,6 +156,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
           get: () => 'https://www.tiktok.com/@t1/video/7999888777?is_copy_url=1',
         },
       }));
+      const channelSend = vi.fn(async () => ({ id: 'msg_1' }));
       const reply = vi.fn(async () => ({ id: 'reply_1' }));
       const suppressEmbeds = vi.fn(async () => undefined);
 
@@ -163,7 +164,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
         {
           content: 'Check this out https://vt.tiktok.com/ZSN123abc/',
           author: { id: 'user_1' },
-          channel: { id: 'ch_1' },
+          channel: { id: 'ch_1', send: channelSend },
           reply,
           suppressEmbeds,
         },
@@ -180,11 +181,13 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
 
       expect(sent).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(reply).toHaveBeenCalledTimes(1);
-      const payload = reply.mock.calls[0][0];
-      expect(payload.content).toBe('🔗 [TikTok](https://tnktok.com/@t1/video/7999888777)');
-      expect(payload.allowedMentions).toEqual({ repliedUser: false, parse: [] });
+      expect(channelSend).toHaveBeenCalledTimes(1);
+      expect(reply).not.toHaveBeenCalled();
+      const payload = channelSend.mock.calls[0][0];
+      expect(payload.content).toBe('[\u2060](https://tiktokez.com/@t1/video/7999888777)');
+      expect(payload.allowedMentions).toEqual({ parse: [] });
       expect(payload.components).toHaveLength(1);
+      expect(payload.components[0].components.map((b) => b.data.emoji?.name)).toEqual(['🔄', '🗑️']);
       expect(suppressEmbeds).toHaveBeenCalledWith(true);
     });
 
@@ -208,7 +211,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
       );
 
       expect(sent).toBe(true);
-      expect(reply.mock.calls[0][0].content).toBe('🔗 [TikTok](https://vt.tnktok.com/ZSNevil/)');
+      expect(reply.mock.calls[0][0].content).toBe('[\u2060](https://vt.tnktok.com/ZSNevil/)');
     });
 
     it('resolves fb.watch redirect only when target is valid facebook.com URL, and skips on failure', async () => {
@@ -229,7 +232,9 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
         { fetchImpl: goodFetch }
       );
       expect(ok).toBe(true);
-      expect(replyOk.mock.calls[0][0].content).toBe('🔗 [Facebook](https://facebed.com/reel/987654321)');
+      expect(replyOk.mock.calls[0][0].content).toBe('[\u2060](https://facebed.com/reel/987654321)');
+      // Single-provider platform only shows delete button
+      expect(replyOk.mock.calls[0][0].components[0].components).toHaveLength(1);
 
       const badFetch = vi.fn(async () => {
         throw new Error('timeout');
@@ -297,14 +302,14 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
       });
       expect(strangerReply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
 
-      // Author cycles proxy 1 -> 2 -> 3 -> 1
+      // Author cycles proxy 1 -> 2 -> 3 -> 1 (fixupx -> vxtwitter -> fxtwitter)
       const update1 = vi.fn(async () => ({}));
       await handleSocialEmbedButton({
         customId: altId,
         user: { id: 'author_1' },
         update: update1,
       });
-      expect(update1.mock.calls[0][0].content).toBe('🔗 [X / Twitter](https://fxtwitter.com/faker/status/777777)');
+      expect(update1.mock.calls[0][0].content).toBe('[\u2060](https://vxtwitter.com/faker/status/777777)');
 
       const update2 = vi.fn(async () => ({}));
       await handleSocialEmbedButton({
@@ -312,7 +317,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
         user: { id: 'author_1' },
         update: update2,
       });
-      expect(update2.mock.calls[0][0].content).toBe('🔗 [X / Twitter](https://vxtwitter.com/faker/status/777777)');
+      expect(update2.mock.calls[0][0].content).toBe('[\u2060](https://fxtwitter.com/faker/status/777777)');
 
       // Expired/unknown token gives friendly ephemeral message
       const expiredReply = vi.fn(async () => ({}));

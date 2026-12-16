@@ -7,38 +7,44 @@ export const SOCIAL_PLATFORMS = {
   tiktok: {
     key: 'tiktok',
     label: 'TikTok',
-    providers: ['tnktok.com', 'vxtiktok.com', 'tiktokez.com'],
+    providers: ['tiktokez.com', 'tnktok.com'],
   },
   twitter: {
     key: 'twitter',
     label: 'X / Twitter',
-    providers: ['fixupx.com', 'fxtwitter.com', 'vxtwitter.com'],
+    providers: ['fixupx.com', 'vxtwitter.com', 'fxtwitter.com'],
   },
   instagram: {
     key: 'instagram',
     label: 'Instagram',
-    providers: ['kkinstagram.com', 'ddinstagram.com', 'eeinstagram.com'],
+    providers: ['eeinstagram.com', 'kkinstagram.com'],
   },
   facebook: {
     key: 'facebook',
     label: 'Facebook',
-    providers: ['facebed.com', 'fxfb.com'],
+    providers: ['facebed.com'],
   },
   reddit: {
     key: 'reddit',
     label: 'Reddit',
-    providers: ['rxddit.com', 'vxreddit.com'],
+    providers: ['rxddit.com', 'vxreddit.com', 'redditez.com'],
   },
   threads: {
     key: 'threads',
     label: 'Threads',
-    providers: ['fixthreads.net', 'vxthreads.net'],
+    providers: ['fixthreads.net'],
   },
 };
 
-const ALL_PROXY_HOSTS = new Set(
-  Object.values(SOCIAL_PLATFORMS).flatMap((p) => p.providers.flatMap((h) => [h, `www.${h}`, `vt.${h}`, `vm.${h}`]))
-);
+const LEGACY_PROXY_HOSTS = [
+  'vxtiktok.com', 'ddinstagram.com', 'fxfb.com', 'vxthreads.net',
+  'fxtwitter.com', 'instagramez.com', 'facebookez.com',
+];
+
+const ALL_PROXY_HOSTS = new Set([
+  ...Object.values(SOCIAL_PLATFORMS).flatMap((p) => p.providers.flatMap((h) => [h, `www.${h}`, `vt.${h}`, `vm.${h}`])),
+  ...LEGACY_PROXY_HOSTS.flatMap((h) => [h, `www.${h}`, `vt.${h}`, `vm.${h}`]),
+]);
 
 const ESSENTIAL_QUERY_PARAMS = {
   instagram: new Set(['img_index']),
@@ -255,10 +261,13 @@ function matchSocialUrl(rawUrl) {
 function buildProviderUrl(descriptor, providerIndex = 0) {
   const meta = SOCIAL_PLATFORMS[descriptor.platform];
   if (!meta) return null;
+  if (descriptor.shortSubdomain) {
+    // Only tnktok.com preserves vt./vm. short subdomains cleanly without redirect expansion
+    return `https://${descriptor.shortSubdomain}.tnktok.com${descriptor.canonicalPath}${descriptor.search || ''}`;
+  }
   const idx = ((providerIndex % meta.providers.length) + meta.providers.length) % meta.providers.length;
   const providerHost = meta.providers[idx];
-  const host = descriptor.shortSubdomain ? `${descriptor.shortSubdomain}.${providerHost}` : providerHost;
-  return `https://${host}${descriptor.canonicalPath}${descriptor.search || ''}`;
+  return `https://${providerHost}${descriptor.canonicalPath}${descriptor.search || ''}`;
 }
 
 async function resolveShortSocialRedirect(descriptor, fetchImpl = globalThis.fetch) {
@@ -362,26 +371,26 @@ function isWrappedInSpoiler(text, startIdx, length) {
 }
 
 function formatSocialReplyContent(items, providerIndex) {
+  const hasSpoiler = items.some((item) => item.spoiler);
   return items
     .map((item) => {
       const url = buildProviderUrl(item, providerIndex);
       if (!url) return null;
-      return item.spoiler ? `||${url}||` : `🔗 [${item.label}](${url})`;
+      return item.spoiler ? `||${url}||` : `[\u2060](${url})`;
     })
     .filter(Boolean)
-    .join('\n');
+    .join(hasSpoiler ? '\n' : ' ');
 }
 
-function buildSocialActionRow(authorId, items, providerIndex, token) {
+function buildSocialActionRow(authorId, items, token) {
   const maxProviders = Math.max(...items.map((item) => item.providers?.length || 1), 1);
   const buttons = [];
 
   if (maxProviders > 1 && token) {
-    const displayStep = (providerIndex % maxProviders) + 1;
     buttons.push(
       new ButtonBuilder()
         .setCustomId(`sfx:alt:${authorId}:${token}`)
-        .setLabel(`🔄 Đổi nguồn (${displayStep}/${maxProviders})`)
+        .setEmoji('🔄')
         .setStyle(ButtonStyle.Secondary)
     );
   }
@@ -389,7 +398,7 @@ function buildSocialActionRow(authorId, items, providerIndex, token) {
   buttons.push(
     new ButtonBuilder()
       .setCustomId(`sfx:del:${authorId}`)
-      .setLabel('🗑️ Xóa')
+      .setEmoji('🗑️')
       .setStyle(ButtonStyle.Secondary)
   );
 
@@ -397,8 +406,8 @@ function buildSocialActionRow(authorId, items, providerIndex, token) {
 }
 
 /**
- * Detect broken social links in a Discord message and reply with inline-playable proxy embeds.
- * @returns {Promise<boolean>} true if a reply was sent
+ * Detect broken social links in a Discord message and send inline-playable proxy embeds.
+ * @returns {Promise<boolean>} true if a message was sent
  */
 export async function handleSocialEmbedFix(message, config, options = {}) {
   const socialConfig = config?.socialEmbedFix;
@@ -436,18 +445,26 @@ export async function handleSocialEmbedFix(message, config, options = {}) {
   if (!content) return false;
 
   const authorId = message.author?.id || '0';
-  const maxProviders = Math.max(...resolvedItems.map((i) => i.providers.length), 1);
-  const token = maxProviders > 1
+  const hasSwitchable = resolvedItems.some((i) => !i.shortSubdomain && i.providers.length > 1);
+  const token = hasSwitchable
     ? saveReplyState({ authorId, items: resolvedItems, providerIndex })
     : null;
 
-  const row = buildSocialActionRow(authorId, resolvedItems, providerIndex, token);
+  const row = buildSocialActionRow(authorId, resolvedItems, token);
 
-  await message.reply({
-    content,
-    components: [row],
-    allowedMentions: { repliedUser: false, parse: [] },
-  });
+  if (typeof message.channel?.send === 'function') {
+    await message.channel.send({
+      content,
+      components: [row],
+      allowedMentions: { parse: [] },
+    });
+  } else {
+    await message.reply({
+      content,
+      components: [row],
+      allowedMentions: { repliedUser: false, parse: [] },
+    });
+  }
 
   if (socialConfig.suppressOriginalEmbed !== false && typeof message.suppressEmbeds === 'function') {
     await message.suppressEmbeds(true).catch(() => null);
@@ -502,7 +519,7 @@ export async function handleSocialEmbedButton(interaction) {
     state.createdAt = Date.now();
 
     const content = formatSocialReplyContent(state.items, nextIndex);
-    const row = buildSocialActionRow(state.authorId, state.items, nextIndex, token);
+    const row = buildSocialActionRow(state.authorId, state.items, token);
 
     return interaction.update({
       content,
