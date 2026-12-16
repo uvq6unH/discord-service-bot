@@ -12,6 +12,9 @@ import {
   getTftRankedInfo,
   getTftMatchHistory,
   getTftMatchDetail,
+  formatTftRank,
+  cleanTftApiName,
+  normalizeCdragonPath,
 } from '../src/tftApi.js';
 import { handleTftProfile } from '../src/tftCommands.js';
 import { formatRiotError } from '../src/riot/helpers.js';
@@ -52,8 +55,27 @@ describe('TFT Official Endpoints & Per-Key Cache Isolation', () => {
 
     mockRiotHttps(({ host, path, apiKey }) => {
       seenPaths.push({ host, path });
+      if (host.includes('ddragon.leagueoflegends.com') && path.includes('versions.json')) {
+        return { body: ['16.24.1', '16.23.1'] };
+      }
       if (host.includes('communitydragon.org')) {
-        return { body: { items: [], augments: [], sets: {} } };
+        return {
+          body: {
+            items: [],
+            augments: [],
+            sets: {
+              18: {
+                number: 18,
+                traits: [
+                  { apiName: 'DA_18_Elderwood', name: 'Thần Rừng', icon: 'assets/ux/traiticons/trait_icon_18_elderwood.tex' },
+                ],
+                champions: [
+                  { apiName: 'TFT18_Ahri', name: 'Ahri', cost: 4, squareIcon: 'assets/characters/tft18_ahri/hud/tft18_ahri_square.tex' },
+                ],
+              },
+            },
+          },
+        };
       }
       if (path.startsWith('/lol/')) {
         return { statusCode: 403, body: { status: { message: 'Forbidden', status_code: 403 } } };
@@ -68,7 +90,13 @@ describe('TFT Official Endpoints & Per-Key Cache Isolation', () => {
         return { body: { id: 'enc_sum_tft_1', puuid: 'puuid-tft-scoped', summonerLevel: 310, profileIconId: 23 } };
       }
       if (path === '/tft/league/v1/by-puuid/puuid-tft-scoped') {
-        return { body: [{ queueType: 'RANKED_TFT', tier: 'DIAMOND', rank: 'II', leaguePoints: 65, wins: 30, losses: 20 }] };
+        return {
+          body: [
+            { queueType: 'RANKED_TFT', tier: 'DIAMOND', rank: 'II', leaguePoints: 65, wins: 30, losses: 20 },
+            { queueType: 'RANKED_TFT_TURBO', ratedTier: 'BLUE', ratedRating: 3250, wins: 12, losses: 6 },
+            { queueType: 'RANKED_TFT_DOUBLE_UP', tier: 'EMERALD', rank: 'I', leaguePoints: 40, wins: 8, losses: 4 },
+          ],
+        };
       }
       if (path.startsWith('/tft/match/v1/matches/by-puuid/puuid-tft-scoped/ids')) {
         return { body: ['VN2_9001'] };
@@ -86,8 +114,13 @@ describe('TFT Official Endpoints & Per-Key Cache Isolation', () => {
                   puuid: 'puuid-tft-scoped',
                   placement: 1,
                   level: 9,
-                  traits: [{ name: 'TFT13_Rebel', num_units: 7, tier_current: 3 }],
-                  units: [],
+                  traits: [
+                    { name: 'DA_18_Elderwood', num_units: 6, tier_current: 3 },
+                    { name: 'DA_Emerald18', num_units: 2, tier_current: 1 },
+                  ],
+                  units: [
+                    { character_id: 'TFT18_Ahri', tier: 2, itemNames: [] },
+                  ],
                   augments: [],
                 },
               ],
@@ -123,9 +156,36 @@ describe('TFT Official Endpoints & Per-Key Cache Isolation', () => {
     expect(editReply).toHaveBeenCalledTimes(1);
     const replyPayload = editReply.mock.calls[0][0];
     expect(replyPayload.embeds).toHaveLength(1);
-    expect(JSON.stringify(replyPayload.embeds[0].data)).toContain('DIAMOND II');
+    const embedData = replyPayload.embeds[0].data;
+    const serialized = JSON.stringify(embedData);
+    expect(embedData.author.icon_url).toBe('https://ddragon.leagueoflegends.com/cdn/16.24.1/img/profileicon/23.png');
+    expect(embedData.thumbnail.url).toBe('https://ddragon.leagueoflegends.com/cdn/16.24.1/img/profileicon/23.png');
+    expect(serialized).toContain('DIAMOND II');
+    expect(serialized).toContain('3250 điểm');
+    expect(serialized).not.toContain('undefined LP');
+    expect(serialized).toContain('Double Up');
+    expect(serialized).toContain('Thần Rừng');
+    expect(serialized).toContain('Emerald');
+    expect(serialized).not.toContain('DA_18_');
+    expect(serialized).toContain('Ahri');
+    expect(serialized).toContain('100%');
+    expect(serialized).toContain('🥇');
     expect(seenPaths.some((p) => p.path.startsWith('/lol/'))).toBe(false);
     expect(seenPaths.some((p) => p.path.startsWith('/tft/match/v1/'))).toBe(true);
+  });
+
+  it('cleans internal TFT IDs, formats Hyper Roll / Double Up ranks, and converts CDragon .tex icons to .png', () => {
+    expect(cleanTftApiName('DA_18_Rapidfire')).toBe('Rapidfire');
+    expect(cleanTftApiName('DA_Emerald18')).toBe('Emerald');
+    expect(cleanTftApiName('TFT_Item_InfinityEdge')).toBe('Infinity Edge');
+
+    expect(normalizeCdragonPath('assets/characters/tft18_ahri/hud/tft18_ahri_square.tex'))
+      .toBe('https://raw.communitydragon.org/latest/game/assets/characters/tft18_ahri/hud/tft18_ahri_square.png');
+
+    expect(formatTftRank({ queueType: 'RANKED_TFT_TURBO', ratedTier: 'ORANGE', ratedRating: 4400, wins: 20, losses: 5 }))
+      .toContain('4400 điểm');
+    expect(formatTftRank({ queueType: 'RANKED_TFT_DOUBLE_UP', tier: 'GOLD', rank: 'II', leaguePoints: 55, wins: 6, losses: 4 }))
+      .toContain('Double Up');
   });
 
   it('falls back from /tft/league/v1/by-puuid to /tft/league/v1/entries/by-summoner when by-puuid returns 404', async () => {

@@ -21,14 +21,46 @@ import {
   resolveRiotSummonerInput
 } from './riot/helpers.js';
 import {
-  parseRiotId, getAccountByRiotId,
+  parseRiotId, getAccountByRiotId, getLatestPatch,
   getRegionChoices, formatDuration, batchFetch,
 } from './lolApi.js';
 import {
   getTftSummonerByPuuid, getTftRankedInfo, getTftMatchHistory, getTftMatchDetail,
-  getTftItems, getTftChampions, getTftAugments,
+  getTftItems, getTftChampions, getTftAugments, getTftTraits, cleanTftApiName,
   formatTftRank, getTftQueueName, placementEmoji,
 } from './tftApi.js';
+
+async function getPatchSafe() {
+  try {
+    const patch = await getLatestPatch();
+    return typeof patch === 'string' && patch.trim() ? patch.trim() : '16.24.1';
+  } catch {
+    return '16.24.1';
+  }
+}
+
+function buildProfileIconUrl(patch, profileIconId) {
+  const iconId = Number.isInteger(Number(profileIconId)) ? Number(profileIconId) : 29;
+  return `https://ddragon.leagueoflegends.com/cdn/${patch}/img/profileicon/${iconId}.png`;
+}
+
+function resolveTraitName(traitsMap, rawName) {
+  const key = String(rawName ?? '').trim();
+  if (!key) return '?';
+  const entry = traitsMap?.[key] ?? traitsMap?.[key.toLowerCase()];
+  return entry?.name ?? cleanTftApiName(key);
+}
+
+function resolveUnitInfo(champMap, rawId) {
+  const key = String(rawId ?? '').trim();
+  if (!key) return { name: '?', cost: 0, icon: null };
+  const champ = champMap?.[key] ?? champMap?.[key.toLowerCase()];
+  return {
+    name: champ?.name ?? cleanTftApiName(key),
+    cost: champ?.cost ?? 0,
+    icon: champ?.icon ?? null,
+  };
+}
 
 // ── Colours ───────────────────────────────────────────────────────────────────
 const C = { tft: 0xc89b3c, win: 0x3ba55d, lose: 0xed4245, info: 0x1a78c2 };
@@ -82,9 +114,10 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
   try {
     const { account, summoner, region } = await resolveSummoner(source, args, isInteraction, stateStore, guildId, apiKey);
 
-    const [matchIds, rankedEntries] = await Promise.all([
+    const [matchIds, rankedEntries, patch] = await Promise.all([
       getTftMatchHistory(account.puuid, region, apiKey, 5),
       getTftRankedInfo(account.puuid, region, apiKey, summoner?.id),
+      getPatchSafe(),
     ]);
 
     if (!matchIds.length) {
@@ -111,13 +144,11 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       const queue = getTftQueueName(m.info.queueId ?? m.info.queue_id);
 
       // Top 3 units by stars
-      const topUnits = tft.units
+      const topUnits = [...tft.units]
         .sort((a, b) => (b.tier ?? b.rarity ?? 0) - (a.tier ?? a.rarity ?? 0))
         .slice(0, 3)
         .map((u) => {
-          const name = champMap[u.character_id]?.name
-            ?? champMap[u.characterId]?.name
-            ?? (u.character_id ?? u.characterId ?? '?');
+          const { name } = resolveUnitInfo(champMap, u.character_id ?? u.characterId);
           const stars = '⭐'.repeat(Math.min(u.tier ?? u.rarity ?? 1, 3));
           return `${name}${stars}`;
         }).join(', ') || '—';
@@ -125,7 +156,7 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       // Augments (short name)
       const augs = tft.augments
         .slice(0, 2)
-        .map((a) => augMap[a]?.name ?? augMap[a.toLowerCase()]?.name ?? a.replace(/^TFT\d+_Augment_/i, ''))
+        .map((a) => augMap[a]?.name ?? augMap[a?.toLowerCase()]?.name ?? cleanTftApiName(a))
         .join(' / ') || '—';
 
       const placeStr = typeof place === 'number' ? `${placementEmoji(place)} Hạng ${place}/8` : '❓';
@@ -134,7 +165,8 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
 
     const ranked = rankedEntries.find((e) => e.queueType === 'RANKED_TFT');
     const hyper  = rankedEntries.find((e) => e.queueType === 'RANKED_TFT_TURBO');
-    const iconUrl = `https://ddragon.leagueoflegends.com/cdn/img/profileicon/${summoner.profileIconId}.png`;
+    const dblUp  = rankedEntries.find((e) => e.queueType === 'RANKED_TFT_DOUBLE_UP' || e.queueType === 'RANKED_TFT_PAIRS');
+    const iconUrl = buildProfileIconUrl(patch, summoner?.profileIconId);
 
     if (!matches.length) {
       const reason = isKeyError
@@ -156,8 +188,9 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       .addFields(
         { name: '🏆 Rank TFT', value: ranked ? formatTftRank(ranked) : 'Chưa xếp hạng', inline: false },
         { name: '⚡ Hyper Roll', value: hyper ? formatTftRank(hyper) : 'Chưa xếp hạng', inline: false },
+        ...(dblUp ? [{ name: '🤝 Double Up', value: formatTftRank(dblUp), inline: false }] : []),
       )
-      .setFooter({ text: `Region: ${region.toUpperCase()} • Dùng /tftmatch [số] để xem chi tiết` })
+      .setFooter({ text: `Region: ${region.toUpperCase()} • Patch ${patch} • Dùng /tftmatch [số] để xem chi tiết` })
       .setColor(C.tft)
       .setThumbnail(iconUrl);
 
@@ -175,55 +208,100 @@ export async function handleTftProfile({ source, args, isInteraction, stateStore
 
   try {
     const { account, summoner, region } = await resolveSummoner(source, args, isInteraction, stateStore, guildId, apiKey);
-    const [rankedEntries, matchIds] = await Promise.all([
+    const [rankedEntries, matchIds, patch, traitsMap, champMap] = await Promise.all([
       getTftRankedInfo(account.puuid, region, apiKey, summoner?.id),
       getTftMatchHistory(account.puuid, region, apiKey, 10),
+      getPatchSafe(),
+      getTftTraits(),
+      getTftChampions(),
     ]);
 
     const ranked = rankedEntries.find((e) => e.queueType === 'RANKED_TFT');
     const hyper  = rankedEntries.find((e) => e.queueType === 'RANKED_TFT_TURBO');
+    const dblUp  = rankedEntries.find((e) => e.queueType === 'RANKED_TFT_DOUBLE_UP' || e.queueType === 'RANKED_TFT_PAIRS');
 
     let avgPlace = '—';
+    let top4Str = '—';
+    let winStr = '—';
+    let recentForm = '';
     let topTraits = 'Chưa có dữ liệu';
+    let topUnits = 'Chưa có dữ liệu';
+    let sampleCount = matchIds.length;
 
     if (matchIds.length) {
       const matchResults = await batchFetch(matchIds.slice(0, 10), (id) => getTftMatchDetail(id, region, apiKey));
       const matches = matchResults.filter(r => r.status === 'fulfilled').map(r => r.value);
       const placements = matches
-        .map((m) => m.info.participants.find((p) => p.puuid === account.puuid)?.placement)
+        .map((m) => m.info?.participants?.find((p) => p.puuid === account.puuid)?.placement)
         .filter((v) => typeof v === 'number');
-      if (placements.length) avgPlace = (placements.reduce((a, b) => a + b, 0) / placements.length).toFixed(2);
+
+      if (placements.length) {
+        sampleCount = placements.length;
+        avgPlace = (placements.reduce((a, b) => a + b, 0) / placements.length).toFixed(2);
+        const top4Count = placements.filter((v) => v <= 4).length;
+        const winCount = placements.filter((v) => v === 1).length;
+        top4Str = `**${Math.round((top4Count / placements.length) * 100)}%** (${top4Count}/${placements.length})`;
+        winStr = `**${Math.round((winCount / placements.length) * 100)}%** (${winCount}/${placements.length})`;
+        recentForm = placements.map((p) => placementEmoji(p)).join(' ');
+      }
 
       const traitCounts = {};
+      const unitCounts = {};
       for (const m of matches) {
-        const p = m.info.participants.find((x) => x.puuid === account.puuid);
+        const p = m.info?.participants?.find((x) => x.puuid === account.puuid);
         if (!p) continue;
         for (const t of (p.traits ?? [])) {
           if ((t.tier_current ?? t.tierCurrent ?? 0) > 0) {
-            const name = t.name ?? t.traitId ?? '?';
-            traitCounts[name] = (traitCounts[name] ?? 0) + 1;
+            const rawName = t.name ?? t.traitId ?? '?';
+            const displayName = resolveTraitName(traitsMap, rawName);
+            traitCounts[displayName] = (traitCounts[displayName] ?? 0) + 1;
           }
         }
+        const seenUnitsInMatch = new Set();
+        for (const u of (p.units ?? [])) {
+          const charId = u.character_id ?? u.characterId;
+          if (!charId) continue;
+          const { name: unitName } = resolveUnitInfo(champMap, charId);
+          if (seenUnitsInMatch.has(unitName)) continue;
+          seenUnitsInMatch.add(unitName);
+          unitCounts[unitName] = (unitCounts[unitName] ?? 0) + 1;
+        }
       }
-      const entries = Object.entries(traitCounts).sort(([,a],[,b]) => b - a).slice(0, 5);
-      if (entries.length) {
-        topTraits = entries.map(([name, cnt]) => `**${name}** — ${cnt}/10 ván`).join('\n');
+
+      const traitEntries = Object.entries(traitCounts).sort(([, a], [, b]) => b - a).slice(0, 5);
+      if (traitEntries.length) {
+        topTraits = traitEntries
+          .map(([name, cnt], idx) => `${idx + 1}. **${name}** — ${cnt}/${sampleCount} ván`)
+          .join('\n');
+      }
+
+      const unitEntries = Object.entries(unitCounts).sort(([, a], [, b]) => b - a).slice(0, 5);
+      if (unitEntries.length) {
+        topUnits = unitEntries
+          .map(([name, cnt], idx) => `${idx + 1}. **${name}** — ${cnt}/${sampleCount} ván`)
+          .join('\n');
       }
     }
 
-    const iconUrl = `https://ddragon.leagueoflegends.com/cdn/img/profileicon/${summoner.profileIconId}.png`;
+    const iconUrl = buildProfileIconUrl(patch, summoner?.profileIconId);
 
     const embed = new EmbedBuilder()
       .setAuthor({ name: `${account.gameName}#${account.tagLine}`, iconURL: iconUrl })
-      .setTitle('🎲 Hồ Sơ TFT')
+      .setTitle('🎲 Hồ Sơ Teamfight Tactics')
       .setThumbnail(iconUrl)
       .addFields(
-        { name: '📊 Level', value: `**${summoner.summonerLevel}**`, inline: true },
+        { name: '📊 Cấp Độ', value: `Level **${summoner.summonerLevel ?? 1}**`, inline: true },
         { name: '🌏 Region', value: region.toUpperCase(), inline: true },
-        { name: '📍 Avg. Placement', value: `**${avgPlace}** (${matchIds.length} ván)`, inline: true },
+        { name: '🔖 Patch', value: patch, inline: true },
+        { name: '📍 Avg. Placement', value: `**${avgPlace}** (${sampleCount} ván)`, inline: true },
+        { name: '🏅 Top 4', value: top4Str, inline: true },
+        { name: '👑 Hạng 1', value: winStr, inline: true },
+        ...(recentForm ? [{ name: '📈 Phong Độ Gần Đây', value: recentForm, inline: false }] : []),
         { name: '🏆 Rank TFT', value: ranked ? formatTftRank(ranked) : 'Chưa xếp hạng', inline: false },
         { name: '⚡ Hyper Roll', value: hyper ? formatTftRank(hyper) : 'Chưa xếp hạng', inline: false },
-        { name: '🔮 Traits hay dùng', value: topTraits, inline: false },
+        ...(dblUp ? [{ name: '🤝 Double Up', value: formatTftRank(dblUp), inline: false }] : []),
+        { name: '🔮 Tộc / Hệ Hay Dùng', value: topTraits, inline: true },
+        { name: '🦸 Tướng Hay Dùng', value: topUnits, inline: true },
       )
       .setFooter({ text: 'Dùng /tftlsd để xem lịch sử • /tftmatch để xem chi tiết' })
       .setColor(C.info);
@@ -253,16 +331,16 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
         summonerArgs = tokens.join(' ');
       }
     }
-    const { account, region } = await resolveSummoner(source, summonerArgs, isInteraction, stateStore, guildId, apiKey);
+    const { account, summoner, region } = await resolveSummoner(source, summonerArgs, isInteraction, stateStore, guildId, apiKey);
 
     const matchIds = await getTftMatchHistory(account.puuid, region, apiKey, Math.max(matchIndex + 1, 1));
     if (!matchIds[matchIndex]) return editOrReply(source, isInteraction, { content: `❌ Không tìm thấy trận TFT thứ ${matchIndex + 1}.` });
 
-    let match, itemsMap, champMap, augMap;
+    let match, itemsMap, champMap, augMap, traitsMap, patch;
     try {
-      [match, itemsMap, champMap, augMap] = await Promise.all([
+      [match, itemsMap, champMap, augMap, traitsMap, patch] = await Promise.all([
         getTftMatchDetail(matchIds[matchIndex], region, apiKey),
-        getTftItems(), getTftChampions(), getTftAugments(),
+        getTftItems(), getTftChampions(), getTftAugments(), getTftTraits(), getPatchSafe(),
       ]);
     } catch (detailErr) {
       const is403 = detailErr?.status === 403 || detailErr?.status === 401;
@@ -286,29 +364,29 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
     const augLines = tft.augments.map((a) => {
       const aug = augMap[a] ?? augMap[a?.toLowerCase()];
       const tierLabel = !aug ? '' : aug.tier >= 3 ? '🟣 Lăng kính' : aug.tier === 2 ? '🟡 Vàng' : '⚪ Bạc';
-      const displayName = aug?.name ?? a.replace(/^TFT\d+_Augment_/i, '');
+      const displayName = aug?.name ?? cleanTftApiName(a);
       const desc = aug?.desc ? `\n> ${aug.desc.slice(0, 100)}` : '';
       return `${tierLabel} **${displayName}**${desc}`;
     }).join('\n\n') || '—';
 
     // ── Units (con đã mang) ───────────────────────────────────────────────────
-    const unitsSorted = tft.units.sort((a, b) => (b.tier ?? b.rarity ?? 0) - (a.tier ?? a.rarity ?? 0));
+    const unitsSorted = [...tft.units].sort((a, b) => (b.tier ?? b.rarity ?? 0) - (a.tier ?? a.rarity ?? 0));
+    let carryIcon = null;
     const unitLines = unitsSorted.map((u) => {
       const charId = u.character_id ?? u.characterId ?? '';
-      const champ = champMap[charId] ?? champMap[charId.toLowerCase()];
-      const name = champ?.name ?? charId;
+      const info = resolveUnitInfo(champMap, charId);
+      if (!carryIcon && info.icon) carryIcon = info.icon;
       const stars = '⭐'.repeat(Math.min(u.tier ?? u.rarity ?? 1, 3));
-      const cost = champ?.cost ?? 0;
-      const costEmoji = ['', '⬜', '🟢', '🔵', '🟣', '🟡'][cost] ?? '';
+      const costEmoji = ['', '⬜', '🟢', '🔵', '🟣', '🟡'][info.cost] ?? '';
 
       const unitItemNames = (u.itemNames ?? u.items ?? []).map((it) => {
         const item = typeof it === 'string'
           ? (itemsMap[it] ?? itemsMap[it.toLowerCase()])
           : itemsMap[String(it)];
-        return item?.name ?? (typeof it === 'string' ? it.replace(/^TFT_Item_/i, '') : String(it));
+        return item?.name ?? (typeof it === 'string' ? cleanTftApiName(it) : String(it));
       }).join(', ');
 
-      return `${costEmoji}**${name}**${stars}${unitItemNames ? ` — ${unitItemNames}` : ''}`;
+      return `${costEmoji}**${info.name}**${stars}${unitItemNames ? ` — ${unitItemNames}` : ''}`;
     }).join('\n') || '—';
 
     // ── Traits (bài/comp) ─────────────────────────────────────────────────────
@@ -320,7 +398,8 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
       const tier = t.tier_current ?? t.tierCurrent ?? 1;
       const star = tier >= 3 ? '🌟' : tier === 2 ? '✨' : '•';
       const numUnits = t.num_units ?? t.numUnits ?? '?';
-      return `${star} **${t.name ?? t.traitId}** (${numUnits} quân)`;
+      const displayTrait = resolveTraitName(traitsMap, t.name ?? t.traitId);
+      return `${star} **${displayTrait}** (${numUnits} quân)`;
     }).join('\n') || '—';
 
     // ── All items summary ─────────────────────────────────────────────────────
@@ -330,7 +409,7 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
         const item = typeof it === 'string'
           ? (itemsMap[it] ?? itemsMap[it.toLowerCase()])
           : itemsMap[String(it)];
-        allItemSet.add(item?.name ?? (typeof it === 'string' ? it.replace(/^TFT_Item_/i, '') : String(it)));
+        allItemSet.add(item?.name ?? (typeof it === 'string' ? cleanTftApiName(it) : String(it)));
       }
     }
     const itemSummary = [...allItemSet].join(', ') || '—';
@@ -338,10 +417,15 @@ export async function handleTftMatch({ source, args, isInteraction, stateStore, 
     const placeStr = typeof place === 'number' ? `${placementEmoji(place)} Hạng ${place}/8` : '❓';
     const matchId = match.metadata?.matchId ?? match.metadata?.match_id ?? matchIds[matchIndex];
     const gameTime = match.info.gameStartTimestamp ?? match.info.game_datetime ?? Date.now();
+    const profileIconUrl = buildProfileIconUrl(patch, summoner?.profileIconId);
+    const dmgStr = tft.total_damage_to_players ? ` · ⚔️ ${tft.total_damage_to_players} dmg` : '';
+    const elimStr = tft.players_eliminated ? ` · 💀 ${tft.players_eliminated} kill` : '';
 
     const embed = new EmbedBuilder()
+      .setAuthor({ name: `${account.gameName}#${account.tagLine}`, iconURL: profileIconUrl })
       .setTitle(`${placeStr} — TFT`)
-      .setDescription(`**${queue}** · Lv.${tft.level} · ⏱ ${dur}${tft.gold_left ? ` · 💰 ${tft.gold_left} vàng` : ''}`)
+      .setThumbnail(carryIcon || profileIconUrl)
+      .setDescription(`**${queue}** · Lv.${tft.level} · ⏱ ${dur}${tft.gold_left ? ` · 💰 ${tft.gold_left} vàng` : ''}${dmgStr}${elimStr}`)
       .setColor(top4 ? C.win : C.lose)
       .addFields(
         { name: '🔮 Augments (Tăng cường)', value: augLines.slice(0, 1024), inline: false },

@@ -280,17 +280,53 @@ export async function getTftMatchDetail(matchId, region, apiKey) {
 
 // ── CDragon TFT Static Data ───────────────────────────────────────────────────
 
+export function cleanTftApiName(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '?';
+  const stripped = s
+    .replace(/^(?:DA_\d+_|DA_|TFT\d+_(?:Augment_|Item_)?|TFT_(?:Item_|Augment_)?|Set\d+_)/i, '')
+    .replace(/(?<=[a-zA-Z])\d{2}$/, '')
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped || s;
+}
+
+function _collectAllSets(full) {
+  const entries = [];
+  if (full?.sets && typeof full.sets === 'object') {
+    for (const [k, s] of Object.entries(full.sets)) {
+      if (s && typeof s === 'object') {
+        entries.push({ num: Number.parseFloat(s.number ?? k) || 0, set: s });
+      }
+    }
+  }
+  if (Array.isArray(full?.setData)) {
+    for (const s of full.setData) {
+      if (s && typeof s === 'object') {
+        entries.push({ num: Number(s.number) || 0, set: s });
+      }
+    }
+  }
+  entries.sort((a, b) => a.num - b.num);
+  return entries.map((e) => e.set);
+}
+
 export async function getTftStaticData() {
   const cacheKey = 'cdragon:tft:full';
   let data = _cache.get(cacheKey);
   if (data) return data;
 
   try {
-    data = await httpGet(`${CDRAGON_TFT}/en_us.json`);
-  } catch (e) {
-    console.error('[CDragon] Failed to fetch TFT static data:', e.message);
-    // Return empty structure — commands will gracefully show raw IDs
-    data = { items: [], augments: [], sets: {} };
+    data = await httpGet(`${CDRAGON_TFT}/vi_vn.json`);
+  } catch {
+    try {
+      data = await httpGet(`${CDRAGON_TFT}/en_us.json`);
+    } catch (e) {
+      console.error('[CDragon] Failed to fetch TFT static data:', e.message);
+      data = { items: [], augments: [], sets: {} };
+    }
   }
   _cache.set(cacheKey, data, TTL.cdragon);
   return data;
@@ -320,27 +356,61 @@ export async function getTftItems() {
   return map;
 }
 
+export async function getTftTraits() {
+  const cacheKey = 'cdragon:tft:traits';
+  let data = _cache.get(cacheKey);
+  if (data) return data;
+
+  const full = await getTftStaticData();
+  const sets = _collectAllSets(full);
+  const map = {};
+  const addTrait = (trait) => {
+    const apiName = trait?.apiName ?? trait?.name;
+    if (!apiName) return;
+    const entry = {
+      apiName,
+      name: trait.name ?? cleanTftApiName(apiName),
+      icon: trait.icon ? normalizeCdragonPath(trait.icon) : null,
+    };
+    map[apiName] = entry;
+    map[apiName.toLowerCase()] = entry;
+  };
+
+  for (const s of sets) {
+    for (const trait of (s.traits ?? [])) {
+      addTrait(trait);
+    }
+  }
+  if (Array.isArray(full.traits)) {
+    for (const trait of full.traits) {
+      addTrait(trait);
+    }
+  }
+
+  _cache.set(cacheKey, map, TTL.cdragon);
+  return map;
+}
+
 export async function getTftChampions() {
   const cacheKey = 'cdragon:tft:champions';
   let data = _cache.get(cacheKey);
   if (data) return data;
 
   const full = await getTftStaticData();
-  const setKeys = Object.keys(full.sets ?? {});
-  const latestSet = setKeys.length ? full.sets[setKeys[setKeys.length - 1]] : null;
-  const units = latestSet?.champions ?? full.champions ?? [];
-
+  const sets = _collectAllSets(full);
   const map = {};
-  for (const unit of units) {
-    const apiName = unit.apiName ?? unit.characterName ?? unit.name;
-    if (!apiName) continue;
+
+  const addUnit = (unit) => {
+    const apiName = unit?.apiName ?? unit?.characterName ?? unit?.name;
+    if (!apiName) return;
     const entry = {
       apiName,
-      name: unit.name ?? apiName,
+      name: unit.name ?? cleanTftApiName(apiName),
       cost: unit.cost ?? 1,
       traits: unit.traits ?? [],
       icon: unit.squareIcon ? normalizeCdragonPath(unit.squareIcon)
-        : unit.tileIcon ? normalizeCdragonPath(unit.tileIcon) : null,
+        : unit.tileIcon ? normalizeCdragonPath(unit.tileIcon)
+          : unit.icon ? normalizeCdragonPath(unit.icon) : null,
       ability: {
         name: unit.ability?.name ?? '',
         desc: (unit.ability?.desc ?? '').replace(/<[^>]+>/g, '').trim(),
@@ -349,7 +419,17 @@ export async function getTftChampions() {
     map[apiName] = entry;
     map[apiName.toLowerCase()] = entry;
     if (unit.name) map[unit.name.toLowerCase()] = entry;
+  };
+
+  for (const s of sets) {
+    for (const unit of (s.champions ?? [])) {
+      addUnit(unit);
+    }
   }
+  for (const unit of (full.champions ?? [])) {
+    addUnit(unit);
+  }
+
   _cache.set(cacheKey, map, TTL.cdragon);
   return map;
 }
@@ -379,12 +459,28 @@ export async function getTftAugments() {
 
 export function formatTftRank(entry) {
   if (!entry) return 'Chưa xếp hạng';
+
+  if (entry.queueType === 'RANKED_TFT_TURBO' || entry.ratedTier) {
+    const tier = entry.ratedTier ?? entry.tier ?? 'UNRANKED';
+    const rating = entry.ratedRating ?? entry.leaguePoints ?? 0;
+    const wins = entry.wins ?? 0;
+    const losses = entry.losses ?? 0;
+    const games = wins + losses;
+    const wr = games > 0 ? ` (${Math.round((wins / games) * 100)}% WR)` : '';
+    return `⚡ **${tier}** — ${rating} điểm\n${wins}W/${losses}L${wr} · Hyper Roll`;
+  }
+
   const emoji = TFT_RANK_EMOJIS[entry.tier] ?? '❓';
-  const games = entry.wins + entry.losses;
-  const wr = games > 0 ? Math.round(entry.wins / games * 100) : 0;
-  const label = entry.queueType === 'RANKED_TFT_TURBO' ? 'Hyper Roll' : 'Ranked TFT';
-  return `${emoji} **${entry.tier} ${entry.rank}** — ${entry.leaguePoints} LP\n` +
-    `${entry.wins}W/${entry.losses}L (${wr}% WR) · ${label}`;
+  const wins = entry.wins ?? 0;
+  const losses = entry.losses ?? 0;
+  const games = wins + losses;
+  const wr = games > 0 ? Math.round((wins / games) * 100) : 0;
+  const label = (entry.queueType === 'RANKED_TFT_DOUBLE_UP' || entry.queueType === 'RANKED_TFT_PAIRS')
+    ? 'Double Up'
+    : 'Ranked TFT';
+  const rankPart = entry.rank ? ` ${entry.rank}` : '';
+  return `${emoji} **${entry.tier}${rankPart}** — ${entry.leaguePoints ?? 0} LP\n` +
+    `${wins}W/${losses}L (${wr}% WR) · ${label}`;
 }
 
 export function getTftQueueName(queueId) {
@@ -395,9 +491,12 @@ export function placementEmoji(placement) {
   return ['🥇', '🥈', '🥉', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣'][placement - 1] ?? `#${placement}`;
 }
 
-function normalizeCdragonPath(path) {
+export function normalizeCdragonPath(path) {
   if (!path) return null;
-  const lower = path.toLowerCase().replace(/\\/g, '/');
+  const lower = String(path)
+    .toLowerCase()
+    .replace(/\\/g, '/')
+    .replace(/\.(tex|dds)$/i, '.png');
   return `https://raw.communitydragon.org/latest/game/${lower}`;
 }
 
