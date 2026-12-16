@@ -1,6 +1,8 @@
 import React, { lazy } from 'react';
 import { Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import GuildGuard from '../../shared/navigation/GuildGuard.jsx';
+import BotAdminGuard from '../../shared/navigation/BotAdminGuard.jsx';
+import { DEFAULT_APP_ROUTE } from './routeUtils.js';
 
 /**
  * Safe Lazy Import with automatic retry & reload on deployment chunk hash mismatch (404)
@@ -57,7 +59,7 @@ export default function AppRoutes() {
   return (
     <Routes>
       {/* Default redirect to overview */}
-      <Route path="/"            element={<Navigate to="/overview" replace />} />
+      <Route path="/"            element={<Navigate to={DEFAULT_APP_ROUTE} replace />} />
 
       {/* Guild-Scoped Sub-routes Guarded by GuildGuard */}
       <Route element={<GuildGuard><Outlet /></GuildGuard>}>
@@ -69,7 +71,7 @@ export default function AppRoutes() {
         <Route path="/economy"         element={<EconomyPage />} />
         <Route path="/moderation"      element={<ModerationPage />} />
         <Route path="/analytics"       element={<AnalyticsPage />} />
-        <Route path="/system"          element={<SystemPage />} />
+        <Route path="/system"          element={<BotAdminGuard><SystemPage /></BotAdminGuard>} />
         <Route path="/riot"            element={<RiotServicesPage />} />
         <Route path="/esports"         element={<EsportsServicesPage />} />
         <Route path="/music"           element={<MusicServicesPage />} />
@@ -79,7 +81,7 @@ export default function AppRoutes() {
       </Route>
 
       {/* Fallback redirect */}
-      <Route path="*"            element={<Navigate to="/overview" replace />} />
+      <Route path="*"            element={<Navigate to={DEFAULT_APP_ROUTE} replace />} />
     </Routes>
   );
 }

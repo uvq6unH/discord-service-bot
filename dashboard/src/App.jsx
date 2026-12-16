@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from './app/providers/AuthProvider.jsx';
 import { useGuild } from './shared/hooks/useGuild.js';
@@ -6,9 +7,10 @@ import { api } from './app/services/api/index.js';
 import AppShell from './shared/layouts/AppShell.jsx';
 import AppRoutes from './app/router/router.jsx';
 import SystemBootLoader from './shared/components/SystemBootLoader.jsx';
-import LandingPage from './shared/pages/LandingPage.jsx';
+import { buildLoginRedirectUrl, resolveAppPath } from './app/router/routeUtils.js';
 
 export default function App() {
+  const location = useLocation();
   const { user, loading: authLoading } = useAuth();
   const queryClient = useQueryClient();
   const [refreshingGuilds, setRefreshingGuilds] = useState(false);
@@ -93,7 +95,7 @@ export default function App() {
     try {
       const storedId = localStorage.getItem('selectedGuildId');
       if (storedId) {
-        const matched = guilds.find(g => g.id === storedId && g.botPresent);
+        const matched = sortedGuilds.find(g => g.id === storedId && g.botPresent);
         if (matched) {
           selectGuild(matched);
           setAppReady(true);
@@ -102,9 +104,10 @@ export default function App() {
       }
     } catch {}
 
-    selectGuild(null);
+    const firstPresent = sortedGuilds.find(g => g.botPresent) ?? null;
+    selectGuild(firstPresent);
     setAppReady(true);
-  }, [guildsLoading, status, guilds, selectGuild, setAppReady]);
+  }, [guildsLoading, guildsIsError, guildsPayload, status, sortedGuilds, selectGuild, setAppReady]);
 
   // ── Resource Loading State & Telemetry Progression ───────────────────────
   const [fontsLoaded, setFontsLoaded] = useState(false);
@@ -190,9 +193,16 @@ export default function App() {
     }
   }, [bootError, bootProgress, isAuthReady, isGuildsReady, isConfigReady, fontsLoaded]);
 
-  // 1. Unauthenticated users see Landing Page directly
+  // 0. Canonicalize unknown/root/trailing-slash URLs immediately before boot loader or auth redirect
+  const canonicalTarget = resolveAppPath(location.pathname, location.search, location.hash);
+  if (canonicalTarget) {
+    return <Navigate to={canonicalTarget} replace />;
+  }
+
+  // 1. Unauthenticated users redirect cleanly to /login (preserving valid deep-link returnTo)
   if (isAuthReady && !user) {
-    return <LandingPage />;
+    const loginUrl = buildLoginRedirectUrl(location.pathname, location.search, location.hash);
+    return <Navigate to={loginUrl} replace />;
   }
 
   // 2. Loading state: ONLY render SystemBootLoader until bootFinished is true

@@ -3,6 +3,7 @@ import { useSearchParams, Link } from 'react-router-dom';
 import { Bot, Shield, Music, Trophy, Coins, ArrowRight, ExternalLink, Activity, Lock } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.jsx';
 import { useNotify } from '../context/NotificationContext.jsx';
+import { resolveSafeReturnTo } from '../../app/router/routeUtils.js';
 
 export default function LandingPage() {
   const { t, language, setLanguage } = useLanguage();
@@ -93,7 +94,10 @@ export default function LandingPage() {
   const errorMessage = getErrorMessage(errorCode);
 
   const handleLogin = () => {
-    window.location.href = '/auth/login';
+    const safeReturnTo = resolveSafeReturnTo(searchParams.get('returnTo'));
+    window.location.href = safeReturnTo
+      ? `/auth/login?returnTo=${encodeURIComponent(safeReturnTo)}`
+      : '/auth/login';
   };
 
   useEffect(() => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import DataSlab from '../../../shared/primitives/DataSlab.jsx';
@@ -8,7 +8,8 @@ import IMEInput from '../../../shared/primitives/IMEInput.jsx';
 import { useSystem } from '../hooks/useSystem.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useAuth } from '../../../app/providers/AuthProvider.jsx';
-import { RefreshCw, ShieldAlert, AlertTriangle, ArrowLeft } from 'lucide-react';
+import { DEFAULT_APP_ROUTE } from '../../../app/router/routeUtils.js';
+import { RefreshCw, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import LiveConsole from '../components/LiveConsole.jsx';
@@ -18,7 +19,6 @@ import { systemService } from '../services/system.service.js';
 
 export default function SystemPage() {
   const location = useLocation();
-  const navigate = useNavigate();
   const highlight = location.state?.highlight;
   const { config, selectedGuild } = useGuild();
   const { loading: authLoading, isBotAdmin } = useAuth() ?? {};
@@ -64,6 +64,15 @@ export default function SystemPage() {
   };
 
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
+  const accessDenied = !authLoading && (!isBotAdmin || status?.isBotAdmin === false || errorStatus === 403);
+
+  React.useEffect(() => {
+    if (accessDenied) {
+      notify.warning(t('ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED'), {
+        id: 'system-access-denied',
+      });
+    }
+  }, [accessDenied, notify, t]);
 
   if (authLoading) {
     return (
@@ -73,43 +82,8 @@ export default function SystemPage() {
     );
   }
 
-  if (!isBotAdmin || status?.isBotAdmin === false || errorStatus === 403) {
-    return (
-      <Workspace>
-        <HeaderZone
-          title={serverName ? `${serverName} // SYSTEM RUNTIME MONITOR` : 'SYSTEM RUNTIME MONITOR'}
-          subtitle={t("Real-time process load, microservices heartbeats, socket latencies, and transaction queues.")}
-        />
-        <Panel title={t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")} accent>
-          <div style={{
-            border: '1px solid var(--red)',
-            backgroundColor: 'var(--red-dim)',
-            padding: 'var(--space-5)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 'var(--space-4)',
-            fontFamily: 'var(--font-mono)'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
-              <ShieldAlert size={20} />
-              <span>{t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")}</span>
-            </div>
-            <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-1)', lineHeight: 1.6 }}>
-              {t("This terminal exposes host process telemetry, Redis cluster credentials, and global bot presence controls reserved for designated bot administrators.")}
-            </p>
-            <div>
-              <button
-                className="btn btn--secondary"
-                onClick={() => navigate('/overview')}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)' }}
-              >
-                <ArrowLeft size={12} /> {t("BACK TO OVERVIEW")}
-              </button>
-            </div>
-          </div>
-        </Panel>
-      </Workspace>
-    );
+  if (accessDenied) {
+    return <Navigate to={DEFAULT_APP_ROUTE} replace />;
   }
 
   if (loading) {

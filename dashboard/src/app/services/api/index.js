@@ -6,6 +6,8 @@
  * - Throw Error rõ ràng thay vì silent fail
  */
 
+import { buildLoginRedirectUrl } from '../../router/routeUtils.js';
+
 let csrfToken = null;
 
 async function ensureCsrfToken() {
@@ -74,7 +76,11 @@ export async function apiFetch(url, init = {}, { allowNotOk = false } = {}) {
 
   // Auth expired
   if (res.status === 401) {
-    window.location.href = '/login';
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.replace(
+        buildLoginRedirectUrl(window.location.pathname, window.location.search, window.location.hash)
+      );
+    }
     const err = new Error('Unauthorized');
     err.status = 401;
     throw err;
@@ -99,7 +105,21 @@ export async function apiFetch(url, init = {}, { allowNotOk = false } = {}) {
 
 export const api = {
   /** Lấy thông tin user đang đăng nhập */
-  me: () => apiFetch('/auth/me').then(r => r.json()),
+  me: async () => {
+    const res = await fetch('/auth/me');
+    if (res.status === 401) {
+      return { loggedIn: false };
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      /** @type {Error & { status?: number, data?: any }} */
+      const err = new Error(body?.error ?? body?.message ?? `HTTP ${res.status} ${res.statusText}`);
+      err.status = res.status;
+      err.data = body;
+      throw err;
+    }
+    return res.json();
+  },
 
   /** Đăng xuất an toàn qua POST + CSRF */
   logout: async () => {
