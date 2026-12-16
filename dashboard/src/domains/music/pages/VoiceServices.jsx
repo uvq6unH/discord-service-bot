@@ -7,6 +7,7 @@ import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
 import { useMusic } from '../hooks/useMusic.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { Mic, Radio, Volume2, ShieldCheck, Wand2 } from 'lucide-react';
 import { apiFetch } from '../../../api.js';
 
@@ -17,8 +18,8 @@ export default function VoiceServicesPage() {
   const queryClient = useQueryClient();
   const { guildData, selectedGuild, syncServerConfig } = useGuild();
   const { t } = useLanguage();
+  const notify = useNotify();
   const [settingUp, setSettingUp] = useState(false);
-  const [setupFeedback, setSetupFeedback] = useState(null);
 
   if (loading || !config) {
     return (
@@ -41,14 +42,13 @@ export default function VoiceServicesPage() {
     const guildId = selectedGuild?.id;
     if (!guildId) return;
     setSettingUp(true);
-    setSetupFeedback(null);
     try {
       const res = await apiFetch(`/api/guilds/${guildId}/temp-vc-setup`, {
         method: 'POST'
       });
       const data = await res.json();
       if (data.error) {
-        setSetupFeedback({ type: 'error', text: data.error });
+        notify.error(data.error, { id: 'voicemaster-setup' });
         return;
       }
       if (syncServerConfig) {
@@ -63,13 +63,13 @@ export default function VoiceServicesPage() {
         queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
         queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
       ]);
-      setSetupFeedback({
-        type: 'success',
-        text: data.message || (data.queued ? t('VoiceMaster setup queued to bot.') : t('VoiceMaster setup completed.'))
-      });
+      notify.success(
+        data.message || (data.queued ? t('VoiceMaster setup queued to bot.') : t('VoiceMaster setup completed.')),
+        { id: 'voicemaster-setup' }
+      );
     } catch (err) {
       console.error('Error in temp-vc-setup:', err);
-      setSetupFeedback({ type: 'error', text: err?.message || t('Failed to run VoiceMaster setup.') });
+      notify.error(err?.message || t('Failed to run VoiceMaster setup.'), { id: 'voicemaster-setup' });
     } finally {
       setSettingUp(false);
     }
@@ -79,14 +79,13 @@ export default function VoiceServicesPage() {
     const guildId = selectedGuild?.id;
     if (!guildId) return;
     setSettingUp(true);
-    setSetupFeedback(null);
     try {
       const res = await apiFetch(`/api/guilds/${guildId}/temp-vc-reset`, {
         method: 'POST'
       });
       const data = await res.json();
       if (data.error) {
-        setSetupFeedback({ type: 'error', text: data.error });
+        notify.error(data.error, { id: 'voicemaster-setup' });
         return;
       }
       if (syncServerConfig) {
@@ -101,13 +100,13 @@ export default function VoiceServicesPage() {
         queryClient.invalidateQueries({ queryKey: ['config', guildId] }),
         queryClient.invalidateQueries({ queryKey: ['guild-data', guildId] }),
       ]);
-      setSetupFeedback({
-        type: 'success',
-        text: data.message || t('VoiceMaster configuration reset.')
-      });
+      notify.success(
+        data.message || t('VoiceMaster configuration reset.'),
+        { id: 'voicemaster-setup' }
+      );
     } catch (err) {
       console.error('Error in temp-vc-reset:', err);
-      setSetupFeedback({ type: 'error', text: err?.message || t('Failed to reset VoiceMaster setup.') });
+      notify.error(err?.message || t('Failed to reset VoiceMaster setup.'), { id: 'voicemaster-setup' });
     } finally {
       setSettingUp(false);
     }
@@ -206,15 +205,6 @@ export default function VoiceServicesPage() {
                   )}
                 </div>
               </div>
-              {setupFeedback && (
-                <div style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11px',
-                  color: setupFeedback.type === 'error' ? 'var(--red)' : 'var(--green)'
-                }}>
-                  {setupFeedback.type === 'error' ? '✖ ' : '✔ '}{setupFeedback.text}
-                </div>
-              )}
 
             </div>
           </Panel>

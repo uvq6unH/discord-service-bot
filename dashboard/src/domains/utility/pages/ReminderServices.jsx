@@ -6,6 +6,7 @@ import { useReminders } from '../hooks/useReminders.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { Trash2, Plus, Image as ImageIcon, X, Upload, HardDrive } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { REMINDER_IMAGE_PRESETS } from '../services/reminder.service.js';
 import { api } from '../../../app/services/api/index.js';
 
@@ -88,8 +89,8 @@ function resolveReminderPreviewUrl(imageUrl, guildId) {
 function ReminderItemRow({ reminder, channels, members, roles, guildId, uploadedImages, onImagesChange, onUpdate, onRemove }) {
   const fileInputRef = useRef(null);
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [uploadError, setUploadError] = useState('');
   const [previewFailed, setPreviewFailed] = useState(false);
+  const notify = useNotify();
 
   const previewUrl = resolveReminderPreviewUrl(reminder.imageUrl, guildId);
   useEffect(() => {
@@ -338,7 +339,6 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                   const file = e.target.files?.[0];
                   e.target.value = '';
                   if (!file || !guildId) return;
-                  setUploadError('');
                   setUploadingImage(true);
                   try {
                     const payload = await compressImageFileForUpload(file);
@@ -346,9 +346,10 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                     if (res?.image?.ref) {
                       onImagesChange((prev) => [res.image, ...prev.filter((i) => i.id !== res.image.id)]);
                       onUpdate(reminder.id, { imageUrl: res.image.ref });
+                      notify.success('Đã nén & tải ảnh nhắc nhở lên Upstash.', { id: 'reminder-image' });
                     }
                   } catch (err) {
-                    setUploadError(err?.message || 'Tải ảnh lên thất bại.');
+                    notify.error(err?.message || 'Tải ảnh lên thất bại.', { id: 'reminder-image' });
                   } finally {
                     setUploadingImage(false);
                   }
@@ -374,12 +375,6 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                 PNG / JPG / WebP / GIF (≤ 300 KB Upstash)
               </span>
             </div>
-
-            {uploadError && (
-              <div style={{ fontSize: '11px', color: 'var(--red)', fontFamily: 'var(--font-mono)', marginBottom: 'var(--space-2)' }}>
-                ⚠️ {uploadError}
-              </div>
-            )}
 
             {/* Guild Upstash Uploaded Images Library */}
             {uploadedImages?.length > 0 && (
@@ -439,7 +434,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                                 onUpdate(reminder.id, { imageUrl: '' });
                               }
                             } catch (err) {
-                              setUploadError(err?.message || 'Không thể xóa ảnh.');
+                              notify.error(err?.message || 'Không thể xóa ảnh.', { id: 'reminder-image' });
                             }
                           }}
                           style={{
@@ -618,7 +613,24 @@ export default function ReminderServicesPage() {
     updateReminder
   } = useReminders();
   const { t } = useLanguage();
+  const notify = useNotify();
   const [uploadedImages, setUploadedImages] = useState([]);
+
+  const isEnabled = config?.remindersEnabled ?? false;
+  const reminders = config?.reminders ?? [];
+  const hasIncompleteReminders = reminders.some(r => !r.channelId || !String(r.message ?? '').trim());
+
+  useEffect(() => {
+    if (!loading && config && isEnabled && hasIncompleteReminders && reminders.length > 0) {
+      notify.warning(t("Attention: Target broadcast channel and alert message payload are required before committing."), {
+        id: 'reminder-incomplete',
+        duration: 0,
+      });
+    } else {
+      notify.dismiss('reminder-incomplete');
+    }
+    return () => notify.dismiss('reminder-incomplete');
+  }, [loading, config, isEnabled, hasIncompleteReminders, reminders.length, notify, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -645,10 +657,6 @@ export default function ReminderServicesPage() {
       </div>
     );
   }
-
-  const isEnabled = config.remindersEnabled ?? false;
-  const reminders = config.reminders ?? [];
-  const hasIncompleteReminders = reminders.some(r => !r.channelId || !String(r.message ?? '').trim());
 
   // Count unique channels used
   const activeChannelsCount = new Set(
@@ -709,25 +717,6 @@ export default function ReminderServicesPage() {
                 </div>
               </label>
             </div>
-
-            {/* Incomplete warning banner */}
-            {isEnabled && hasIncompleteReminders && reminders.length > 0 && (
-              <div style={{
-                marginTop: 'var(--space-4)',
-                background: 'rgba(239, 68, 68, 0.1)',
-                border: '1px solid var(--red)',
-                padding: 'var(--space-2-5) var(--space-4)',
-                color: 'var(--red)',
-                fontSize: '11px',
-                fontFamily: 'var(--font-mono)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 'var(--space-2)'
-              }}>
-                <span>⚠️</span>
-                <span>{t("Attention: Target broadcast channel and alert message payload are required before committing.")}</span>
-              </div>
-            )}
 
             {/* List reminders */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', marginTop: 'var(--space-4)', opacity: isEnabled ? 1 : 0.4, pointerEvents: isEnabled ? 'auto' : 'none' }}>

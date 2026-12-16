@@ -4,6 +4,7 @@ import Panel from '../../../shared/primitives/Panel.jsx';
 import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { useLocation } from 'react-router-dom';
 import { Search, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { apiFetch } from '../../../api.js';
@@ -214,6 +215,7 @@ export default function AuditLogsPage() {
   const location = useLocation();
   const highlight = location.state?.highlight;
   const { t } = useLanguage();
+  const notify = useNotify();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [logsError, setLogsError] = useState(null);
@@ -233,8 +235,10 @@ export default function AuditLogsPage() {
       setLogs(data.logs || []);
     } catch (err) {
       console.error('[audit-logs] Failed to fetch:', err);
+      const errMsg = err?.message || 'Failed to load audit logs';
       setLogs([]);
-      setLogsError(err?.message || 'Failed to load audit logs');
+      setLogsError(errMsg);
+      notify.error(errMsg, { id: 'audit-logs-error' });
     } finally {
       setLoading(false);
     }
@@ -361,8 +365,8 @@ export default function AuditLogsPage() {
                 {t("LOADING AUDIT LOGS BUFFER...")}
               </div>
             ) : logsError ? (
-              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--red)', border: '1px solid var(--red)', backgroundColor: 'var(--red-dim)' }}>
-                ✖ {logsError}
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
+                {t("[ NO AUDIT RECORDS FOUND ]")}
               </div>
             ) : filteredLogs.length === 0 ? (
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>

@@ -5,6 +5,7 @@ import DataSlab from '../../../shared/primitives/DataSlab.jsx';
 import { useRiot } from '../hooks/useRiot.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { apiFetch } from '../../../api.js';
 import { Trophy, Tv, BellRing, ShieldCheck, Send } from 'lucide-react';
 
@@ -30,9 +31,9 @@ export default function EsportsServicesPage() {
   const { config, loading, updateConfig } = useRiot();
   const { guildData, selectedGuild } = useGuild();
   const { t } = useLanguage();
+  const notify = useNotify();
 
   const [testing, setTesting] = useState(false);
-  const [testFeedback, setTestFeedback] = useState(null);
 
   const channels = guildData?.channels ?? [];
 
@@ -74,20 +75,19 @@ export default function EsportsServicesPage() {
     const guildId = selectedGuild?.id;
     if (!selectedChannelId || !guildId) return;
     setTesting(true);
-    setTestFeedback(null);
     try {
       const res = await apiFetch(`/api/esports/test-notify?guildId=${encodeURIComponent(guildId)}`, {
         method: 'POST'
       });
       const data = await res.json();
       if (data?.error) {
-        setTestFeedback({ type: 'error', text: data.error });
+        notify.error(data.error, { id: 'esports-test' });
       } else {
-        setTestFeedback({ type: 'success', text: t('Test esports alert dispatched.') });
+        notify.success(t('Test esports alert dispatched.'), { id: 'esports-test' });
       }
     } catch (err) {
       console.error('Error sending test notification:', err);
-      setTestFeedback({ type: 'error', text: err?.message || t('Failed to send test notification.') });
+      notify.error(err?.message || t('Failed to send test notification.'), { id: 'esports-test' });
     } finally {
       setTesting(false);
     }
@@ -206,16 +206,6 @@ export default function EsportsServicesPage() {
                       {testing ? '⚡ SENDING...' : '🧪 TEST NOTIFY'}
                     </button>
                   </div>
-                  {testFeedback && (
-                    <div style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '11px',
-                      marginBottom: 'var(--space-2)',
-                      color: testFeedback.type === 'error' ? 'var(--red)' : 'var(--green)'
-                    }}>
-                      {testFeedback.type === 'error' ? '✖ ' : '✔ '}{testFeedback.text}
-                    </div>
-                  )}
 
                   <select
                     className="form-input"

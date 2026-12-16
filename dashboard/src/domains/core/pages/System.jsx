@@ -10,6 +10,7 @@ import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useAuth } from '../../../app/providers/AuthProvider.jsx';
 import { RefreshCw, ShieldAlert, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import LiveConsole from '../components/LiveConsole.jsx';
 import UpstashMetrics from '../components/UpstashMetrics.jsx';
 import UptimeRobotStatus from '../components/UptimeRobotStatus.jsx';
@@ -25,12 +26,12 @@ export default function SystemPage() {
     enabled: !authLoading && Boolean(isBotAdmin),
   });
   const { t } = useLanguage();
+  const notify = useNotify();
 
   const [presenceText, setPresenceText] = React.useState('');
   const [presenceType, setPresenceType] = React.useState('PLAYING');
   const [presenceStreamUrl, setPresenceStreamUrl] = React.useState('');
   const [saving, setSaving] = React.useState(false);
-  const [saveMessage, setSaveMessage] = React.useState({ text: '', isError: false });
 
   React.useEffect(() => {
     if (status?.presence) {
@@ -43,7 +44,6 @@ export default function SystemPage() {
   const handleSavePresence = async (e) => {
     e.preventDefault();
     setSaving(true);
-    setSaveMessage({ text: '', isError: false });
     try {
       const res = await systemService.saveBotPresence({
         text: presenceText,
@@ -51,13 +51,13 @@ export default function SystemPage() {
         streamUrl: presenceStreamUrl
       });
       if (res.success) {
-        setSaveMessage({ text: t('Presence updated successfully!'), isError: false });
+        notify.success(t('Presence updated successfully!'), { id: 'system-presence' });
         refetch();
       } else {
-        setSaveMessage({ text: res.error || t('Failed to update presence.'), isError: true });
+        notify.error(res.error || t('Failed to update presence.'), { id: 'system-presence' });
       }
     } catch (err) {
-      setSaveMessage({ text: err.message || t('Failed to update presence.'), isError: true });
+      notify.error(err.message || t('Failed to update presence.'), { id: 'system-presence' });
     } finally {
       setSaving(false);
     }
@@ -395,12 +395,6 @@ export default function SystemPage() {
                   />
                 </div>
               </div>
-
-              {saveMessage.text && (
-                <div style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', color: saveMessage.isError ? 'var(--red)' : 'var(--green)', padding: 'var(--space-2)', border: '1px solid currentColor', background: 'var(--surface-1)' }}>
-                  &gt;&gt;&gt; {saveMessage.text}
-                </div>
-              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button 

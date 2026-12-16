@@ -11,6 +11,7 @@ import PermissionGuard from '../components/PermissionGuard.jsx';
 import { useModeration } from '../hooks/useModeration.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
 
 function BadWordsEditor({ words, onChange }) {
@@ -76,9 +77,9 @@ function BadWordsEditor({ words, onChange }) {
 
 function SelfRolePanelsManager({ panels, legacyRoles = [], allRoles = [], channels = [], onUpdatePanels, selectedGuildId, dirty = false }) {
   const { t } = useLanguage();
+  const notify = useNotify();
   const [activePanelIdx, setActivePanelIdx] = useState(0);
   const [posting, setPosting] = useState(false);
-  const [postFeedback, setPostFeedback] = useState(null);
 
   const textChannels = channels.filter(c => c.type === 0 || c.type === 5);
   const visibleRoles = allRoles.filter(r => r.name !== '@everyone');
@@ -131,26 +132,25 @@ function SelfRolePanelsManager({ panels, legacyRoles = [], allRoles = [], channe
   const handlePostPanel = async () => {
     if (!selectedGuildId || !activePanel?.id) return;
     if (!activePanel.channelId || !activePanel.roles || activePanel.roles.length === 0) {
-      setPostFeedback({ type: 'error', text: t('Please select a target channel and add at least one role first.') });
+      notify.error(t('Please select a target channel and add at least one role first.'), { id: 'selfrole-post' });
       return;
     }
     if (dirty) {
-      setPostFeedback({ type: 'error', text: t('Please commit your config changes before posting this panel.') });
+      notify.error(t('Please commit your config changes before posting this panel.'), { id: 'selfrole-post' });
       return;
     }
 
     setPosting(true);
-    setPostFeedback(null);
     try {
       const res = await api.postSelfRolePanel(selectedGuildId, activePanel.id);
       if (res?.error) {
-        setPostFeedback({ type: 'error', text: res.error });
+        notify.error(res.error, { id: 'selfrole-post' });
       } else {
-        setPostFeedback({ type: 'success', text: t('Panel queued to post to Discord channel.') });
+        notify.success(t('Panel queued to post to Discord channel.'), { id: 'selfrole-post' });
       }
     } catch (err) {
       console.error('Error posting self-role panel:', err);
-      setPostFeedback({ type: 'error', text: err?.message || t('Failed to post self-role panel.') });
+      notify.error(err?.message || t('Failed to post self-role panel.'), { id: 'selfrole-post' });
     } finally {
       setPosting(false);
     }
@@ -405,16 +405,7 @@ function SelfRolePanelsManager({ panels, legacyRoles = [], allRoles = [], channe
         </div>
 
         {/* POST PANEL DIRECTLY TO DISCORD BUTTON */}
-        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--space-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-          {postFeedback ? (
-            <span style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '11px',
-              color: postFeedback.type === 'error' ? 'var(--red)' : 'var(--green)'
-            }}>
-              {postFeedback.type === 'error' ? '✖ ' : '✔ '}{postFeedback.text}
-            </span>
-          ) : <span />}
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--space-4)', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
           <button
             type="button"
             className="btn btn--primary"

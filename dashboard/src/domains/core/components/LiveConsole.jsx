@@ -4,16 +4,27 @@ import { apiFetch } from '../../../api.js';
 import { Play, Pause, Trash2, Terminal, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useAuth } from '../../../app/providers/AuthProvider.jsx';
+import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 
 export default function LiveConsole() {
   const { t } = useLanguage();
   const { isBotAdmin } = useAuth() ?? {};
+  const notify = useNotify();
   const [logs, setLogs] = useState([]);
   const [paused, setPaused] = useState(false);
   const [filterType, setFilterType] = useState('ALL');
   const [accessDenied, setAccessDenied] = useState(false);
   const [streamError, setStreamError] = useState(null);
   const scrollRef = useRef(null);
+
+  useEffect(() => {
+    if (streamError) {
+      notify.error(`${t("LOG STREAM ERROR")}: ${streamError}`, { id: 'live-console-error' });
+    } else {
+      notify.dismiss('live-console-error');
+    }
+    return () => notify.dismiss('live-console-error');
+  }, [streamError, notify, t]);
 
   useEffect(() => {
     if (paused || !isBotAdmin || accessDenied) return;
@@ -191,11 +202,6 @@ export default function LiveConsole() {
           </div>
         ) : (
           <>
-            {streamError && (
-              <div style={{ color: 'var(--red)', fontSize: '10px', paddingBottom: '4px', borderBottom: '1px solid var(--border)' }}>
-                {t("LOG STREAM ERROR")}: {streamError}
-              </div>
-            )}
             {filteredLogs.map((log, idx) => (
               <div key={log.id || idx} style={{ display: 'flex', gap: '8px', lineHeight: '1.4', wordBreak: 'break-all' }}>
                 <span style={{ color: 'var(--text-3)', flexShrink: 0 }}>

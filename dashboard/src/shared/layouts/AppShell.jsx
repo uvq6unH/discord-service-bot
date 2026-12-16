@@ -4,6 +4,7 @@ import DomainRail from '../navigation/DomainRail.jsx';
 import { useLocation } from 'react-router-dom';
 import { NAVIGATION_SCHEMA } from '../navigation/navigation.config.ts';
 import { useLanguage } from '../context/LanguageContext.jsx';
+import { useNotify } from '../context/NotificationContext.jsx';
 import { Menu, X } from 'lucide-react';
 
 export default function AppShell({
@@ -22,6 +23,13 @@ export default function AppShell({
 }) {
   const location = useLocation();
   const { language, setLanguage, t } = useLanguage();
+  const notify = useNotify();
+  const saveBarVisible = Boolean(dirty || saveStatus === 'saved' || saveStatus === 'error');
+
+  useEffect(() => {
+    notify.setSaveBarVisible(saveBarVisible);
+    return () => notify.setSaveBarVisible(false);
+  }, [notify, saveBarVisible]);
   const [theme, setTheme] = useState(
     (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' ? localStorage.getItem('theme') : null) || 'dark'
   );
@@ -180,8 +188,13 @@ export default function AppShell({
 
         {/* Global Save Telemetry Bar */}
         <div className="save-telemetry-bar" style={{
-          transform: dirty || saveStatus === 'saved' || saveStatus === 'error' ? 'translateY(0)' : 'translateY(150%)',
-          transition: 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
+          transform: saveBarVisible ? 'translateY(0)' : 'translateY(150%)',
+          transition: 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
+          borderLeftColor: saveStatus === 'saved'
+            ? 'var(--green)'
+            : saveStatus === 'error'
+              ? 'var(--red)'
+              : 'var(--accent)',
         }}>
           <span style={{
             fontFamily: 'var(--font-mono)',
