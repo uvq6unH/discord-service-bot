@@ -1133,14 +1133,16 @@ function _startEventQueueWorker(client, configStore, redis) {
         console.warn(`[event-queue] Could not fetch guild ${guildId} for counter sync`);
       }
     } else if (type === 'delete_counter_channel') {
-      if (!guildId || !job.channelId) return;
+      if (!guildId) return;
       const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
       if (guild) {
-        const ch = guild.channels.cache.get(job.channelId) || await guild.channels.fetch(job.channelId).catch(() => null);
-        if (ch) {
-          await ch.delete('Counter deleted via Dashboard').catch(err => console.warn(`[event-queue] Failed to delete channel ${job.channelId}:`, err.message));
-          console.log(`[event-queue] Deleted counter channel ${job.channelId} for guild ${guildId}`);
+        const { deleteCounterChannel, cleanupEmptyCounterCategory } = await import('./bot/services/countersEngine.js');
+        if (job.channelId) {
+          await deleteCounterChannel(guild, job.channelId, configStore);
+        } else {
+          await cleanupEmptyCounterCategory(guild, configStore);
         }
+        await writeGuildMetaCache(guild, redis).catch(() => null);
       }
     } else if (type === 'refresh_guild') {
       if (!guildId) return;

@@ -190,6 +190,7 @@ export const defaultConfig = {
   remindersEnabled: false,
   reminders: [],
   countersEnabled: true,
+  counterCategoryId: '',
   counters: [],
   autoReplies: [
     {

@@ -1051,6 +1051,7 @@ export class ConfigStore {
       autoReplies: normalizeAutoReplies(stored.autoReplies ?? defaultConfig.autoReplies),
       reminders: normalizeReminders(stored.reminders ?? defaultConfig.reminders),
       countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig),
+      counterCategoryId: normalizeSnowflakeId(stored.counterCategoryId ?? defaultConfig.counterCategoryId),
       counters: normalizeCounters(stored.counters),
       quizScoring: normalizeQuizScoring(stored.quizScoring ?? defaultConfig.quizScoring),
       esportsNotifyEnabled: pickBoolean(stored, 'esportsNotifyEnabled', defaultConfig),
@@ -1419,6 +1420,9 @@ export class ConfigStore {
           ? normalizeReminders(patch.reminders, current.reminders)
           : normalizeReminders(current.reminders),
         countersEnabled: pickBoolean(patch, 'countersEnabled', current),
+        counterCategoryId: patch.counterCategoryId === null || patch.counterCategoryId === ''
+          ? ''
+          : normalizeSnowflakeId(patch.counterCategoryId ?? current.counterCategoryId),
         counters: normalizeCounters(patch.counters !== undefined ? patch.counters : current.counters, current.counters),
         musicEnabled: pickBoolean(patch, 'musicEnabled', current),
         musicPrefix: String(patch.musicPrefix ?? current.musicPrefix ?? 'hb').trim().slice(0, 10) || 'hb',

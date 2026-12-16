@@ -398,40 +398,139 @@ export async function createCounterChannel(guild, counter, configStore) {
   }
 }
 
+const BOT_STATS_CATEGORY_NAME_RE = /^📊\s*server stats$/i;
+
 /**
- * Deletes a counter's voice channel on Discord.
+ * Deletes the empty bot-created `📊 Server Stats` category when 0 counters remain.
+ * Never deletes categories that still contain other channels or when counters remain configured.
  */
-export async function deleteCounterChannel(guild, channelId) {
-  if (!guild || !channelId) return;
+export async function cleanupEmptyCounterCategory(
+  guild,
+  configStore,
+  { parentChannelId = null, deletedChannelId = null } = {}
+) {
+  if (!guild || !configStore) return { deleted: false };
+
   try {
-    const ch = guild.channels.cache.get(channelId) || await guild.channels.fetch(channelId).catch(() => null);
-    if (ch) {
-      await ch.delete('Counter deleted via Dashboard').catch(() => null);
-      console.log(`[countersEngine] Deleted counter channel ${channelId}`);
+    const config = await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false }).catch(() => null);
+    if (Array.isArray(config?.counters) && config.counters.length > 0) {
+      return { deleted: false, reason: 'COUNTERS_REMAIN' };
     }
+
+    const fetched = await guild.channels.fetch().catch(() => guild.channels.cache);
+    const allChannels = [...(fetched?.values?.() || guild.channels.cache?.values?.() || [])];
+
+    let category = null;
+    if (config?.counterCategoryId) {
+      category = allChannels.find(
+        (c) => c && c.id === config.counterCategoryId && c.type === ChannelType.GuildCategory
+      ) || null;
+    }
+
+    if (!category && parentChannelId) {
+      const parentCand = allChannels.find(
+        (c) => c && c.id === parentChannelId && c.type === ChannelType.GuildCategory
+      );
+      if (parentCand && BOT_STATS_CATEGORY_NAME_RE.test(String(parentCand.name ?? '').trim())) {
+        category = parentCand;
+      }
+    }
+
+    if (!category) {
+      category = allChannels.find(
+        (c) => c && c.type === ChannelType.GuildCategory && BOT_STATS_CATEGORY_NAME_RE.test(String(c.name ?? '').trim())
+      ) || null;
+    }
+
+    if (!category) {
+      if (config?.counterCategoryId) {
+        await configStore.updateGuildConfig(guild.id, { counterCategoryId: '' }).catch(() => null);
+      }
+      return { deleted: false, reason: 'CATEGORY_NOT_FOUND' };
+    }
+
+    const remainingChildren = allChannels.filter(
+      (c) => c && c.id !== deletedChannelId && c.parentId === category.id
+    );
+    if (remainingChildren.length > 0) {
+      return { deleted: false, reason: 'NOT_EMPTY' };
+    }
+
+    await category.delete('All counter channels deleted');
+    if (config?.counterCategoryId) {
+      await configStore.updateGuildConfig(guild.id, { counterCategoryId: '' }).catch(() => null);
+    }
+    console.log(`[countersEngine] Deleted empty counter category "${category.name}" (${category.id})`);
+    return { deleted: true, categoryId: category.id };
   } catch (err) {
-    console.warn(`[countersEngine] Could not delete channel ${channelId}:`, err.message);
+    console.warn(`[countersEngine] Could not clean up empty counter category:`, err?.message || err);
+    return { deleted: false, reason: err?.message || 'CLEANUP_ERROR' };
   }
+}
+
+/**
+ * Deletes a counter's voice channel on Discord, and removes the empty counter category if no counters remain.
+ */
+export async function deleteCounterChannel(guild, channelId, configStore = null) {
+  if (!guild) return { deletedChannel: false, deletedCategory: false };
+  let deletedChannel = false;
+  let parentChannelId = null;
+
+  if (channelId) {
+    try {
+      const ch = guild.channels.cache.get(channelId) || await guild.channels.fetch(channelId).catch(() => null);
+      if (ch) {
+        parentChannelId = ch.parentId ?? null;
+        await ch.delete('Counter deleted via Dashboard').then(() => {
+          deletedChannel = true;
+          console.log(`[countersEngine] Deleted counter channel ${channelId}`);
+        }).catch(() => null);
+      }
+    } catch (err) {
+      console.warn(`[countersEngine] Could not delete channel ${channelId}:`, err.message);
+    }
+  }
+
+  let deletedCategory = false;
+  if (configStore) {
+    const catRes = await cleanupEmptyCounterCategory(guild, configStore, {
+      parentChannelId,
+      deletedChannelId: deletedChannel ? channelId : null,
+    });
+    deletedCategory = Boolean(catRes?.deleted);
+  }
+
+  return { deletedChannel, deletedCategory };
 }
 
 /**
  * Full reconciliation for a guild's counters:
  * - Creates channels for pending counters (!channelId) or counters whose channel was manually deleted on Discord
  * - Renames existing channels when counts, goals, or templates changed
+ * - Cleans up orphaned empty `📊 Server Stats` category when 0 counters exist
  * - Persists goal index advances and sync error diagnostics
  */
 export async function syncGuildCounters(guild, configStore, redis = null) {
-  if (!guild || !configStore) return { created: 0, updated: 0, failed: 0, errors: [] };
+  if (!guild || !configStore) return { created: 0, updated: 0, failed: 0, errors: [], deletedCategory: false };
 
   const config = await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false }).catch(() => null);
-  if (!config || config.countersEnabled === false) {
-    return { created: 0, updated: 0, failed: 0, errors: [] };
+  if (!config) {
+    return { created: 0, updated: 0, failed: 0, errors: [], deletedCategory: false };
   }
 
   const countersList = Array.isArray(config.counters) ? config.counters : [];
+  if (countersList.length === 0) {
+    const catCleanup = await cleanupEmptyCounterCategory(guild, configStore);
+    return { created: 0, updated: 0, failed: 0, errors: [], deletedCategory: Boolean(catCleanup?.deleted) };
+  }
+
+  if (config.countersEnabled === false) {
+    return { created: 0, updated: 0, failed: 0, errors: [], deletedCategory: false };
+  }
+
   const enabledCounters = countersList.filter((c) => c && c.enabled !== false);
   if (enabledCounters.length === 0) {
-    return { created: 0, updated: 0, failed: 0, errors: [] };
+    return { created: 0, updated: 0, failed: 0, errors: [], deletedCategory: false };
   }
 
   await guild.channels.fetch().catch(() => null);
@@ -574,7 +673,7 @@ export function startCounterRefreshLoop(
     try {
       for (const [, guild] of client.guilds.cache) {
         const res = await syncGuildCounters(guild, configStore, redis).catch(() => null);
-        if (res?.created > 0 && typeof onGuildMutated === 'function') {
+        if ((res?.created > 0 || res?.deletedCategory) && typeof onGuildMutated === 'function') {
           await onGuildMutated(guild).catch(() => null);
         }
       }

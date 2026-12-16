@@ -8,6 +8,8 @@ import {
   enrichCounterWithLiveStats,
   syncGuildCounters,
   createCounterChannel,
+  deleteCounterChannel,
+  cleanupEmptyCounterCategory,
   channelRenameCooldowns,
 } from '../src/bot/services/countersEngine.js';
 
@@ -263,7 +265,103 @@ describe('Server Counters & Goals Worker (Split Mode + Reconciliation)', () => {
       // Disabled counters must not sync when countersEnabled=false
       await configStore.upsertCounter(guildId, { countersEnabled: false });
       const disabledRes = await syncGuildCounters(guild, configStore, redis);
-      expect(disabledRes).toEqual({ created: 0, updated: 0, failed: 0, errors: [] });
+      expect(disabledRes).toMatchObject({ created: 0, updated: 0, failed: 0, errors: [] });
+    });
+
+    it('cleans up empty Server Stats category when last counter is deleted, and preserves non-empty or still-configured categories', async () => {
+      const guildId = '111111111111111111';
+      const catId = '900000000000000001';
+      const ch1Id = '900000000000000002';
+      const otherChId = '900000000000000003';
+      const redis = makeKvRedis({ 'config:_index': JSON.stringify([guildId]) });
+      const configStore = new ConfigStore(null, redis);
+
+      // Case A: Last counter deleted via deleteCounter -> deleteCounterChannel removes channel AND empty category
+      await configStore.upsertCounter(guildId, {
+        countersEnabled: true,
+        counter: { id: 'cnt_only', type: 'members', channelId: ch1Id },
+      });
+      await configStore.updateGuildConfig(guildId, { counterCategoryId: catId });
+
+      const catMock = {
+        id: catId,
+        type: ChannelType.GuildCategory,
+        name: '📊 Server Stats',
+        delete: vi.fn(async () => {}),
+      };
+      const ch1Mock = {
+        id: ch1Id,
+        type: ChannelType.GuildVoice,
+        name: '👥 Members: 49',
+        parentId: catId,
+        delete: vi.fn(async () => {}),
+      };
+      const channelsMap = new Collection([
+        [catId, catMock],
+        [ch1Id, ch1Mock],
+      ]);
+      const guild = {
+        id: guildId,
+        channels: {
+          cache: channelsMap,
+          fetch: vi.fn(async (id) => (id ? channelsMap.get(id) ?? null : channelsMap)),
+        },
+      };
+
+      await configStore.deleteCounter(guildId, 'cnt_only');
+      const delRes = await deleteCounterChannel(guild, ch1Id, configStore);
+      expect(delRes.deletedChannel).toBe(true);
+      expect(delRes.deletedCategory).toBe(true);
+      expect(ch1Mock.delete).toHaveBeenCalledTimes(1);
+      expect(catMock.delete).toHaveBeenCalledTimes(1);
+      const afterClean = await configStore.getGuildConfig(guildId, { fresh: true });
+      expect(afterClean.counterCategoryId).toBe('');
+
+      // Case B: Never delete category if a non-counter channel still lives inside it
+      const catWithOther = {
+        id: catId,
+        type: ChannelType.GuildCategory,
+        name: '📊 Server Stats',
+        delete: vi.fn(async () => {}),
+      };
+      const otherChannel = { id: otherChId, type: ChannelType.GuildVoice, name: 'General', parentId: catId };
+      const mapWithOther = new Collection([
+        [catId, catWithOther],
+        [otherChId, otherChannel],
+      ]);
+      const guildWithOther = {
+        id: guildId,
+        channels: { cache: mapWithOther, fetch: vi.fn(async () => mapWithOther) },
+      };
+      const nonEmptyRes = await cleanupEmptyCounterCategory(guildWithOther, configStore);
+      expect(nonEmptyRes.deleted).toBe(false);
+      expect(nonEmptyRes.reason).toBe('NOT_EMPTY');
+      expect(catWithOther.delete).not.toHaveBeenCalled();
+
+      // Case C: Never delete category if another counter is still configured
+      await configStore.upsertCounter(guildId, {
+        counter: { id: 'cnt_still_active', type: 'members' },
+      });
+      const stillCfgRes = await cleanupEmptyCounterCategory(guildWithOther, configStore);
+      expect(stillCfgRes.deleted).toBe(false);
+      expect(stillCfgRes.reason).toBe('COUNTERS_REMAIN');
+
+      // Case D: syncGuildCounters cleans up orphaned empty 📊 Server Stats category when 0 counters remain
+      await configStore.deleteCounter(guildId, 'cnt_still_active');
+      const orphanCat = {
+        id: catId,
+        type: ChannelType.GuildCategory,
+        name: '📊 Server Stats',
+        delete: vi.fn(async () => {}),
+      };
+      const orphanMap = new Collection([[catId, orphanCat]]);
+      const orphanGuild = {
+        id: guildId,
+        channels: { cache: orphanMap, fetch: vi.fn(async () => orphanMap) },
+      };
+      const syncRes = await syncGuildCounters(orphanGuild, configStore, redis);
+      expect(syncRes.deletedCategory).toBe(true);
+      expect(orphanCat.delete).toHaveBeenCalledTimes(1);
     });
 
     it('createCounterChannel clears stale error if existing channel is present', async () => {

@@ -610,12 +610,12 @@ export function registerGuildOperationsRoutes(app, deps) {
       }
 
       let channelDeleteQueued = false;
-      if (targetCounter?.channelId && redis) {
+      if (redis && (targetCounter?.channelId || updatedCounters.length === 0)) {
         try {
           await pushEventQueue(redis, {
             type: 'delete_counter_channel',
             guildId: req.guildId,
-            channelId: targetCounter.channelId,
+            channelId: targetCounter?.channelId ?? null,
             requestedAt: new Date().toISOString()
           });
           channelDeleteQueued = true;
