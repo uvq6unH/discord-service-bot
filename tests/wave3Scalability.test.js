@@ -318,8 +318,17 @@ describe('Wave 3 Scalability & Security Fixes', () => {
     it('GET /api/members reads chunked member cache transparently and falls back to legacy :members', async () => {
       const prevSecret = process.env.SESSION_SECRET;
       const prevAdmin = process.env.ADMIN_USER_IDS;
+      const prevClientId = process.env.DISCORD_CLIENT_ID;
+      const prevClientSecret = process.env.DISCORD_CLIENT_SECRET;
+      const prevRedirectUri = process.env.DISCORD_REDIRECT_URI;
+      const prevAllowDevAuth = process.env.ALLOW_DEV_AUTH;
+
       process.env.SESSION_SECRET = 'test-session-secret-wave3-1234567890';
       process.env.ADMIN_USER_IDS = 'u_admin';
+      process.env.DISCORD_CLIENT_ID = '123456789012345678';
+      process.env.DISCORD_CLIENT_SECRET = 'test-client-secret-wave3';
+      process.env.DISCORD_REDIRECT_URI = 'http://127.0.0.1/auth/callback';
+      delete process.env.ALLOW_DEV_AUTH;
 
       const redis = makeMockRedis();
       const configStore = new ConfigStore(null, redis);
@@ -430,6 +439,14 @@ describe('Wave 3 Scalability & Security Fixes', () => {
         else process.env.SESSION_SECRET = prevSecret;
         if (prevAdmin === undefined) delete process.env.ADMIN_USER_IDS;
         else process.env.ADMIN_USER_IDS = prevAdmin;
+        if (prevClientId === undefined) delete process.env.DISCORD_CLIENT_ID;
+        else process.env.DISCORD_CLIENT_ID = prevClientId;
+        if (prevClientSecret === undefined) delete process.env.DISCORD_CLIENT_SECRET;
+        else process.env.DISCORD_CLIENT_SECRET = prevClientSecret;
+        if (prevRedirectUri === undefined) delete process.env.DISCORD_REDIRECT_URI;
+        else process.env.DISCORD_REDIRECT_URI = prevRedirectUri;
+        if (prevAllowDevAuth === undefined) delete process.env.ALLOW_DEV_AUTH;
+        else process.env.ALLOW_DEV_AUTH = prevAllowDevAuth;
       }
     });
 
