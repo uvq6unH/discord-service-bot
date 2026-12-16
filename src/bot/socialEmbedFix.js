@@ -372,14 +372,18 @@ function isWrappedInSpoiler(text, startIdx, length) {
 
 function formatSocialReplyContent(items, providerIndex) {
   const hasSpoiler = items.some((item) => item.spoiler);
-  return items
+  const parts = items
     .map((item) => {
       const url = buildProviderUrl(item, providerIndex);
       if (!url) return null;
-      return item.spoiler ? `||${url}||` : `[\u2060](${url})`;
+      if (item.spoiler) return `||${url}||`;
+      return hasSpoiler ? `-# [${item.label}](${url})` : `[${item.label}](${url})`;
     })
-    .filter(Boolean)
-    .join(hasSpoiler ? '\n' : ' ');
+    .filter(Boolean);
+
+  if (parts.length === 0) return '';
+  if (hasSpoiler) return parts.join('\n');
+  return `-# ${parts.join(' · ')}`;
 }
 
 function buildSocialActionRow(authorId, items, token) {
