@@ -14,6 +14,29 @@ import { Wrench, Mic, Languages, BellRing, BarChart3, Plus, Trash2, Flame, Check
 
 const UTILITY_TYPES = ['translate', 'duolingo'];
 
+const DEFAULT_SOCIAL_FIX = {
+  enabled: true,
+  suppressOriginalEmbed: true,
+  platforms: {
+    tiktok: true,
+    twitter: true,
+    instagram: true,
+    facebook: true,
+    reddit: true,
+    threads: true,
+  },
+  ignoredChannelIds: [],
+};
+
+const SOCIAL_PLATFORM_OPTIONS = [
+  { key: 'tiktok', label: 'TikTok', hint: 'tnktok.com' },
+  { key: 'twitter', label: 'X / Twitter', hint: 'fixupx.com' },
+  { key: 'instagram', label: 'Instagram', hint: 'kkinstagram.com' },
+  { key: 'facebook', label: 'Facebook', hint: 'facebed.com' },
+  { key: 'reddit', label: 'Reddit', hint: 'rxddit.com' },
+  { key: 'threads', label: 'Threads', hint: 'fixthreads.net' },
+];
+
 const BUILTIN_COMMAND_NAMES = new Set([
   'ping', 'help', 'config', 'server', 'user', 'avatar', 'say', 'announce', 'translate', 'duolingo',
   'purge', 'warn', 'kick', 'ban', 'timeout', 'warnings', 'clearwarns', 'ticketpanel', 'rolepanel',
@@ -736,6 +759,30 @@ export default function UtilityServicesPage() {
   }
 
   const roles = guildData?.roles ?? [];
+  const textChannels = (guildData?.channels ?? []).filter(c => c.type === 0 || c.type === 5);
+  const socialFix = {
+    ...DEFAULT_SOCIAL_FIX,
+    ...(config.socialEmbedFix ?? {}),
+    platforms: {
+      ...DEFAULT_SOCIAL_FIX.platforms,
+      ...(config.socialEmbedFix?.platforms ?? {}),
+    },
+    ignoredChannelIds: Array.isArray(config.socialEmbedFix?.ignoredChannelIds)
+      ? config.socialEmbedFix.ignoredChannelIds
+      : [],
+  };
+  const updateSocialFix = (patch) => updateConfig({
+    socialEmbedFix: {
+      ...socialFix,
+      ...patch,
+      platforms: {
+        ...socialFix.platforms,
+        ...(patch.platforms ?? {}),
+      },
+    },
+  });
+  const availableChannelsForIgnore = textChannels.filter(c => !socialFix.ignoredChannelIds.includes(c.id));
+
   const utilityCmds = (config.core?.commands ?? []).filter(c => UTILITY_TYPES.includes(c.type));
   const translateEnabled = config.enabled !== false && (utilityCmds.find(c => c.type === 'translate')?.enabled !== false);
   const duolingoEnabled = config.enabled !== false && (utilityCmds.find(c => c.type === 'duolingo')?.enabled !== false);
@@ -852,6 +899,145 @@ export default function UtilityServicesPage() {
             commands={config.core?.commands ?? []}
             onChange={v => updateConfig({ core: { commands: v } })}
           />
+        </Panel>
+
+        {/* Social Link Auto-Fixer Panel */}
+        <Panel key="socialfix" id="socialfix" title={t("SOCIAL LINK AUTO-FIXER")} accent className={highlight === 'socialfix' ? 'flash-target' : ''}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 'bold', fontSize: '13px', color: 'var(--text-1)' }}>
+                  {t("Enable Social Link Auto-Fixer")}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: 'var(--space-1)' }}>
+                  {t("Automatically reply with inline-playable embeds for TikTok, X, Instagram, Facebook, Reddit & Threads")}
+                </div>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  className="toggle-switch__input"
+                  checked={socialFix.enabled !== false}
+                  onChange={(e) => updateSocialFix({ enabled: e.target.checked })}
+                />
+                <div className="toggle-switch__track">
+                  <div className="toggle-switch__thumb" />
+                </div>
+              </label>
+            </div>
+
+            {socialFix.enabled !== false && (
+              <>
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  paddingTop: 'var(--space-3)',
+                  borderTop: '1px solid var(--border)',
+                }}>
+                  <div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 'bold', color: 'var(--text-1)' }}>
+                      {t("Suppress Original Broken Embed")}
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '2px' }}>
+                      {t("Hide Discord's broken preview on the user's original message")}
+                    </div>
+                  </div>
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      className="toggle-switch__input"
+                      checked={socialFix.suppressOriginalEmbed !== false}
+                      onChange={(e) => updateSocialFix({ suppressOriginalEmbed: e.target.checked })}
+                    />
+                    <div className="toggle-switch__track">
+                      <div className="toggle-switch__thumb" />
+                    </div>
+                  </label>
+                </div>
+
+                <div style={{ paddingTop: 'var(--space-3)', borderTop: '1px solid var(--border)' }}>
+                  <div className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', marginBottom: 'var(--space-2)' }}>
+                    {t("SUPPORTED PLATFORMS")}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 'var(--space-2)' }}>
+                    {SOCIAL_PLATFORM_OPTIONS.map((p) => (
+                      <div key={p.key} style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        background: 'var(--surface-1)',
+                        border: '1px solid var(--border)',
+                        padding: 'var(--space-2) var(--space-3)',
+                      }}>
+                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 'bold', color: 'var(--text-1)' }}>
+                            {p.label}
+                          </span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-3)' }}>
+                            {p.hint}
+                          </span>
+                        </div>
+                        <label className="toggle-switch">
+                          <input
+                            type="checkbox"
+                            className="toggle-switch__input"
+                            checked={socialFix.platforms[p.key] !== false}
+                            onChange={(e) => updateSocialFix({ platforms: { [p.key]: e.target.checked } })}
+                          />
+                          <div className="toggle-switch__track">
+                            <div className="toggle-switch__thumb" />
+                          </div>
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ paddingTop: 'var(--space-3)', borderTop: '1px solid var(--border)' }}>
+                  <label className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', marginBottom: 'var(--space-2)' }}>
+                    {t("IGNORED CHANNELS")}
+                  </label>
+                  <select
+                    className="form-input"
+                    value=""
+                    onChange={(e) => {
+                      const chId = e.target.value;
+                      if (!chId || socialFix.ignoredChannelIds.includes(chId)) return;
+                      updateSocialFix({ ignoredChannelIds: [...socialFix.ignoredChannelIds, chId] });
+                    }}
+                  >
+                    <option value="">{t("+ Select channel to ignore...")}</option>
+                    {availableChannelsForIgnore.map((ch) => (
+                      <option key={ch.id} value={ch.id}>#{ch.name}</option>
+                    ))}
+                  </select>
+
+                  {socialFix.ignoredChannelIds.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
+                      {socialFix.ignoredChannelIds.map((chId) => {
+                        const chObj = textChannels.find(c => c.id === chId);
+                        return (
+                          <button
+                            key={chId}
+                            type="button"
+                            className="btn btn--secondary"
+                            style={{ padding: '2px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
+                            onClick={() => updateSocialFix({
+                              ignoredChannelIds: socialFix.ignoredChannelIds.filter(id => id !== chId),
+                            })}
+                            title={t("Remove ignored channel")}
+                          >
+                            #{chObj?.name ?? chId} ×
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </Panel>
       </MasonryGrid>
 

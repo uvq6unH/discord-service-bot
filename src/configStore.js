@@ -92,6 +92,52 @@ function normalizeModeration(val) {
   };
 }
 
+const SOCIAL_PLATFORM_KEYS = ['tiktok', 'twitter', 'instagram', 'facebook', 'reddit', 'threads'];
+
+function normalizeSocialEmbedFix(val, fallback = defaultConfig.socialEmbedFix) {
+  const base = fallback && typeof fallback === 'object' && !Array.isArray(fallback)
+    ? fallback
+    : defaultConfig.socialEmbedFix;
+  const fallbackPlatforms = base.platforms && typeof base.platforms === 'object'
+    ? base.platforms
+    : defaultConfig.socialEmbedFix.platforms;
+
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    return {
+      enabled: pickBoolean(base, 'enabled', defaultConfig.socialEmbedFix),
+      suppressOriginalEmbed: pickBoolean(base, 'suppressOriginalEmbed', defaultConfig.socialEmbedFix),
+      platforms: Object.fromEntries(
+        SOCIAL_PLATFORM_KEYS.map((key) => [key, pickBoolean(fallbackPlatforms, key, defaultConfig.socialEmbedFix.platforms)])
+      ),
+      ignoredChannelIds: Array.isArray(base.ignoredChannelIds)
+        ? Array.from(new Set(base.ignoredChannelIds.map((id) => String(id ?? '').trim()).filter((id) => snowflakePattern.test(id)))).slice(0, 50)
+        : []
+    };
+  }
+
+  const rawPlatforms = val.platforms && typeof val.platforms === 'object' && !Array.isArray(val.platforms)
+    ? val.platforms
+    : {};
+  const platforms = {};
+  for (const key of SOCIAL_PLATFORM_KEYS) {
+    platforms[key] = pickBoolean(rawPlatforms, key, fallbackPlatforms);
+  }
+
+  const ignoredSource = Array.isArray(val.ignoredChannelIds)
+    ? val.ignoredChannelIds
+    : (Array.isArray(base.ignoredChannelIds) ? base.ignoredChannelIds : []);
+  const ignoredChannelIds = Array.from(
+    new Set(ignoredSource.map((id) => String(id ?? '').trim()).filter((id) => snowflakePattern.test(id)))
+  ).slice(0, 50);
+
+  return {
+    enabled: pickBoolean(val, 'enabled', base),
+    suppressOriginalEmbed: pickBoolean(val, 'suppressOriginalEmbed', base),
+    platforms,
+    ignoredChannelIds
+  };
+}
+
 function resolveSyncedModerationFlag(patchModVal, patchFlatVal, curModVal, curFlatVal, fallbackVal) {
   const modProvided = patchModVal !== undefined;
   const flatProvided = patchFlatVal !== undefined;
@@ -1049,6 +1095,7 @@ export class ConfigStore {
       shopItems: normalizeShopItems(stored.shopItems ?? defaultConfig.shopItems),
       levelRoleRewards: normalizeLevelRoleRewards(stored.levelRoleRewards ?? defaultConfig.levelRoleRewards),
       autoReplies: normalizeAutoReplies(stored.autoReplies ?? defaultConfig.autoReplies),
+      socialEmbedFix: normalizeSocialEmbedFix(stored.socialEmbedFix ?? defaultConfig.socialEmbedFix),
       reminders: normalizeReminders(stored.reminders ?? defaultConfig.reminders),
       countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig),
       counterCategoryId: normalizeSnowflakeId(stored.counterCategoryId ?? defaultConfig.counterCategoryId),
@@ -1404,6 +1451,9 @@ export class ConfigStore {
         autoReplies: normalizeAutoReplies(patch.autoReplies ?? current.autoReplies),
         mentionReactEnabled: pickBoolean(patch, 'mentionReactEnabled', current),
         mentionReactEmoji: String(patch.mentionReactEmoji ?? current.mentionReactEmoji ?? '👋').trim().slice(0, 32) || '👋',
+        socialEmbedFix: patch.socialEmbedFix !== undefined
+          ? normalizeSocialEmbedFix(patch.socialEmbedFix, current.socialEmbedFix)
+          : normalizeSocialEmbedFix(current.socialEmbedFix),
         tempVcEnabled: pickBoolean(patch, 'tempVcEnabled', current),
         tempVcMasterChannelId: normalizeSnowflakeId(patch.tempVcMasterChannelId ?? current.tempVcMasterChannelId),
         tempVcCategoryId: normalizeSnowflakeId(patch.tempVcCategoryId ?? current.tempVcCategoryId),

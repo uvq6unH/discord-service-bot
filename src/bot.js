@@ -38,6 +38,7 @@ import { startCounterRefreshLoop }              from './bot/services/countersEng
 import { handleVoiceStateUpdate }             from './bot/tempVoice.js';
 import { handleXp }                            from './bot/xpHandler.js';
 import { runAutoMod, runMentionReact }         from './bot/autoMod.js';
+import { handleSocialEmbedFix }                from './bot/socialEmbedFix.js';
 import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig }                       from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
@@ -840,6 +841,11 @@ export function createBot(configStore, stateStore, redis = null) {
           }).catch(() => null);
         }
       }
+
+      // 6b. Social Link Auto-Fixer (TikTok, X, Instagram, Facebook, Reddit, Threads)
+      await handleSocialEmbedFix(message, config).catch((err) => {
+        console.warn('[socialEmbedFix] Error handling message:', err.message);
+      });
 
       // 7. Auto reposition active quiz embeds to the bottom of the channel
       //    Session keys are now `channelId:userId`, so iterate to find all sessions in this channel

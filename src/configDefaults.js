@@ -177,6 +177,19 @@ export const defaultConfig = {
   autoReplyEnabled: true,
   mentionReactEnabled: false,
   mentionReactEmoji: '👋',
+  socialEmbedFix: {
+    enabled: true,
+    suppressOriginalEmbed: true,
+    platforms: {
+      tiktok: true,
+      twitter: true,
+      instagram: true,
+      facebook: true,
+      reddit: true,
+      threads: true
+    },
+    ignoredChannelIds: []
+  },
   tempVcEnabled: false,
   tempVcMasterChannelId: '',
   tempVcCategoryId: '',

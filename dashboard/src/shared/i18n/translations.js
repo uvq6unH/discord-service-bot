@@ -452,7 +452,16 @@ export const translations = {
     "Please select a target channel and add at least one role first.": "Please select a target channel and add at least one role first.",
     "Please commit your config changes before posting this panel.": "Please commit your config changes before posting this panel.",
     "Test esports alert dispatched.": "Test esports alert dispatched.",
-    "Failed to send test notification.": "Failed to send test notification."
+    "Failed to send test notification.": "Failed to send test notification.",
+    "SOCIAL LINK AUTO-FIXER": "SOCIAL LINK AUTO-FIXER",
+    "Enable Social Link Auto-Fixer": "Enable Social Link Auto-Fixer",
+    "Automatically reply with inline-playable embeds for TikTok, X, Instagram, Facebook, Reddit & Threads": "Automatically reply with inline-playable embeds for TikTok, X, Instagram, Facebook, Reddit & Threads",
+    "Suppress Original Broken Embed": "Suppress Original Broken Embed",
+    "Hide Discord's broken preview on the user's original message": "Hide Discord's broken preview on the user's original message",
+    "SUPPORTED PLATFORMS": "SUPPORTED PLATFORMS",
+    "IGNORED CHANNELS": "IGNORED CHANNELS",
+    "+ Select channel to ignore...": "+ Select channel to ignore...",
+    "Remove ignored channel": "Remove ignored channel"
   },
   vi: {
     // Navigation & AppShell
@@ -906,6 +915,15 @@ export const translations = {
     "Please select a target channel and add at least one role first.": "Vui lòng chọn kênh đích và thêm ít nhất một role trước.",
     "Please commit your config changes before posting this panel.": "Vui lòng nhấn Lưu thay đổi trước khi gửi bảng này lên Discord.",
     "Test esports alert dispatched.": "Đã gửi thông báo Esports thử nghiệm.",
-    "Failed to send test notification.": "Không thể gửi thông báo thử nghiệm."
+    "Failed to send test notification.": "Không thể gửi thông báo thử nghiệm.",
+    "SOCIAL LINK AUTO-FIXER": "TỰ ĐỘNG SỬA EMBED MẠNG XÃ HỘI",
+    "Enable Social Link Auto-Fixer": "Bật tự động sửa link Mạng xã hội",
+    "Automatically reply with inline-playable embeds for TikTok, X, Instagram, Facebook, Reddit & Threads": "Tự động reply link xem video mượt cho TikTok, X, Instagram, Facebook, Reddit & Threads",
+    "Suppress Original Broken Embed": "Ẩn khung xem trước lỗi ở tin gốc",
+    "Hide Discord's broken preview on the user's original message": "Ẩn embed lỗi của Discord trên tin nhắn gốc người dùng vừa gửi",
+    "SUPPORTED PLATFORMS": "NỀN TẢNG HỖ TRỢ",
+    "IGNORED CHANNELS": "KÊNH BỎ QUA",
+    "+ Select channel to ignore...": "+ Chọn kênh cần bỏ qua...",
+    "Remove ignored channel": "Gỡ khỏi danh sách bỏ qua"
   }
 };

@@ -270,6 +270,41 @@ export function registerConfigRoutes(app, deps) {
       }
     }
 
+    if (body.socialEmbedFix !== undefined) {
+      const sfx = body.socialEmbedFix;
+      if (!sfx || typeof sfx !== 'object' || Array.isArray(sfx)) {
+        errors.push('socialEmbedFix phải là object hợp lệ.');
+      } else {
+        if (sfx.enabled !== undefined && typeof sfx.enabled !== 'boolean') {
+          errors.push('socialEmbedFix.enabled phải là boolean.');
+        }
+        if (sfx.suppressOriginalEmbed !== undefined && typeof sfx.suppressOriginalEmbed !== 'boolean') {
+          errors.push('socialEmbedFix.suppressOriginalEmbed phải là boolean.');
+        }
+        if (sfx.platforms !== undefined) {
+          if (!sfx.platforms || typeof sfx.platforms !== 'object' || Array.isArray(sfx.platforms)) {
+            errors.push('socialEmbedFix.platforms phải là object hợp lệ.');
+          } else {
+            for (const pKey of ['tiktok', 'twitter', 'instagram', 'facebook', 'reddit', 'threads']) {
+              if (sfx.platforms[pKey] !== undefined && typeof sfx.platforms[pKey] !== 'boolean') {
+                errors.push(`socialEmbedFix.platforms.${pKey} phải là boolean.`);
+                break;
+              }
+            }
+          }
+        }
+        if (sfx.ignoredChannelIds !== undefined) {
+          if (!Array.isArray(sfx.ignoredChannelIds)) {
+            errors.push('socialEmbedFix.ignoredChannelIds phải là mảng.');
+          } else if (sfx.ignoredChannelIds.length > 50) {
+            errors.push('Tối đa 50 kênh bỏ qua cho Social Link Auto-Fixer.');
+          } else if (sfx.ignoredChannelIds.some((id) => !snowflakePattern.test(String(id ?? '').trim()))) {
+            errors.push('socialEmbedFix.ignoredChannelIds chứa channelId không hợp lệ.');
+          }
+        }
+      }
+    }
+
     if (errors.length) {
       return res.status(400).json({ error: errors.join(' ') });
     }

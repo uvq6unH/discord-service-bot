@@ -68,6 +68,20 @@ export interface AutoReply {
   response: string;
 }
 
+export interface SocialEmbedFixConfig {
+  enabled: boolean;
+  suppressOriginalEmbed: boolean;
+  platforms: {
+    tiktok: boolean;
+    twitter: boolean;
+    instagram: boolean;
+    facebook: boolean;
+    reddit: boolean;
+    threads: boolean;
+  };
+  ignoredChannelIds: string[];
+}
+
 // ── Reminder ─────────────────────────────────────────────────────────────────
 
 export type RepeatInterval = 'none' | 'hourly' | 'daily' | 'weekly' | 'monthly';
@@ -164,6 +178,7 @@ export interface GuildConfig {
   autoReplies?: AutoReply[];
   mentionReactEnabled?: boolean;
   mentionReactEmoji?: string;
+  socialEmbedFix?: SocialEmbedFixConfig;
 
   // ─ Moderation ─
   moderationEnabled?: boolean;
