@@ -12,12 +12,15 @@ export function formatRiotError(err) {
   if (err.status === 429) {
     return '❌ Đã vượt giới hạn API. Vui lòng thử lại sau vài giây.';
   }
-  if (err.status === 403) {
+  if (err.status === 401 || err.status === 403) {
     const isRiotApi = err.body && String(err.body).includes('status_code');
-    if (isRiotApi) {
+    if (isRiotApi || err.status === 401) {
       return '❌ API Key không hợp lệ hoặc đã hết hạn. Refresh key tại developer.riotgames.com.';
     }
-    return `❌ Lỗi dữ liệu (403): ${err.message}`;
+    return `❌ Lỗi dữ liệu (${err.status}): ${err.message}`;
+  }
+  if (err.status === 400 && String(err.body ?? '').toLowerCase().includes('decrypt')) {
+    return '❌ PUUID không khớp với API Key hiện tại (có thể do vừa đổi hoặc tách riêng key LoL/TFT). Vui lòng thử lại.';
   }
   return `❌ Lỗi: ${err.message}`;
 }

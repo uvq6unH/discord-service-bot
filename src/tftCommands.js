@@ -21,11 +21,11 @@ import {
   resolveRiotSummonerInput
 } from './riot/helpers.js';
 import {
-  parseRiotId, getAccountByRiotId, getSummonerByPuuid,
+  parseRiotId, getAccountByRiotId,
   getRegionChoices, formatDuration, batchFetch,
 } from './lolApi.js';
 import {
-  getTftRankedInfo, getTftMatchHistory, getTftMatchDetail,
+  getTftSummonerByPuuid, getTftRankedInfo, getTftMatchHistory, getTftMatchDetail,
   getTftItems, getTftChampions, getTftAugments,
   formatTftRank, getTftQueueName, placementEmoji,
 } from './tftApi.js';
@@ -51,7 +51,7 @@ async function resolveSummoner(source, args, isInteraction, stateStore, guildId,
   if (!parsed) throw new Error('Định dạng không hợp lệ. Dùng: `TênNgườiChơi#TAG`');
 
   const account = await getAccountByRiotId(parsed.gameName, parsed.tagLine, region, apiKey);
-  const summoner = await getSummonerByPuuid(account.puuid, region, apiKey);
+  const summoner = await getTftSummonerByPuuid(account.puuid, region, apiKey);
   return { account, summoner, region };
 }
 
@@ -84,7 +84,7 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
 
     const [matchIds, rankedEntries] = await Promise.all([
       getTftMatchHistory(account.puuid, region, apiKey, 5),
-      getTftRankedInfo(account.puuid, region, apiKey),
+      getTftRankedInfo(account.puuid, region, apiKey, summoner?.id),
     ]);
 
     if (!matchIds.length) {
@@ -176,7 +176,7 @@ export async function handleTftProfile({ source, args, isInteraction, stateStore
   try {
     const { account, summoner, region } = await resolveSummoner(source, args, isInteraction, stateStore, guildId, apiKey);
     const [rankedEntries, matchIds] = await Promise.all([
-      getTftRankedInfo(account.puuid, region, apiKey),
+      getTftRankedInfo(account.puuid, region, apiKey, summoner?.id),
       getTftMatchHistory(account.puuid, region, apiKey, 10),
     ]);
 

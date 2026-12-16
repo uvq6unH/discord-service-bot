@@ -10,8 +10,15 @@
  * to respect rate limits on the free tier (20 req/s, 100 req/2min).
  */
 
+import crypto from 'node:crypto';
 import https from 'node:https';
 import { URL } from 'node:url';
+
+export function apiKeyFingerprint(apiKey) {
+  const normalized = String(apiKey ?? '').trim();
+  if (!normalized) return 'nokey';
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 8);
+}
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -216,7 +223,7 @@ const _riotBucket = {
   }
 };
 
-async function riotGetThrottled(path, platform, apiKey) {
+export async function riotGetThrottled(path, platform, apiKey) {
   await _riotBucket.acquire();
   return riotGet(path, platform, apiKey);
 }
@@ -415,7 +422,8 @@ export async function findChampion(query) {
 
 export async function getAccountByRiotId(gameName, tagLine, region, apiKey) {
   const routing = REGIONS.accountRouting[region] ?? 'asia';
-  const cacheKey = `account:${routing}:${gameName}:${tagLine}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `account:${keyTag}:${routing}:${String(gameName).toLowerCase()}:${String(tagLine).toLowerCase()}`;
   let data = cache.get(cacheKey);
   if (!data) {
     data = await riotGetThrottled(
@@ -428,7 +436,8 @@ export async function getAccountByRiotId(gameName, tagLine, region, apiKey) {
 }
 
 export async function getSummonerByPuuid(puuid, region, apiKey) {
-  const cacheKey = `summoner:${region}:${puuid}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `summoner:${keyTag}:${region}:${puuid}`;
   let data = cache.get(cacheKey);
   if (!data) {
     data = await riotGetThrottled(`/lol/summoner/v4/summoners/by-puuid/${puuid}`, region, apiKey);
@@ -438,7 +447,8 @@ export async function getSummonerByPuuid(puuid, region, apiKey) {
 }
 
 export async function getRankedInfo(puuid, region, apiKey) {
-  const cacheKey = `ranked:${region}:${puuid}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `ranked:${keyTag}:${region}:${puuid}`;
   let data = cache.get(cacheKey);
   if (!data) {
     // Use puuid-based endpoint (by-summoner/{summonerId} is deprecated as of 2024)
@@ -451,7 +461,8 @@ export async function getRankedInfo(puuid, region, apiKey) {
 export async function getMatchHistory(puuid, region, apiKey, count = 10, queueId = null) {
   const routing = REGIONS.routing[region] ?? 'sea';
   const queueParam = queueId ? `&queue=${queueId}` : '';
-  const cacheKey = `matches:${routing}:${puuid}:${count}:${queueId ?? 'all'}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `matches:${keyTag}:${routing}:${puuid}:${count}:${queueId ?? 'all'}`;
   let data = cache.get(cacheKey);
   if (!data) {
     data = await riotGetThrottled(
@@ -465,7 +476,8 @@ export async function getMatchHistory(puuid, region, apiKey, count = 10, queueId
 
 export async function getMatchDetail(matchId, region, apiKey) {
   const routing = REGIONS.routing[region] ?? 'sea';
-  const cacheKey = `match:${matchId}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `match:${keyTag}:${matchId}`;
   let data = cache.get(cacheKey);
   if (!data) {
     data = await riotGetThrottled(`/lol/match/v5/matches/${matchId}`, routing, apiKey);
@@ -475,7 +487,8 @@ export async function getMatchDetail(matchId, region, apiKey) {
 }
 
 export async function getTopMastery(puuid, region, apiKey, count = 5) {
-  const cacheKey = `mastery:${region}:${puuid}:${count}`;
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `mastery:${keyTag}:${region}:${puuid}:${count}`;
   let data = cache.get(cacheKey);
   if (!data) {
     data = await riotGetThrottled(

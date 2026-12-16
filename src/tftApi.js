@@ -16,7 +16,16 @@
 
 import https from 'node:https';
 import { URL } from 'node:url';
-import { cache as _cache, getRankedInfo, getMatchHistory, getMatchDetail } from './lolApi.js';
+import {
+  REGIONS,
+  cache as _cache,
+  riotGetThrottled,
+  apiKeyFingerprint,
+  getSummonerByPuuid,
+  getRankedInfo,
+  getMatchHistory,
+  getMatchDetail,
+} from './lolApi.js';
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
 export {
@@ -86,32 +95,124 @@ function httpGet(url, headers = {}) {
   });
 }
 
-// ── Riot API — reuse LoL endpoints, filter TFT queues ────────────────────────
+// ── Riot API — Official /tft/* v1 endpoints with Dev-key /lol/* fallback ───────
 
 /**
- * TFT rank info — reuses /lol/league/v4/entries/by-puuid, filters TFT queue types.
- * queueType for TFT: "RANKED_TFT" (normal ranked) and "RANKED_TFT_TURBO" (Hyper Roll).
+ * TFT summoner profile — uses /tft/summoner/v1/summoners/by-puuid (works with TFT keys),
+ * falling back to /lol/summoner/v4 on 403/404 for LoL-only Dev keys.
  */
-export async function getTftRankedInfo(puuid, region, apiKey) {
-  // getRankedInfo fetches all ranked entries (LoL + TFT share the same endpoint)
-  const allEntries = await getRankedInfo(puuid, region, apiKey);
-  return allEntries.filter((e) => e.queueType?.startsWith('RANKED_TFT'));
+export async function getTftSummonerByPuuid(puuid, region, apiKey) {
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `tft:summoner:${keyTag}:${region}:${puuid}`;
+  const cached = _cache.get(cacheKey);
+  if (cached) return cached;
+
+  let data = null;
+  try {
+    const res = await riotGetThrottled(`/tft/summoner/v1/summoners/by-puuid/${puuid}`, region, apiKey);
+    if (res && typeof res === 'object' && res.puuid) {
+      data = res;
+    }
+  } catch (err) {
+    if (err?.status !== 403 && err?.status !== 404) {
+      throw err;
+    }
+  }
+
+  if (!data) {
+    data = await getSummonerByPuuid(puuid, region, apiKey);
+  }
+  _cache.set(cacheKey, data, TTL.profile);
+  return data;
 }
 
 /**
- * TFT match IDs — reuses /lol/match/v5, filters by TFT queue IDs.
- * Fetches a larger batch (up to 3× requested) to compensate for filtering.
+ * TFT rank info — tries official TFT League v1 endpoints (/tft/league/v1/by-puuid,
+ * then /tft/league/v1/entries/by-summoner if summonerId exists), falling back to
+ * LoL league/v4 only when TFT endpoints return 403/404 (LoL-only Dev key).
  */
-export async function getTftMatchHistory(puuid, region, apiKey, count = 5) {
-  const cacheKey = `tft:matchids:${region}:${puuid}:${count}`;
-  let cached = _cache.get(cacheKey);
+export async function getTftRankedInfo(puuid, region, apiKey, summonerId = null) {
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `tft:ranked:${keyTag}:${region}:${puuid}`;
+  const cached = _cache.get(cacheKey);
   if (cached) return cached;
 
-  // Use queue filter directly on the API — avoids downloading all match details just to
-  // identify TFT games. match-v5 accepts one queue param per call, so we try queues in
-  // priority order and merge until we have enough.
-  const TFT_QUEUE_PRIORITY = [1100, 1090, 1130, 1160];
+  let entries = null;
+  let lastAuthOrNotFoundErr = null;
 
+  try {
+    const res = await riotGetThrottled(`/tft/league/v1/by-puuid/${puuid}`, region, apiKey);
+    if (Array.isArray(res)) {
+      entries = res;
+    }
+  } catch (err) {
+    if (err?.status !== 403 && err?.status !== 404) {
+      throw err;
+    }
+    lastAuthOrNotFoundErr = err;
+  }
+
+  if (!entries && summonerId) {
+    try {
+      const res = await riotGetThrottled(`/tft/league/v1/entries/by-summoner/${summonerId}`, region, apiKey);
+      if (Array.isArray(res)) {
+        entries = res;
+      }
+    } catch (err) {
+      if (err?.status !== 403 && err?.status !== 404) {
+        throw err;
+      }
+      lastAuthOrNotFoundErr = err;
+    }
+  }
+
+  if (!entries) {
+    try {
+      const allEntries = await getRankedInfo(puuid, region, apiKey);
+      entries = Array.isArray(allEntries)
+        ? allEntries.filter((e) => e.queueType?.startsWith('RANKED_TFT'))
+        : [];
+    } catch (fallbackErr) {
+      if (lastAuthOrNotFoundErr && fallbackErr?.status === 403) {
+        throw lastAuthOrNotFoundErr;
+      }
+      throw fallbackErr;
+    }
+  }
+
+  _cache.set(cacheKey, entries, TTL.profile);
+  return entries;
+}
+
+/**
+ * TFT match IDs — primary: official /tft/match/v1/matches/by-puuid/{puuid}/ids,
+ * falling back to LoL match/v5 queue-filtered queries for LoL-only Dev keys.
+ */
+export async function getTftMatchHistory(puuid, region, apiKey, count = 5) {
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `tft:matchids:${keyTag}:${region}:${puuid}:${count}`;
+  const cached = _cache.get(cacheKey);
+  if (cached) return cached;
+
+  const routing = REGIONS.routing[region] ?? 'sea';
+  try {
+    const ids = await riotGetThrottled(
+      `/tft/match/v1/matches/by-puuid/${puuid}/ids?start=0&count=${count}`,
+      routing,
+      apiKey
+    );
+    if (Array.isArray(ids)) {
+      _cache.set(cacheKey, ids, TTL.match);
+      return ids;
+    }
+  } catch (err) {
+    if (err?.status !== 403 && err?.status !== 404) {
+      throw err;
+    }
+  }
+
+  // Fallback for legacy LoL-only Dev keys using /lol/match/v5
+  const TFT_QUEUE_PRIORITY = [1100, 1090, 1130, 1160];
   const seen = new Set();
   const tftIds = [];
 
@@ -130,8 +231,6 @@ export async function getTftMatchHistory(puuid, region, apiKey, count = 5) {
   }
   console.log(`[TFT] total tftIds after queue filter: ${tftIds.length}`);
 
-  // Last-resort fallback: if all queue-filtered calls returned nothing (e.g. very old account),
-  // fetch unfiltered IDs and check the first few details. Capped at 5 to avoid rate limits.
   if (tftIds.length === 0) {
     try {
       const allIds = await getMatchHistory(puuid, region, apiKey, 10, null);
@@ -150,11 +249,33 @@ export async function getTftMatchHistory(puuid, region, apiKey, count = 5) {
 }
 
 /**
- * TFT match detail — same /lol/match/v5/matches/{id} endpoint.
- * TFT matches have participants with TFT-specific fields (placement, traits, units, augments).
+ * TFT match detail — primary: /tft/match/v1/matches/{matchId},
+ * falling back to /lol/match/v5/matches/{matchId} on 403/404.
  */
 export async function getTftMatchDetail(matchId, region, apiKey) {
-  return getMatchDetail(matchId, region, apiKey);
+  const keyTag = apiKeyFingerprint(apiKey);
+  const cacheKey = `tft:match:${keyTag}:${matchId}`;
+  const cached = _cache.get(cacheKey);
+  if (cached) return cached;
+
+  const routing = REGIONS.routing[region] ?? 'sea';
+  try {
+    const data = await riotGetThrottled(`/tft/match/v1/matches/${matchId}`, routing, apiKey);
+    if (data?.info) {
+      _cache.set(cacheKey, data, TTL.match);
+      return data;
+    }
+  } catch (err) {
+    if (err?.status !== 403 && err?.status !== 404) {
+      throw err;
+    }
+  }
+
+  const fallback = await getMatchDetail(matchId, region, apiKey);
+  if (fallback) {
+    _cache.set(cacheKey, fallback, TTL.match);
+  }
+  return fallback;
 }
 
 // ── CDragon TFT Static Data ───────────────────────────────────────────────────
