@@ -31,10 +31,10 @@ const DEFAULT_SOCIAL_FIX = {
 const SOCIAL_PLATFORM_OPTIONS = [
   { key: 'tiktok', label: 'TikTok', hint: 'tiktokez.com' },
   { key: 'twitter', label: 'X / Twitter', hint: 'fixupx.com' },
-  { key: 'instagram', label: 'Instagram', hint: 'eeinstagram.com' },
+  { key: 'instagram', label: 'Instagram', hint: 'oginstagram.com' },
   { key: 'facebook', label: 'Facebook', hint: 'facebed.com' },
-  { key: 'reddit', label: 'Reddit', hint: 'rxddit.com' },
-  { key: 'threads', label: 'Threads', hint: 'fixthreads.net' },
+  { key: 'reddit', label: 'Reddit', hint: 'redditez.com' },
+  { key: 'threads', label: 'Threads', hint: 'fzthreads.com' },
 ];
 
 const BUILTIN_COMMAND_NAMES = new Set([

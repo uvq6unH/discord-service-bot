@@ -176,7 +176,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
             ignoredChannelIds: [],
           },
         },
-        { fetchImpl: fetchMock }
+        { fetchImpl: fetchMock, skipVerify: true }
       );
 
       expect(sent).toBe(true);
@@ -207,7 +207,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
           reply,
         },
         { socialEmbedFix: { enabled: true, suppressOriginalEmbed: false, platforms: { tiktok: true }, ignoredChannelIds: [] } },
-        { fetchImpl: fetchMock }
+        { fetchImpl: fetchMock, skipVerify: true }
       );
 
       expect(sent).toBe(true);
@@ -229,12 +229,12 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
           reply: replyOk,
         },
         { socialEmbedFix: { enabled: true, suppressOriginalEmbed: false, platforms: { facebook: true }, ignoredChannelIds: [] } },
-        { fetchImpl: goodFetch }
+        { fetchImpl: goodFetch, skipVerify: true }
       );
       expect(ok).toBe(true);
       expect(replyOk.mock.calls[0][0].content).toBe('-# [Facebook](https://facebed.com/reel/987654321)');
-      // Single-provider platform only shows delete button
-      expect(replyOk.mock.calls[0][0].components[0].components).toHaveLength(1);
+      // Multi-provider facebook shows switch + delete buttons
+      expect(replyOk.mock.calls[0][0].components[0].components).toHaveLength(2);
 
       const badFetch = vi.fn(async () => {
         throw new Error('timeout');
@@ -248,10 +248,145 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
           reply: replySkip,
         },
         { socialEmbedFix: { enabled: true, suppressOriginalEmbed: false, platforms: { facebook: true }, ignoredChannelIds: [] } },
-        { fetchImpl: badFetch }
+        { fetchImpl: badFetch, skipVerify: true }
       );
       expect(skipped).toBe(false);
       expect(replySkip).not.toHaveBeenCalled();
+    });
+
+    it('prioritizes eeinstagram.com for reels, oginstagram.com for posts, and supports extended FB/Threads paths', () => {
+      const igReel = extractSocialLinks('https://www.instagram.com/reel/C8AbCd/');
+      expect(igReel[0].providers[0]).toBe('eeinstagram.com');
+
+      const igPost = extractSocialLinks('https://www.instagram.com/p/CmUv48DLvxd/');
+      expect(igPost[0].providers[0]).toBe('oginstagram.com');
+
+      const extra = extractSocialLinks(
+        'https://www.facebook.com/groups/12345/posts/67890/ https://www.threads.com/share/AbCd123'
+      );
+      expect(extra.map((x) => `${x.platform}:${x.canonicalPath}`)).toEqual([
+        'facebook:/groups/12345/posts/67890/',
+        'threads:/share/AbCd123',
+      ]);
+    });
+
+    it('auto-fails over when primary proxy returns 502/stub/broken video and picks healthy secondary proxy', async () => {
+      const fetchMock = vi.fn(async (url) => {
+        if (url.startsWith('https://redditez.com')) {
+          return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+        }
+        if (url.startsWith('https://vxreddit.com')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => '<meta property="og:title" content="League Post"/><meta property="og:image" content="https://i.redd.it/test.png"/>',
+          };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+      });
+
+      const send = vi.fn(async () => ({}));
+      const suppressEmbeds = vi.fn(async () => undefined);
+      const sent = await handleSocialEmbedFix(
+        {
+          content: 'https://www.reddit.com/r/leagueoflegends/comments/1abcde/',
+          author: { id: 'u_rd' },
+          channel: { id: 'c_rd', send },
+          suppressEmbeds,
+        },
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: true, platforms: { reddit: true }, ignoredChannelIds: [] } },
+        { fetchImpl: fetchMock }
+      );
+
+      expect(sent).toBe(true);
+      expect(send.mock.calls[0][0].content).toBe('-# [Reddit](https://vxreddit.com/r/leagueoflegends/comments/1abcde/)');
+      expect(suppressEmbeds).toHaveBeenCalledWith(true);
+    });
+
+    it('falls back to a Rich Card with decoded Vietnamese caption and thumbnail when video exceeds 50 MB on all proxies', async () => {
+      const fetchMock = vi.fn(async (url, opts = {}) => {
+        if (url.startsWith('https://facebed.com/reel/') && opts.method !== 'HEAD') {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => [
+              '<meta property="og:title" content="Anh Cương Quàng"/>',
+              '<meta property="og:description" content="Kh&#xf4;ng &#x111;&#x103;ng l&#xea;n i tu mi"/>',
+              '<meta property="og:site_name" content="facebed by pi.kt\n❤️ 2.55K • 💬 37"/>',
+              '<meta property="og:video" content="https://video.fbcdn.net/big.mp4"/>',
+            ].join(''),
+          };
+        }
+        if (url.startsWith('https://facebed.seria.moe/reel/') && opts.method !== 'HEAD') {
+          return { ok: false, status: 502, text: async () => '' };
+        }
+        if (url === 'https://video.fbcdn.net/big.mp4' && opts.method === 'HEAD') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(120 * 1024 * 1024) : 'video/mp4') },
+          };
+        }
+        if (url.startsWith('https://www.facebook.com/reel/')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => '<meta property="og:image" content="https://scontent.fbcdn.net/thumb.jpg"/>',
+          };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+      });
+
+      const send = vi.fn(async () => ({}));
+      const suppressEmbeds = vi.fn(async () => undefined);
+      const sent = await handleSocialEmbedFix(
+        {
+          content: 'https://www.facebook.com/reel/1592327649195432',
+          author: { id: 'u_fb' },
+          channel: { id: 'c_fb', send },
+          suppressEmbeds,
+        },
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: true, platforms: { facebook: true }, ignoredChannelIds: [] } },
+        { fetchImpl: fetchMock }
+      );
+
+      expect(sent).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      const cardPayload = send.mock.calls[0][0];
+      expect(cardPayload.embeds).toHaveLength(1);
+      const embedJson = cardPayload.embeds[0].toJSON();
+      expect(embedJson.title).toBe('Anh Cương Quàng');
+      expect(embedJson.description).toContain('Không đăng lên i tu mi');
+      expect(embedJson.description).toContain('❤️ 2.55K • 💬 37');
+      expect(embedJson.image?.url).toBe('https://scontent.fbcdn.net/thumb.jpg');
+      expect(embedJson.footer?.text).toContain('120 MB');
+      expect(cardPayload.components[0].components).toHaveLength(2);
+      expect(suppressEmbeds).toHaveBeenCalledWith(true);
+    });
+
+    it('returns false cleanly and does not suppress original embed when all proxies fail', async () => {
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '<meta property="og:title" content="Post unavailable"/>',
+      }));
+      const send = vi.fn();
+      const suppressEmbeds = vi.fn();
+
+      const sent = await handleSocialEmbedFix(
+        {
+          content: 'https://www.instagram.com/p/PRIVATE123/',
+          author: { id: 'u_ig' },
+          channel: { id: 'c_ig', send },
+          suppressEmbeds,
+        },
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: true, platforms: { instagram: true }, ignoredChannelIds: [] } },
+        { fetchImpl: fetchMock }
+      );
+
+      expect(sent).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      expect(suppressEmbeds).not.toHaveBeenCalled();
     });
 
     it('skips when disabled or channel/parent thread is ignored', async () => {
@@ -285,7 +420,8 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
           channel: { id: 'c_1' },
           reply,
         },
-        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: false, platforms: { twitter: true }, ignoredChannelIds: [] } }
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: false, platforms: { twitter: true }, ignoredChannelIds: [] } },
+        { skipVerify: true }
       );
 
       const row = reply.mock.calls[0][0].components[0];
@@ -302,7 +438,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
       });
       expect(strangerReply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
 
-      // Author cycles proxy 1 -> 2 -> 3 -> 1 (fixupx -> vxtwitter -> fxtwitter)
+      // Author cycles proxy 1 -> 2 -> 3 -> 1 (fixupx -> vxtwitter -> xeezz)
       const update1 = vi.fn(async () => ({}));
       await handleSocialEmbedButton({
         customId: altId,
@@ -317,7 +453,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
         user: { id: 'author_1' },
         update: update2,
       });
-      expect(update2.mock.calls[0][0].content).toBe('-# [X / Twitter](https://fxtwitter.com/faker/status/777777)');
+      expect(update2.mock.calls[0][0].content).toBe('-# [X / Twitter](https://xeezz.com/faker/status/777777)');
 
       // Expired/unknown token gives friendly ephemeral message
       const expiredReply = vi.fn(async () => ({}));
