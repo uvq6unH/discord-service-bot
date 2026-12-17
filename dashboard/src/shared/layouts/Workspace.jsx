@@ -21,7 +21,7 @@ export function KpiTile({ label, value, sub = undefined }) {
     <div className="kpi-tile">
       <span className="kpi-tile__label">{label}</span>
       <span className="kpi-tile__value">{value}</span>
-      {sub && <span style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{sub}</span>}
+      {sub && <span className="kpi-tile__sub">{sub}</span>}
     </div>
   );
 }

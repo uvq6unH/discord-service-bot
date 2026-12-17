@@ -125,7 +125,7 @@ export default function AppShell({
             >
               {menuOpen ? <X size={16} /> : <Menu size={16} />}
             </button>
-            <span className="header-node-id" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', padding: 'var(--space-1) var(--space-2)', color: 'var(--accent)' }}>
+            <span className="header-node-id" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', padding: 'var(--space-1) var(--space-2)', color: 'var(--accent)', whiteSpace: 'nowrap', minWidth: '170px', display: 'inline-flex', alignItems: 'center' }}>
               {t("NODE_ID")} // {selectedGuild?.id ? selectedGuild.id.slice(0, 8) : t("DISCONNECTED")}
             </span>
             <span className="header-sys-rev" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
@@ -141,12 +141,15 @@ export default function AppShell({
                 background: 'none',
                 border: '1px solid var(--border)',
                 padding: 'var(--space-1) var(--space-2)',
+                minWidth: '82px',
+                whiteSpace: 'nowrap',
                 cursor: 'pointer',
                 fontFamily: 'var(--font-mono)',
                 fontSize: '11px',
                 color: 'var(--text-2)',
                 display: 'flex',
                 alignItems: 'center',
+                justifyContent: 'center',
                 gap: 'var(--space-1)',
                 outline: 'none'
               }}
@@ -162,12 +165,15 @@ export default function AppShell({
                 background: 'none',
                 border: '1px solid var(--border)',
                 padding: 'var(--space-1) var(--space-2)',
+                minWidth: '62px',
+                whiteSpace: 'nowrap',
                 cursor: 'pointer',
                 fontFamily: 'var(--font-mono)',
                 fontSize: '11px',
                 color: 'var(--text-2)',
                 display: 'flex',
                 alignItems: 'center',
+                justifyContent: 'center',
                 gap: 'var(--space-1)',
                 outline: 'none'
               }}
@@ -176,7 +182,7 @@ export default function AppShell({
               🌐 {language === 'en' ? 'EN' : 'VI'}
             </button>
 
-            <span className="header-user-tag" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-2)' }}>
+            <span className="header-user-tag" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
               {t("USER")} // {user?.username?.toUpperCase()}
             </span>
             <div style={{

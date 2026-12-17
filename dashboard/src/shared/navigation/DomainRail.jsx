@@ -99,7 +99,7 @@ export default function DomainRail({ selectedGuild }) {
           <span style={{ fontSize: '13px', fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--text-1)' }}>
             {selectedGuild?.name}
           </span>
-          <span style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
+          <span style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {t("SECURE TERMINAL")}
           </span>
         </div>
@@ -111,13 +111,15 @@ export default function DomainRail({ selectedGuild }) {
           onClick={() => setDropdownOpen(!dropdownOpen)}
           style={{
             width: '100%',
+            height: '38px',
             backgroundColor: 'var(--surface-1)',
             border: '1px solid var(--border-strong)',
             color: 'var(--text-1)',
-            padding: 'var(--space-2-5) var(--space-3)',
+            padding: '0 var(--space-3)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 'var(--space-2)',
             fontFamily: 'var(--font-mono)',
             fontSize: '12px',
             fontWeight: 'bold',
@@ -125,13 +127,16 @@ export default function DomainRail({ selectedGuild }) {
             textAlign: 'left'
           }}
         >
-          <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0, flex: 1 }}>
             <span style={{
               width: '6px',
               height: '6px',
-              backgroundColor: 'var(--accent)'
+              backgroundColor: 'var(--accent)',
+              flexShrink: 0
             }} />
-            {t(activeDomain.label)}
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {t(activeDomain.label)}
+            </span>
           </span>
           <Icons.ChevronDown size={14} style={{ color: 'var(--text-3)' }} />
         </button>
@@ -192,18 +197,21 @@ export default function DomainRail({ selectedGuild }) {
                   alignItems: 'center',
                   justifyContent: 'flex-start',
                   gap: 'var(--space-2-5)',
-                  padding: 'var(--space-2-5) var(--space-3)',
+                  height: '38px',
+                  padding: '0 var(--space-3)',
                   backgroundColor: isActive ? 'var(--surface-2)' : 'transparent',
                   borderLeft: isActive ? '3px solid var(--accent)' : '3px solid transparent',
                   color: isActive ? 'var(--text-1)' : 'var(--text-2)',
                   fontFamily: 'var(--font-mono)',
                   fontSize: '12px',
                   textAlign: 'left',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
                   cursor: 'pointer'
                 })}
               >
                 {renderIcon(item.icon, 14)}
-                <span>{t(item.label)}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t(item.label)}</span>
               </NavLink>
             ))}
           </div>
@@ -216,6 +224,8 @@ export default function DomainRail({ selectedGuild }) {
         borderTop: '1px solid var(--border)',
         display: 'flex',
         justifyContent: 'space-around',
+        gap: 'var(--space-2)',
+        whiteSpace: 'nowrap',
         fontSize: '10px',
         fontFamily: 'var(--font-mono)',
         backgroundColor: 'var(--surface-0)'

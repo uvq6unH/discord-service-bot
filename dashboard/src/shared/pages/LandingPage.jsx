@@ -208,7 +208,7 @@ export default function LandingPage() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="landing-icon-btn"
+              className="landing-icon-btn landing-icon-btn--theme"
               title={t("Toggle Theme")}
               aria-label={t("Toggle Theme")}
             >
@@ -218,7 +218,7 @@ export default function LandingPage() {
             <button
               type="button"
               onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
-              className="landing-icon-btn"
+              className="landing-icon-btn landing-icon-btn--lang"
               title={t("Toggle Language")}
               aria-label={t("Toggle Language")}
             >

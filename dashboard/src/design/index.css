@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Be+Vietnam+Pro:wght@400;500;600;700&family=Bebas+Neue&family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
 @import "tailwindcss";
 
 /* ── Custom Properties mapping from tokens ────────────────────────────────── */
@@ -39,10 +39,10 @@
   --red-dim: var(--accent-dim);
   --yellow-dim: var(--accent-dim);
 
-  /* Fonts */
-  --font-display: 'Bebas Neue', 'Space Grotesk', system-ui, sans-serif;
-  --font-body: 'IBM Plex Sans', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
+  /* Fonts — unified EN/VI stack so toggling language causes zero font reflow */
+  --font-display: 'Barlow Condensed', 'Be Vietnam Pro', system-ui, sans-serif;
+  --font-body: 'Be Vietnam Pro', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
 
   /* Layout dimensions */
   --rail-guild-w: 64px;
@@ -64,12 +64,6 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
-}
-
-/* Native Vietnamese font overrides so diacritics never trigger mixed fallback glyphs */
-html[lang='vi'] {
-  --font-display: 'Barlow Condensed', 'Be Vietnam Pro', system-ui, sans-serif;
-  --font-body: 'Be Vietnam Pro', 'IBM Plex Sans', system-ui, sans-serif;
 }
 
 html[data-theme='light'] {
@@ -342,6 +336,8 @@ html[data-domain='ai'] {
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
   padding-bottom: 12px;
+  min-height: 36px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -349,7 +345,8 @@ html[data-domain='ai'] {
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
   color: var(--text-1);
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -360,6 +357,8 @@ html[data-domain='ai'] {
   background-color: var(--surface-1);
   border: 1px solid var(--border);
   padding: 12px 16px;
+  min-height: 56px;
+  line-height: 1.35;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -380,6 +379,7 @@ html[data-domain='ai'] {
 .data-slab__value {
   color: var(--text-1);
   font-weight: bold;
+  white-space: nowrap;
 }
 
 .data-slab--clickable {
@@ -400,17 +400,23 @@ html[data-domain='ai'] {
   border-bottom: 2px solid var(--text-1);
   padding-bottom: 16px;
   margin-bottom: 8px;
+  min-height: 76px;
+  gap: 16px;
 }
 
 .header-zone__title {
   font-family: var(--font-display);
-  font-size: 36px;
-  letter-spacing: 0.02em;
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.025em;
   color: var(--text-1);
 }
 
 .header-zone__subtitle {
   font-size: 13px;
+  line-height: 1.45;
+  min-height: 20px;
   color: var(--text-2);
   margin-top: 4px;
 }
@@ -426,8 +432,11 @@ html[data-domain='ai'] {
   background-color: var(--surface-0);
   border: 1px solid var(--border);
   padding: 16px;
+  min-height: 104px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 8px;
   border-left: 2px solid var(--accent);
 }
@@ -437,13 +446,31 @@ html[data-domain='ai'] {
   font-size: 11px;
   color: var(--text-3);
   text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
 }
 
 .kpi-tile__value {
   font-family: var(--font-mono);
   font-size: 24px;
   font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-1);
+}
+
+.kpi-tile__sub {
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
 }
 
 /* ── Utilitarian Form Elements ───────────────────────────────────────────── */
@@ -1182,8 +1209,9 @@ html[data-theme='light'] .landing-root {
 .landing-brand__title {
   font-family: var(--font-display);
   font-size: 20px;
-  letter-spacing: 0.08em;
-  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
   margin: 0;
 }
 
@@ -1198,6 +1226,9 @@ html[data-theme='light'] .landing-root {
 .landing-nav__status {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 245px;
+  white-space: nowrap;
   gap: 8px;
   padding: 5px 10px;
   border: 1px solid var(--border);
@@ -1225,9 +1256,24 @@ html[data-theme='light'] .landing-root {
   font-size: 11px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   gap: 6px;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.landing-icon-btn--theme {
+  min-width: 78px;
+}
+
+.landing-icon-btn--lang {
+  min-width: 44px;
+}
+
+.landing-nav__cta {
+  min-width: 196px;
+  white-space: nowrap;
 }
 
 .landing-icon-btn:hover {
@@ -1278,9 +1324,11 @@ html[data-theme='light'] .landing-root {
 
 .landing-headline {
   font-family: var(--font-display);
-  font-size: clamp(40px, 5.2vw, 70px);
-  line-height: 0.98;
-  letter-spacing: 0.03em;
+  font-size: clamp(36px, 4.4vw, 58px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: 0.02em;
+  min-height: calc(2.24em + 2px);
   text-transform: uppercase;
   margin: 0;
   color: var(--text-1);
@@ -1294,6 +1342,7 @@ html[data-theme='light'] .landing-root {
 
 .landing-lead {
   max-width: 560px;
+  min-height: 5em;
   font-size: 15px;
   line-height: 1.65;
   color: var(--text-2);
@@ -1309,6 +1358,8 @@ html[data-theme='light'] .landing-root {
 
 .landing-cta-primary {
   padding: 14px 26px;
+  min-width: 224px;
+  white-space: nowrap;
   font-size: 13px;
   letter-spacing: 0.08em;
   gap: 10px;
@@ -1316,6 +1367,8 @@ html[data-theme='light'] .landing-root {
 
 .landing-cta-secondary {
   padding: 14px 22px;
+  min-width: 184px;
+  white-space: nowrap;
   font-size: 13px;
   letter-spacing: 0.06em;
   gap: 8px;
@@ -1332,8 +1385,11 @@ html[data-theme='light'] .landing-root {
 .landing-metric {
   background: var(--surface-0);
   padding: 14px 16px;
+  min-height: 68px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 4px;
 }
 
@@ -1343,6 +1399,9 @@ html[data-theme='light'] .landing-root {
   color: var(--text-3);
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .landing-metric__value {
@@ -1352,6 +1411,9 @@ html[data-theme='light'] .landing-root {
   color: var(--text-1);
   letter-spacing: 0.04em;
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Interactive Mission Control Console Card */
@@ -1459,6 +1521,7 @@ html[data-theme='light'] .landing-console {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  min-height: 70px;
   gap: 12px;
 }
 
@@ -1488,6 +1551,7 @@ html[data-theme='light'] .landing-console {
 .landing-readout__row {
   background: var(--surface-1);
   padding: 10px 12px;
+  min-height: 42px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1615,7 +1679,9 @@ html[data-theme='light'] .landing-console {
 .landing-cell__title {
   font-family: var(--font-display);
   font-size: 20px;
-  letter-spacing: 0.05em;
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: 0.03em;
   color: var(--text-1);
   margin: 0;
 }
@@ -1623,6 +1689,7 @@ html[data-theme='light'] .landing-console {
 .landing-cell__desc {
   font-size: 13px;
   line-height: 1.55;
+  min-height: 4.65em;
   color: var(--text-2);
   margin: 0;
 }
@@ -1660,6 +1727,9 @@ html[data-theme='light'] .landing-console {
   .landing-nav__status {
     display: none;
   }
+  .landing-lead {
+    min-height: auto;
+  }
 }
 
 @media (max-width: 640px) {
@@ -1668,6 +1738,9 @@ html[data-theme='light'] .landing-console {
   }
   .landing-matrix {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .landing-cell__desc {
+    min-height: auto;
   }
   .landing-nav__cta {
     display: none !important;
@@ -1679,26 +1752,4 @@ html[data-theme='light'] .landing-console {
   .landing-console {
     animation: none;
   }
-}
-
-/* Vietnamese display typography spacing so stacked accents stay crisp and balanced */
-html[lang='vi'] .landing-headline {
-  font-size: clamp(34px, 4.3vw, 58px);
-  line-height: 1.12;
-  letter-spacing: 0.015em;
-  font-weight: 700;
-}
-
-html[lang='vi'] .panel__title,
-html[lang='vi'] .landing-cell__title,
-html[lang='vi'] .landing-brand__title {
-  font-weight: 700;
-  line-height: 1.18;
-  letter-spacing: 0.025em;
-}
-
-html[lang='vi'] .workspace__title {
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: 0.02em;
 }
