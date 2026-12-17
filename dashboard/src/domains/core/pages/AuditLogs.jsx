@@ -6,21 +6,21 @@ import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { useLocation } from 'react-router-dom';
-import { Search, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { Search, RefreshCw } from 'lucide-react';
 import { apiFetch } from '../../../api.js';
 import PermissionGuard from '../components/PermissionGuard.jsx';
 
-function AuditLogRow({ log }) {
+function AuditLogRow({ log, t, language }) {
   const { action, user, timestamp, details } = log;
 
   const getActionBadge = (act) => {
     switch (act) {
       case 'UPDATE_GUILD_CONFIG':
-        return { label: 'CONFIG_UPDATE', color: 'var(--accent)', bg: 'rgba(59, 130, 246, 0.12)', border: 'rgba(59, 130, 246, 0.3)' };
+        return { label: 'CONFIG_UPDATE', color: 'var(--accent)', bg: 'var(--accent-dim)', border: 'var(--accent-border)' };
       case 'ENABLE_COMMAND':
-        return { label: 'CMD_ENABLED', color: 'var(--green)', bg: 'rgba(34, 197, 94, 0.12)', border: 'rgba(34, 197, 94, 0.3)' };
+        return { label: 'CMD_ENABLED', color: 'var(--text-1)', bg: 'var(--accent-dim)', border: 'var(--accent-border)' };
       case 'DISABLE_COMMAND':
-        return { label: 'CMD_DISABLED', color: 'var(--red)', bg: 'rgba(239, 68, 68, 0.12)', border: 'rgba(239, 68, 68, 0.3)' };
+        return { label: 'CMD_DISABLED', color: 'var(--accent)', bg: 'var(--accent-soft)', border: 'var(--accent-border)' };
       default:
         return { label: act || 'AUDIT_LOG', color: 'var(--text-2)', bg: 'var(--surface-2)', border: 'var(--border)' };
     }
@@ -33,30 +33,31 @@ function AuditLogRow({ log }) {
 
     if (action === 'UPDATE_GUILD_CONFIG' && Array.isArray(details.fields)) {
       const fieldNameMap = {
-        enabled: 'Hệ thống Bot',
-        prefix: 'Prefix',
-        disabledCommands: 'Danh sách Lệnh Tắt',
-        commands: 'Routing Lệnh',
-        core: 'Core System',
-        moderationEnabled: 'Khiên AutoMod',
-        autoModEnabled: 'Bảo vệ AutoMod',
-        deleteBlockedMessages: 'Xóa tin vi phạm',
-        antiLinkEnabled: 'Anti-Link Protocol',
-        antiSpamEnabled: 'Anti-Spam Shield',
-        antiRaidEnabled: 'Anti-Raid Protocol',
-        badWords: 'Từ điển Từ cấm',
-        blockedMessage: 'Thông báo vi phạm',
-        moderation: 'Moderation Settings',
-        rolesEnabled: 'Self-Roles',
-        autoRoleId: 'Auto-Role',
-        selfRolePanelTitle: 'Tiêu đề Self-Role',
-        selfRolePanelMessage: 'Nội dung Self-Role',
-        ticketsEnabled: 'Hệ thống Ticket',
-        ticketCategoryId: 'Category Ticket',
-        ticketLogChannelId: 'Channel Ticket Log',
-        economyEnabled: 'Kinh tế & XP',
-        dailyEnabled: 'Thưởng Daily',
-        mentionReactEnabled: 'Mention React'
+        enabled: t('Bot System'),
+        prefix: t('Prefix'),
+        disabledCommands: t('Disabled Commands'),
+        commands: t('Command Routing'),
+        core: t('Core System'),
+        moderationEnabled: t('AutoMod Shield'),
+        autoModEnabled: t('AutoMod Protection'),
+        deleteBlockedMessages: t('Delete Blocked Messages'),
+        antiLinkEnabled: t('Anti-Link Protocol'),
+        antiSpamEnabled: t('Anti-Spam Shield'),
+        antiRaidEnabled: t('Anti-Raid Protocol'),
+        badWords: t('Forbidden Words Dictionary'),
+        blockedMessage: t('Blocked Notice'),
+        moderation: t('Moderation Settings'),
+        rolesEnabled: t('Self-Roles'),
+        autoRoleId: t('Auto-Role'),
+        selfRolePanelTitle: t('Self-Role Title'),
+        selfRolePanelMessage: t('Self-Role Message'),
+        ticketsEnabled: t('Ticket System'),
+        ticketCategoryId: t('Ticket Category'),
+        ticketLogChannelId: t('Ticket Log Channel'),
+        economyEnabled: t('Economy & XP'),
+        dailyEnabled: t('Daily Rewards'),
+        mentionReactEnabled: t('Mention React'),
+        socialEmbedFix: t('Social Link Auto-Fixer')
       };
 
       const items = details.fields.map(f => fieldNameMap[f] || f);
@@ -65,7 +66,7 @@ function AuditLogRow({ log }) {
 
       return (
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-          <span style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>Thay đổi:</span>
+          <span style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("Changed")}:</span>
           {displayItems.map((item, idx) => (
             <span
               key={idx}
@@ -73,7 +74,6 @@ function AuditLogRow({ log }) {
                 fontFamily: 'var(--font-mono)',
                 fontSize: '10px',
                 padding: '2px 7px',
-                borderRadius: '3px',
                 background: 'var(--surface-2)',
                 border: '1px solid var(--border-strong)',
                 color: 'var(--text-1)'
@@ -84,7 +84,7 @@ function AuditLogRow({ log }) {
           ))}
           {remainingCount > 0 && (
             <span style={{ fontSize: '10px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>
-              +{remainingCount} mục khác
+              +{remainingCount} {t("more")}
             </span>
           )}
         </div>
@@ -95,8 +95,8 @@ function AuditLogRow({ log }) {
       const cmdName = details.commandName || 'Command';
       const isEnable = action === 'ENABLE_COMMAND';
       return (
-        <div style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', marginTop: '4px', color: isEnable ? 'var(--green)' : 'var(--red)' }}>
-          {isEnable ? '🟢 Kích hoạt lệnh:' : '🔴 Vô hiệu hóa lệnh:'} <strong style={{ color: 'var(--text-1)' }}>/{cmdName}</strong>
+        <div style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', marginTop: '4px', color: isEnable ? 'var(--text-1)' : 'var(--accent)' }}>
+          {isEnable ? t('● Enabled command:') : t('○ Disabled command:')} <strong style={{ color: 'var(--text-1)' }}>/{cmdName}</strong>
         </div>
       );
     }
@@ -122,7 +122,7 @@ function AuditLogRow({ log }) {
     if (!iso) return '—';
     try {
       const d = new Date(iso);
-      return d.toLocaleString('vi-VN', {
+      return d.toLocaleString(language === 'vi' ? 'vi-VN' : 'en-US', {
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -140,14 +140,15 @@ function AuditLogRow({ log }) {
     try {
       const d = new Date(iso);
       const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-      if (diffSec < 30) return 'vừa xong';
-      if (diffSec < 60) return `${diffSec}s trước`;
+      const ago = t("ago");
+      if (diffSec < 30) return t('just now');
+      if (diffSec < 60) return `${diffSec}s ${ago}`;
       const diffMin = Math.floor(diffSec / 60);
-      if (diffMin < 60) return `${diffMin}m trước`;
+      if (diffMin < 60) return `${diffMin}m ${ago}`;
       const diffHour = Math.floor(diffMin / 60);
-      if (diffHour < 24) return `${diffHour}h trước`;
+      if (diffHour < 24) return `${diffHour}h ${ago}`;
       const diffDay = Math.floor(diffHour / 24);
-      return `${diffDay}d trước`;
+      return `${diffDay}d ${ago}`;
     } catch {
       return '';
     }
@@ -214,7 +215,7 @@ export default function AuditLogsPage() {
   const { config, updateConfig, guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const location = useLocation();
   const highlight = location.state?.highlight;
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const notify = useNotify();
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -321,7 +322,7 @@ export default function AuditLogsPage() {
                 <input
                   className="form-input"
                   style={{ paddingLeft: '32px', fontSize: '12px', fontFamily: 'var(--font-mono)' }}
-                  placeholder="Tìm kiếm theo admin, hành động hoặc chi tiết..."
+                  placeholder={t("Search by admin, action, or details...")}
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                 />
@@ -333,27 +334,27 @@ export default function AuditLogsPage() {
                   style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '6px 12px' }}
                   onClick={() => setActionFilter('ALL')}
                 >
-                  TẤT CẢ ({logs.length})
+                  {t("ALL")} ({logs.length})
                 </button>
                 <button
                   className={`btn ${actionFilter === 'CONFIG' ? 'btn--primary' : 'btn--secondary'}`}
                   style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '6px 12px' }}
                   onClick={() => setActionFilter('CONFIG')}
                 >
-                  CẤU HÌNH
+                  {t("CONFIGURATION")}
                 </button>
                 <button
                   className={`btn ${actionFilter === 'COMMAND' ? 'btn--primary' : 'btn--secondary'}`}
                   style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '6px 12px' }}
                   onClick={() => setActionFilter('COMMAND')}
                 >
-                  BẬT/TẮT LỆNH
+                  {t("COMMAND TOGGLES")}
                 </button>
                 <button
                   className="btn btn--secondary"
                   style={{ fontSize: '11px', padding: '6px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
                   onClick={fetchLogs}
-                  title="Làm mới log"
+                  title={t("Refresh logs")}
                 >
                   <RefreshCw size={13} className={loading ? 'spin' : ''} />
                 </button>
@@ -370,12 +371,12 @@ export default function AuditLogsPage() {
               </div>
             ) : filteredLogs.length === 0 ? (
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
-                {searchQuery ? '[ KHÔNG THẤY KẾT QUẢ TÌM KIẾM ]' : t("[ NO AUDIT RECORDS FOUND ]")}
+                {searchQuery ? t('[ NO SEARCH RESULTS FOUND ]') : t("[ NO AUDIT RECORDS FOUND ]")}
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
                 {filteredLogs.map((log) => (
-                  <AuditLogRow key={log.id || log.timestamp} log={log} />
+                  <AuditLogRow key={log.id || log.timestamp} log={log} t={t} language={language} />
                 ))}
               </div>
             )}

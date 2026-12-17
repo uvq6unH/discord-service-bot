@@ -59,9 +59,16 @@ export default function AppShell({
 
   const domainClass = `domain-${activeDomain.id}`;
 
+  useEffect(() => {
+    document.documentElement.setAttribute('data-domain', activeDomain.id);
+    return () => {
+      document.documentElement.removeAttribute('data-domain');
+    };
+  }, [activeDomain.id]);
+
   return (
     <div className={`app-container ${domainClass} ${menuOpen ? 'menu-open' : ''}`}>
-      <a href="#main-content" className="skip-link">{t("Bỏ qua điều hướng")}</a>
+      <a href="#main-content" className="skip-link">{t("Skip navigation")}</a>
       
       {/* Backdrop overlay for mobile drawer */}
       {menuOpen && (
@@ -119,7 +126,7 @@ export default function AppShell({
               {menuOpen ? <X size={16} /> : <Menu size={16} />}
             </button>
             <span className="header-node-id" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', border: '1px solid var(--border)', padding: 'var(--space-1) var(--space-2)', color: 'var(--accent)' }}>
-              NODE_ID // {selectedGuild?.id ? selectedGuild.id.slice(0, 8) : 'DISCONNECTED'}
+              {t("NODE_ID")} // {selectedGuild?.id ? selectedGuild.id.slice(0, 8) : t("DISCONNECTED")}
             </span>
             <span className="header-sys-rev" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
               SYS_REV_4.0.0
@@ -145,7 +152,7 @@ export default function AppShell({
               }}
               title={t("Toggle Theme")}
             >
-              {theme === 'dark' ? '🌙 DARK' : '☀️ LIGHT'}
+              {theme === 'dark' ? `🌙 ${t("DARK")}` : `☀️ ${t("LIGHT")}`}
             </button>
 
             {/* Language Switcher */}
@@ -170,13 +177,13 @@ export default function AppShell({
             </button>
 
             <span className="header-user-tag" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-2)' }}>
-              USER // {user?.username?.toUpperCase()}
+              {t("USER")} // {user?.username?.toUpperCase()}
             </span>
             <div style={{
               width: '8px',
               height: '8px',
-              backgroundColor: 'var(--green)',
-              boxShadow: '0 0 8px var(--green)'
+              backgroundColor: 'var(--accent)',
+              boxShadow: '0 0 8px var(--accent)'
             }} />
           </div>
         </header>
@@ -190,20 +197,14 @@ export default function AppShell({
         <div className="save-telemetry-bar" style={{
           transform: saveBarVisible ? 'translateY(0)' : 'translateY(150%)',
           transition: 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)',
-          borderLeftColor: saveStatus === 'saved'
-            ? 'var(--green)'
-            : saveStatus === 'error'
-              ? 'var(--red)'
-              : 'var(--accent)',
+          borderLeftColor: 'var(--accent)',
         }}>
           <span style={{
             fontFamily: 'var(--font-mono)',
             fontSize: '11px',
-            color: saveStatus === 'saved'
-              ? 'var(--green)'
-              : saveStatus === 'error'
-                ? 'var(--red)'
-                : 'var(--text-2)'
+            color: saveStatus === 'saved' || saveStatus === 'error'
+              ? 'var(--accent)'
+              : 'var(--text-2)'
           }}>
             {saveStatus === 'saving' && t('>>> COMMITTING TELEMETRY CHANGES...')}
             {saveStatus === 'saved'  && t('✔ TELEMETRY COMMITTED SUCCESSFULLY.')}

@@ -148,16 +148,15 @@ export default function VoiceServicesPage() {
               {/* Discord Command Instructions Box */}
               <div style={{
                 padding: 'var(--space-4)',
-                background: 'rgba(0, 255, 136, 0.05)',
-                border: '1px solid var(--accent)',
-                borderRadius: '4px'
+                background: 'var(--accent-dim)',
+                border: '1px solid var(--accent-border)'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontFamily: 'var(--font-mono)', fontWeight: 'bold', fontSize: '13px', color: 'var(--accent)' }}>
                   <Wand2 size={18} />
                   {t("Discord Command Automated Setup")}
                 </div>
                 <div style={{ fontSize: '12px', color: 'var(--text-1)', marginTop: 'var(--space-2)', lineHeight: '1.5' }}>
-                  Gõ lệnh <code style={{ background: 'var(--surface-2)', padding: '2px 6px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>hb setup</code> hoặc <code style={{ background: 'var(--surface-2)', padding: '2px 6px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>/setup</code> trực tiếp trong Discord Server để Bot **tự động tạo toàn bộ hệ thống VoiceMaster** (Category, Kênh ➕ Join to Create & Control Panel 🎛️ voice-interface)!
+                  {t("Run")} <code style={{ background: 'var(--surface-2)', padding: '2px 6px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>hb setup</code> {t("or")} <code style={{ background: 'var(--surface-2)', padding: '2px 6px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>/setup</code> {t("directly inside Discord to automatically create the VoiceMaster system (Category, Join-to-Create channel, and voice-interface panel).")}
                 </div>
               </div>
 
@@ -173,11 +172,14 @@ export default function VoiceServicesPage() {
                 <div>
                   <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 'bold', fontSize: '13px', color: 'var(--text-1)', display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                     <Mic size={16} color="var(--accent)" />
-                    Trạng thái hệ thống: {isTempVcActive ? '🟢 ĐÃ BẬT (ACTIVE)' : '⚪ CHƯA TẠO (STANDBY)'}
+                    {t("System Status")}:{' '}
+                    <span style={{ color: isTempVcActive ? 'var(--accent)' : 'var(--text-3)' }}>
+                      {isTempVcActive ? t('● ACTIVE') : t('○ STANDBY')}
+                    </span>
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: 'var(--space-1)' }}>
-                    • Category: {parentCategory ? parentCategory.name : (config.tempVcCategoryId ? config.tempVcCategoryId : 'Chưa khởi tạo')}<br />
-                    • Master Channel: {masterChannel ? `🔊 ${masterChannel.name}` : (config.tempVcMasterChannelId ? config.tempVcMasterChannelId : 'Chưa khởi tạo')}
+                    • {t("Category")}: {parentCategory ? parentCategory.name : (config.tempVcCategoryId ? config.tempVcCategoryId : t('Not initialized'))}<br />
+                    • {t("Master Channel")}: {masterChannel ? `🔊 ${masterChannel.name}` : (config.tempVcMasterChannelId ? config.tempVcMasterChannelId : t('Not initialized'))}
                   </div>
                 </div>
 
@@ -189,18 +191,18 @@ export default function VoiceServicesPage() {
                     onClick={handleRunAutoSetup}
                     style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', padding: 'var(--space-2) var(--space-4)' }}
                   >
-                    {settingUp ? '⏳ Creating...' : '⚡ Auto-Setup Now (Web)'}
+                    {settingUp ? t('⏳ Creating...') : t('⚡ Auto-Setup Now (Web)')}
                   </button>
 
                   {isTempVcActive && (
                     <button
                       type="button"
-                      className="btn btn--outline"
+                      className="btn btn--danger"
                       disabled={settingUp}
                       onClick={handleResetSetup}
-                      style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', padding: 'var(--space-2) var(--space-4)', color: 'var(--red)' }}
+                      style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', padding: 'var(--space-2) var(--space-4)' }}
                     >
-                      🗑️ Reset
+                      🗑️ {t("Reset")}
                     </button>
                   )}
                 </div>

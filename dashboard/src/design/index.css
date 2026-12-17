@@ -25,15 +25,19 @@
 
   /* Current Active Accent - default to Core */
   --accent: var(--accent-core);
-  --accent-dim: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 
-  /* Status Colors */
-  --green: #4AF626;
-  --yellow: #F6AD26;
-  --red: #FF2A2A;
-  --green-dim: rgba(74, 246, 38, 0.1);
-  --red-dim: rgba(255, 42, 42, 0.1);
-  --yellow-dim: rgba(246, 173, 38, 0.1);
+  /* Legacy aliases mapped strictly to active domain accent so no alien colors leak */
+  --green: var(--accent);
+  --yellow: var(--accent);
+  --red: var(--accent);
+  --amber: var(--accent);
+  --green-dim: var(--accent-dim);
+  --red-dim: var(--accent-dim);
+  --yellow-dim: var(--accent-dim);
 
   /* Fonts */
   --font-display: 'Bebas Neue', 'Space Grotesk', system-ui, sans-serif;
@@ -78,13 +82,14 @@ html[data-theme='light'] {
 
   --accent-core: #111827;
 
-  /* High-Contrast Status Colors for Light Theme */
-  --green: #059669;
-  --yellow: #D97706;
-  --red: #DC2626;
-  --green-dim: rgba(5, 150, 105, 0.1);
-  --red-dim: rgba(220, 38, 38, 0.1);
-  --yellow-dim: rgba(217, 119, 6, 0.1);
+  /* Light Theme Status aliases stay tied to active domain accent */
+  --green: var(--accent);
+  --yellow: var(--accent);
+  --red: var(--accent);
+  --amber: var(--accent);
+  --green-dim: var(--accent-dim);
+  --red-dim: var(--accent-dim);
+  --yellow-dim: var(--accent-dim);
 }
 
 html[data-theme='light'] .panel {
@@ -145,23 +150,53 @@ a {
 }
 
 /* ── Domain Accent Swapping ─────────────────────────────────────────────── */
-.domain-core {
+.domain-core,
+html[data-domain='core'] {
   --accent: var(--accent-core);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
-.domain-riot {
+.domain-riot,
+html[data-domain='riot'] {
   --accent: var(--accent-riot);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
-.domain-music {
+.domain-music,
+html[data-domain='music'] {
   --accent: var(--accent-music);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
-.domain-reminder {
+.domain-reminder,
+html[data-domain='reminder'] {
   --accent: var(--accent-reminder);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
-.domain-utility {
+.domain-utility,
+html[data-domain='utility'] {
   --accent: var(--accent-reminder);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
-.domain-ai {
+.domain-ai,
+html[data-domain='ai'] {
   --accent: var(--accent-riot);
+  --accent-dim: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+  --accent-muted: color-mix(in srgb, var(--accent) 72%, var(--text-2));
 }
 
 /* ── Layout Primitives ───────────────────────────────────────────────────── */
@@ -511,9 +546,7 @@ a {
   border-color: var(--accent);
 }
 .btn--primary:hover {
-  background-color: var(--text-1);
-  border-color: var(--text-1);
-  color: var(--bg);
+  opacity: 0.88;
 }
 
 .btn--secondary {
@@ -526,12 +559,13 @@ a {
 }
 
 .btn--danger {
-  background-color: var(--red-dim);
-  border-color: var(--red);
-  color: var(--red);
+  background-color: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 .btn--danger:hover {
-  background-color: var(--red);
+  background-color: var(--accent);
+  border-color: var(--accent);
   color: var(--bg);
 }
 
@@ -561,15 +595,15 @@ a {
 
 @keyframes flash-white {
   0% {
-    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.8), 0 0 20px 10px rgba(255, 255, 255, 0.4);
-    border-color: rgba(255, 255, 255, 1);
+    box-shadow: 0 0 0 6px var(--accent-soft), 0 0 20px 10px var(--accent-dim);
+    border-color: var(--accent);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.4), 0 0 10px 5px rgba(255, 255, 255, 0.2);
-    border-color: rgba(255, 255, 255, 0.6);
+    box-shadow: 0 0 0 4px var(--accent-dim), 0 0 10px 5px var(--accent-dim);
+    border-color: var(--accent-border);
   }
   100% {
-    box-shadow: 0 0 0 0px rgba(255, 255, 255, 0), 0 0 0px 0px rgba(255, 255, 255, 0);
+    box-shadow: 0 0 0 0px transparent, 0 0 0px 0px transparent;
     border-color: var(--border);
   }
 }
@@ -631,15 +665,20 @@ a {
 }
 
 .telemetry-notify-bar--success {
-  border-left-color: var(--green);
+  border-left-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 6%, var(--surface-0));
 }
 
 .telemetry-notify-bar--error {
-  border-left-color: var(--red);
+  border-left-color: var(--accent);
+  border-color: var(--accent-border);
+  background-color: color-mix(in srgb, var(--accent) 10%, var(--surface-0));
 }
 
 .telemetry-notify-bar--warning {
-  border-left-color: var(--amber);
+  border-left-color: var(--accent);
+  border-color: var(--accent-border);
+  background-color: color-mix(in srgb, var(--accent) 8%, var(--surface-0));
 }
 
 .telemetry-notify-close {
@@ -1035,7 +1074,7 @@ a {
   left: 0;
   right: 0;
   height: 8px;
-  background: linear-gradient(180deg, transparent, rgba(59, 130, 246, 0.25), transparent);
+  background: linear-gradient(180deg, transparent, var(--accent-soft), transparent);
   animation: scanline 6s linear infinite;
   pointer-events: none;
 }
@@ -1044,8 +1083,8 @@ a {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: var(--green);
-  box-shadow: 0 0 8px var(--green);
+  background-color: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
   animation: pulseGlow 1.5s ease-in-out infinite;
 }
 

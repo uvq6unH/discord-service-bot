@@ -1,9 +1,11 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.jsx';
 
 export default function PrivacyPage() {
   const navigate = useNavigate();
+  const { t, language, setLanguage } = useLanguage();
 
   const handleBack = () => {
     if (window.history.state?.idx > 0) {
@@ -33,8 +35,8 @@ export default function PrivacyPage() {
         border: '1px solid var(--border-strong)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
       }}>
-        {/* Go Back / Home */}
-        <div style={{ marginBottom: 'var(--space-6)' }}>
+        {/* Go Back / Home + Language Switch */}
+        <div style={{ marginBottom: 'var(--space-6)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)' }}>
           <button type="button" onClick={handleBack} style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -51,12 +53,28 @@ export default function PrivacyPage() {
             transition: 'all 0.2s',
           }} className="hover-accent">
             <ArrowLeft size={12} />
-            <span>&lt;&lt;&lt; BACK</span>
+            <span>&lt;&lt;&lt; {t("BACK")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
+            style={{
+              color: 'var(--text-2)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              border: '1px solid var(--border)',
+              padding: 'var(--space-2) var(--space-3)',
+              backgroundColor: 'var(--surface-1)',
+              cursor: 'pointer',
+            }}
+            className="hover-accent"
+          >
+            LANG: [{language.toUpperCase()}]
           </button>
         </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', borderBottom: '1px solid var(--border-strong)', paddingBottom: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
-        <ShieldCheck size={28} style={{ color: 'var(--green)' }} />
+        <ShieldCheck size={28} style={{ color: 'var(--accent)' }} />
         <div>
           <h1 style={{
             fontFamily: 'var(--font-display)',
@@ -66,7 +84,7 @@ export default function PrivacyPage() {
             color: 'var(--text-1)',
             margin: 0
           }}>
-            PRIVACY POLICY // CHÍNH SÁCH BẢO MẬT
+            {t("PRIVACY POLICY")}
           </h1>
           <p style={{
             fontFamily: 'var(--font-mono)',
@@ -75,40 +93,40 @@ export default function PrivacyPage() {
             margin: 0,
             marginTop: '2px'
           }}>
-            SECURITY AUDIT DEPLOYMENT • LAST REVISION: 2026-07-23
+            {t("SECURITY AUDIT DEPLOYMENT")} • {t("LAST REVISION")}: 2026-07-23
           </p>
         </div>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
         <section>
-          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--green)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [01] THÔNG TIN THU THẬP / DATA COLLECTED
+          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
+            {t("[01] DATA COLLECTED")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Hệ thống chỉ lưu trữ và xử lý những thông tin tối thiểu cần thiết để vận hành các chức năng của Bot:
+            {t("The system only stores and processes the minimum information required to operate Bot features:")}
           </p>
           <ul style={{ color: 'var(--text-2)', fontSize: '13px', marginLeft: 'var(--space-4)', marginTop: 'var(--space-2)' }}>
-            <li><strong>Thông tin máy chủ (Guild Data):</strong> ID máy chủ, tên máy chủ, danh sách kênh phục vụ việc lưu cấu hình và xuất log hệ thống.</li>
-            <li><strong>Thông tin người dùng (User Telemetry):</strong> ID người dùng Discord, điểm kinh nghiệm (XP/Level), số dư ví kinh tế ảo và nhật ký cảnh báo từ quản trị viên.</li>
+            <li><strong>{t("Guild Data:")}</strong> {t("Server ID, server name, and channel list used for configuration storage and system log export.")}</li>
+            <li><strong>{t("User Telemetry:")}</strong> {t("Discord user ID, experience points (XP/Level), virtual economy balance, and administrator moderation warnings.")}</li>
           </ul>
         </section>
 
         <section>
-          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--green)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [02] CÁCH THỨC SỬ DỤNG DỮ LIỆU / DATA UTILITY
+          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
+            {t("[02] DATA UTILITY")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Dữ liệu thu thập được lưu giữ hoàn toàn khép kín và an toàn trên cơ sở dữ liệu Upstash Cloud Redis. Chúng tôi cam kết không chia sẻ, mua bán hoặc tiết lộ thông tin này cho bất kỳ bên thứ ba nào. Dữ liệu chỉ dùng để hiển thị lên bảng điều khiển Dashboard và phục vụ các trò chơi mô phỏng trên Discord.
+            {t("Collected data is stored securely and privately in Upstash Cloud Redis. We never sell, share, or disclose this information to any third party. Data is used solely for Dashboard rendering and Discord server features.")}
           </p>
         </section>
 
         <section>
-          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--green)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [03] QUYỀN YÊU CẦU XÓA DỮ LIỆU / DATA DELETION
+          <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
+            {t("[03] DATA DELETION")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Nếu bạn muốn xóa toàn bộ dữ liệu cấu hình hoặc lịch sử hoạt động của máy chủ của mình khỏi cơ sở dữ liệu, vui lòng kick Bot khỏi server hoặc liên hệ trực tiếp với Quản trị viên hệ thống để thực hiện dọn dẹp (clean-up) lập tức.
+            {t("If you wish to delete all configuration data or activity history for your server from the database, please remove the Bot from your server or contact the system administrator for immediate cleanup.")}
           </p>
         </section>
       </div>

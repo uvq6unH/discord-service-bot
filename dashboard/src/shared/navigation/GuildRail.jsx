@@ -1,8 +1,10 @@
 import React from 'react';
 import { Bot, LogOut, Plus } from 'lucide-react';
 import { api } from '../../app/services/api/index.js';
+import { useLanguage } from '../context/LanguageContext.jsx';
 
 export default function GuildRail({ guilds, selectedGuild, user, selectGuild, onInviteRequest, onRefreshGuilds, refreshingGuilds }) {
+  const { t } = useLanguage();
   const present = guilds.filter(g => g.botPresent);
   const notPresent = guilds.filter(g => !g.botPresent);
 
@@ -32,7 +34,7 @@ export default function GuildRail({ guilds, selectedGuild, user, selectGuild, on
           flexShrink: 0,
           transition: 'border-color 0.15s ease'
         }}
-        title="Mission Control Console (Click để làm mới danh sách server)"
+        title={t("Mission Control Console (Click to refresh server list)")}
       >
         <Bot size={20} className={refreshingGuilds ? 'spin' : ''} />
       </button>
@@ -108,7 +110,7 @@ export default function GuildRail({ guilds, selectedGuild, user, selectGuild, on
                   boxSizing: 'border-box',
                   flexShrink: 0
                 }}
-                title={`${guild.name} (Chưa cài bot)`}
+                title={`${guild.name} (${t("Bot not installed")})`}
               >
                 <span>{guild.name.slice(0, 2).toUpperCase()}</span>
                 {guild.icon ? (
@@ -150,8 +152,8 @@ export default function GuildRail({ guilds, selectedGuild, user, selectGuild, on
             alignItems: 'center',
             justifyContent: 'center'
           }}
-          title="Đăng xuất"
-          aria-label="Logout"
+          title={t("Logout")}
+          aria-label={t("Logout")}
         >
           <LogOut size={16} />
         </button>

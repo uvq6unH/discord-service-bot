@@ -36,9 +36,9 @@ function BadWordsEditor({ words, onChange }) {
             display: 'inline-flex',
             alignItems: 'center',
             gap: 'var(--space-1-5)',
-            background: 'var(--red-dim)',
-            border: '1px solid var(--red)',
-            color: 'var(--red)',
+            background: 'var(--accent-dim)',
+            border: '1px solid var(--accent-border)',
+            color: 'var(--accent)',
             padding: 'var(--space-half) var(--space-2)',
             fontSize: '11px',
             fontFamily: 'var(--font-mono)'
@@ -89,7 +89,7 @@ function SelfRolePanelsManager({ panels, legacyRoles = [], allRoles = [], channe
     {
       id: 'panel_default',
       title: '🎮 CLAIM YOUR ROLES',
-      description: 'Nhấp vào các nút bên dưới để nhận hoặc hủy Role:',
+      description: 'Click a button below to claim or remove a role:',
       channelId: '',
       color: '#5865F2',
       roles: legacyRoles
@@ -192,10 +192,10 @@ function SelfRolePanelsManager({ panels, legacyRoles = [], allRoles = [], channe
 
         <div style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', padding: 'var(--space-6)', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 'var(--space-3)' }}>
           <span style={{ fontSize: '12px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
-            {t("Chưa có nhóm Self-Role Panel nào configured.")}
+            {t("No Self-Role Panel groups configured yet.")}
           </span>
           <button type="button" className="btn btn--primary" onClick={addPanel}>
-            + {t("Tạo Nhóm Self-Role Panel Mới")}
+            + {t("Create New Self-Role Panel Group")}
           </button>
         </div>
       </div>

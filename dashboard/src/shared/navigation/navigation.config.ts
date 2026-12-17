@@ -17,7 +17,7 @@ export const NAVIGATION_SCHEMA: DomainConfig[] = [
   {
     id: "core",
     label: "CORE OPERATIONS",
-    description: "Quản trị Discord Server",
+    description: "Discord Server Administration",
     accentColor: "var(--accent-core)", // White/Slate
     items: [
       { to: "/overview", label: "OVERVIEW", icon: "Activity" },
@@ -33,7 +33,7 @@ export const NAVIGATION_SCHEMA: DomainConfig[] = [
   {
     id: "utility",
     label: "UTILITY SERVICES",
-    description: "Tiện ích máy chủ & Hẹn giờ",
+    description: "Server Utilities & Reminders",
     accentColor: "var(--accent-reminder)", // Blue/Cyan
     items: [
       { to: "/utilities", label: "UTILITY SERVICES", icon: "Wrench" },

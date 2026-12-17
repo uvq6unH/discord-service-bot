@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLanguage } from './LanguageContext.jsx';
 
 const NotificationContext = createContext(null);
 
@@ -13,12 +14,13 @@ const NOOP_NOTIFY = Object.freeze({
 
 const VARIANT_META = {
   info: { prefix: '>>> ', color: 'var(--text-2)', className: 'telemetry-notify-bar--info' },
-  success: { prefix: '✔ ', color: 'var(--green)', className: 'telemetry-notify-bar--success' },
-  error: { prefix: '✖ ', color: 'var(--red)', className: 'telemetry-notify-bar--error' },
-  warning: { prefix: '>>> ', color: 'var(--amber)', className: 'telemetry-notify-bar--warning' },
+  success: { prefix: '✔ ', color: 'var(--accent)', className: 'telemetry-notify-bar--success' },
+  error: { prefix: '✖ ', color: 'var(--accent)', className: 'telemetry-notify-bar--error' },
+  warning: { prefix: '⚠ ', color: 'var(--accent)', className: 'telemetry-notify-bar--warning' },
 };
 
 export function NotificationProvider({ children }) {
+  const { t } = useLanguage();
   const [items, setItems] = useState([]);
   const [saveBarVisible, setSaveBarVisible] = useState(false);
   const timersRef = useRef(new Map());
@@ -124,7 +126,7 @@ export function NotificationProvider({ children }) {
                     type="button"
                     className="telemetry-notify-close"
                     onClick={() => dismiss(item.id)}
-                    aria-label="Dismiss notification"
+                    aria-label={t("Dismiss notification")}
                   >
                     ×
                   </button>

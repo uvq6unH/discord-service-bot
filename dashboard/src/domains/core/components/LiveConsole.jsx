@@ -7,7 +7,7 @@ import { useAuth } from '../../../app/providers/AuthProvider.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 
 export default function LiveConsole() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const { isBotAdmin } = useAuth() ?? {};
   const notify = useNotify();
   const [logs, setLogs] = useState([]);
@@ -117,10 +117,10 @@ export default function LiveConsole() {
 
   const getTypeColor = (type) => {
     switch ((type || '').toUpperCase()) {
-      case 'ERROR': return 'var(--red)';
-      case 'WARN': return 'var(--yellow)';
-      case 'CMD': return 'var(--accent)';
-      case 'INFO': default: return 'var(--green)';
+      case 'ERROR': return 'var(--accent)';
+      case 'WARN': return 'var(--accent-muted)';
+      case 'CMD': return 'var(--text-1)';
+      case 'INFO': default: return 'var(--text-2)';
     }
   };
 
@@ -143,7 +143,7 @@ export default function LiveConsole() {
               borderRadius: 'var(--r2)'
             }}
           >
-            <option value="ALL">ALL LOGS</option>
+            <option value="ALL">{t("ALL LOGS")}</option>
             <option value="INFO">INFO</option>
             <option value="CMD">CMD</option>
             <option value="WARN">WARN</option>
@@ -155,14 +155,14 @@ export default function LiveConsole() {
             style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', padding: '2px 8px' }}
           >
             {paused ? <Play size={10} /> : <Pause size={10} />}
-            {paused ? 'RESUME' : 'PAUSE'}
+            {paused ? t('RESUME') : t('PAUSE')}
           </button>
           <button
             className="btn btn--secondary"
             onClick={() => setLogs([])}
             style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', padding: '2px 8px' }}
           >
-            <Trash2 size={10} /> CLEAR
+            <Trash2 size={10} /> {t("CLEAR")}
           </button>
         </div>
       }
@@ -184,13 +184,13 @@ export default function LiveConsole() {
         }}
       >
         {!isBotAdmin || accessDenied ? (
-          <div style={{ color: 'var(--red)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+          <div style={{ color: 'var(--accent)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
             <ShieldAlert size={20} />
             <div style={{ fontWeight: 'bold' }}>{t("ACCESS_DENIED // BOT ADMIN CLEARANCE REQUIRED")}</div>
             <div style={{ color: 'var(--text-3)', fontSize: '11px' }}>{t("Live engine logs are restricted to designated bot administrators.")}</div>
           </div>
         ) : streamError && filteredLogs.length === 0 ? (
-          <div style={{ color: 'var(--red)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+          <div style={{ color: 'var(--accent)', textAlign: 'center', paddingTop: '72px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
             <AlertTriangle size={20} />
             <div style={{ fontWeight: 'bold' }}>{t("LOG STREAM ERROR")}</div>
             <div style={{ color: 'var(--text-3)', fontSize: '11px' }}>{streamError}</div>
@@ -205,7 +205,7 @@ export default function LiveConsole() {
             {filteredLogs.map((log, idx) => (
               <div key={log.id || idx} style={{ display: 'flex', gap: '8px', lineHeight: '1.4', wordBreak: 'break-all' }}>
                 <span style={{ color: 'var(--text-3)', flexShrink: 0 }}>
-                  {log.ts ? new Date(log.ts).toLocaleTimeString('vi-VN') : '—'}
+                  {log.ts ? new Date(log.ts).toLocaleTimeString(language === 'vi' ? 'vi-VN' : 'en-US') : '—'}
                 </span>
                 <span style={{ color: getTypeColor(log.type), fontWeight: 'bold', flexShrink: 0, width: '48px' }}>
                   [{log.type || 'INFO'}]

@@ -22,7 +22,7 @@ export default function SystemBootLoader({
         left: 0,
         width: '100vw',
         height: '100vh',
-        backgroundColor: '#0A0A0A',
+        backgroundColor: 'var(--bg)',
         backgroundImage: 'linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px)',
         backgroundSize: '32px 32px',
         zIndex: 999999,
@@ -59,14 +59,14 @@ export default function SystemBootLoader({
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <div className="pulse-led" />
           <span style={{ fontWeight: 'bold', color: 'var(--text-1)' }}>
-            MISSION CONTROL // BOOT TELEMETRY
+            {t("MISSION CONTROL // BOOT TELEMETRY")}
           </span>
           <span style={{ color: 'var(--text-3)' }}>|</span>
-          <span style={{ color: 'var(--text-3)' }}>SECURE INITIALIZATION PROTOCOL</span>
+          <span style={{ color: 'var(--text-3)' }}>{t("SECURE INITIALIZATION PROTOCOL")}</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '20px', color: 'var(--text-3)' }}>
-          <span>GATEWAY // INITIALIZATION</span>
+          <span>{t("GATEWAY // INITIALIZATION")}</span>
           <span>SYS_REV: v4.0.0</span>
         </div>
       </header>
@@ -104,12 +104,12 @@ export default function SystemBootLoader({
                 style={{
                   width: '52px',
                   height: '52px',
-                  border: `1px solid ${error ? 'var(--red)' : 'var(--accent)'}`,
-                  backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                  border: '1px solid var(--accent)',
+                  backgroundColor: 'var(--surface-1)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: error ? 'var(--red)' : 'var(--accent)'
+                  color: 'var(--accent)'
                 }}
               >
                 <Bot size={28} />
@@ -119,7 +119,7 @@ export default function SystemBootLoader({
                   DISCORD SERVICE BOT
                 </h1>
                 <p style={{ fontSize: '11px', color: 'var(--text-3)', margin: '4px 0 0 0', fontFamily: 'var(--font-mono)' }}>
-                  COMMUNITY OPERATIONS & TELEMETRY ENGINE
+                  {t("COMMUNITY OPERATIONS & TELEMETRY ENGINE")}
                 </p>
               </div>
             </div>
@@ -130,7 +130,7 @@ export default function SystemBootLoader({
                   fontFamily: 'var(--font-display)',
                   fontSize: '48px',
                   fontWeight: 'bold',
-                  color: error ? 'var(--red)' : 'var(--accent)',
+                  color: 'var(--accent)',
                   lineHeight: 1
                 }}
               >
@@ -155,18 +155,18 @@ export default function SystemBootLoader({
                 style={{
                   width: `${roundedProgress}%`,
                   height: '100%',
-                  backgroundColor: error ? 'var(--red)' : 'var(--accent)',
+                  backgroundColor: 'var(--accent)',
                   transition: 'width 0.15s ease-out'
                 }}
               />
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-3)' }}>
-              <span style={{ color: error ? 'var(--red)' : 'var(--text-2)' }}>
-                STATUS: {error ? `${t('BOOT HALTED')} // ${error.stage}` : currentStep}
+              <span style={{ color: error ? 'var(--accent)' : 'var(--text-2)' }}>
+                {t("STATUS:")} {error ? `${t('BOOT HALTED')} // ${error.stage}` : currentStep}
               </span>
-              <span style={{ color: error ? 'var(--red)' : undefined }}>
-                {error ? 'ERROR' : roundedProgress === 100 ? 'READY' : 'WARMING UP...'}
+              <span style={{ color: error ? 'var(--accent)' : undefined }}>
+                {error ? t('ERROR') : roundedProgress === 100 ? t('READY') : t('WARMING UP...')}
               </span>
             </div>
           </div>
@@ -192,14 +192,14 @@ export default function SystemBootLoader({
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     fontSize: '12px',
-                    color: isFailed ? 'var(--red)' : log.done ? 'var(--text-1)' : 'var(--text-3)'
+                    color: isFailed ? 'var(--accent)' : log.done ? 'var(--text-1)' : 'var(--text-3)'
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                     {isFailed ? (
-                      <AlertTriangle size={14} style={{ color: 'var(--red)' }} />
+                      <AlertTriangle size={14} style={{ color: 'var(--accent)' }} />
                     ) : log.done ? (
-                      <CheckCircle2 size={14} style={{ color: 'var(--green)' }} />
+                      <CheckCircle2 size={14} style={{ color: 'var(--accent)' }} />
                     ) : (
                       <div
                         style={{
@@ -219,10 +219,10 @@ export default function SystemBootLoader({
                       fontSize: '11px',
                       fontWeight: 'bold',
                       fontFamily: 'var(--font-mono)',
-                      color: isFailed ? 'var(--red)' : log.done ? 'var(--green)' : 'var(--text-3)'
+                      color: isFailed ? 'var(--accent)' : log.done ? 'var(--accent)' : 'var(--text-3)'
                     }}
                   >
-                    {isFailed ? '[FAILED]' : log.done ? '[OK]' : '[PENDING]'}
+                    {isFailed ? t('[FAILED]') : log.done ? t('[OK]') : t('[PENDING]')}
                   </span>
                 </div>
               );
@@ -232,15 +232,15 @@ export default function SystemBootLoader({
           {error && (
             <div
               style={{
-                border: '1px solid var(--red)',
-                backgroundColor: 'var(--red-dim)',
+                border: '1px solid var(--accent-border)',
+                backgroundColor: 'var(--accent-dim)',
                 padding: '16px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '14px'
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--red)', fontSize: '12px', fontWeight: 'bold' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--accent)', fontSize: '12px', fontWeight: 'bold' }}>
                 <AlertTriangle size={16} />
                 <span>{t('BOOT HALTED')} // {error.stage}</span>
               </div>
@@ -301,9 +301,9 @@ export default function SystemBootLoader({
           color: 'var(--text-3)'
         }}
       >
-        <span>HOST: RENDER_CLUSTER_PROD</span>
-        <span>SECURITY: ENCRYPTED TLS 1.3</span>
-        <span>AUTHENTICATED DISCORD SESSION</span>
+        <span>{t("HOST: RENDER_CLUSTER_PROD")}</span>
+        <span>{t("SECURITY: ENCRYPTED TLS 1.3")}</span>
+        <span>{t("AUTHENTICATED DISCORD SESSION")}</span>
       </footer>
     </div>
   );

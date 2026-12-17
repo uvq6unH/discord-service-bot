@@ -129,9 +129,7 @@ export default function DomainRail({ selectedGuild }) {
             <span style={{
               width: '6px',
               height: '6px',
-              backgroundColor: activeDomain.id === 'core' ? 'var(--accent-core)' : 
-                             activeDomain.id === 'riot' ? 'var(--accent-riot)' :
-                             activeDomain.id === 'music' ? 'var(--accent-music)' : 'var(--accent-reminder)'
+              backgroundColor: 'var(--accent)'
             }} />
             {t(activeDomain.label)}
           </span>
@@ -196,11 +194,7 @@ export default function DomainRail({ selectedGuild }) {
                   gap: 'var(--space-2-5)',
                   padding: 'var(--space-2-5) var(--space-3)',
                   backgroundColor: isActive ? 'var(--surface-2)' : 'transparent',
-                  borderLeft: isActive ? `3px solid ${
-                    activeDomain.id === 'core' ? 'var(--accent-core)' : 
-                    activeDomain.id === 'riot' ? 'var(--accent-riot)' :
-                    activeDomain.id === 'music' ? 'var(--accent-music)' : 'var(--accent-reminder)'
-                  }` : '3px solid transparent',
+                  borderLeft: isActive ? '3px solid var(--accent)' : '3px solid transparent',
                   color: isActive ? 'var(--text-1)' : 'var(--text-2)',
                   fontFamily: 'var(--font-mono)',
                   fontSize: '12px',
@@ -227,11 +221,11 @@ export default function DomainRail({ selectedGuild }) {
         backgroundColor: 'var(--surface-0)'
       }}>
         <NavLink to="/terms" style={{ color: 'var(--text-3)', textDecoration: 'none' }} className="hover-accent">
-          TERMS OF SERVICE
+          {t("TERMS OF SERVICE")}
         </NavLink>
         <span style={{ color: 'var(--border)' }}>|</span>
         <NavLink to="/privacy" style={{ color: 'var(--text-3)', textDecoration: 'none' }} className="hover-accent">
-          PRIVACY POLICY
+          {t("PRIVACY POLICY")}
         </NavLink>
       </div>
     </nav>

@@ -325,18 +325,30 @@ describe('Phase 4 Coverage Expansion (P2-5, P3-1, P3-2)', () => {
 
   it('renders Dashboard PermissionGuard, CommandConfigRow, CSS domain classes, and complete en/vi i18n keys', async () => {
     const loadingHtml = renderToStaticMarkup(
-      React.createElement(PermissionGuard, { role: null, loading: true }, React.createElement('span', null, 'Secret'))
+      React.createElement(
+        LanguageProvider,
+        null,
+        React.createElement(PermissionGuard, { role: null, loading: true }, React.createElement('span', null, 'Secret'))
+      )
     );
     expect(loadingHtml).toContain('VERIFYING SECURITY CLEARANCE');
     expect(loadingHtml).not.toContain('ACCESS_DENIED');
 
     const deniedHtml = renderToStaticMarkup(
-      React.createElement(PermissionGuard, { role: 'viewer', loading: false }, React.createElement('span', null, 'Secret'))
+      React.createElement(
+        LanguageProvider,
+        null,
+        React.createElement(PermissionGuard, { role: 'viewer', loading: false }, React.createElement('span', null, 'Secret'))
+      )
     );
     expect(deniedHtml).toContain('ACCESS_DENIED');
 
     const allowedHtml = renderToStaticMarkup(
-      React.createElement(PermissionGuard, { role: 'admin', loading: false }, React.createElement('span', null, 'Secret'))
+      React.createElement(
+        LanguageProvider,
+        null,
+        React.createElement(PermissionGuard, { role: 'admin', loading: false }, React.createElement('span', null, 'Secret'))
+      )
     );
     expect(allowedHtml).toContain('Secret');
 

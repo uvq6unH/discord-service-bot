@@ -1,10 +1,13 @@
 import React from 'react';
+import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 
 export default function PermissionGuard({ role, loading = false, allowed = ['owner', 'admin'], fallback = null, children }) {
+  const { t } = useLanguage();
+
   if (loading) {
     return (
       <div style={{ padding: 'var(--space-10)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
-        &gt;&gt;&gt; VERIFYING SECURITY CLEARANCE...
+        {t(">>> VERIFYING SECURITY CLEARANCE...")}
       </div>
     );
   }
@@ -15,13 +18,13 @@ export default function PermissionGuard({ role, loading = false, allowed = ['own
   return fallback || (
     <div style={{
       padding: 'var(--space-6)',
-      border: '1px solid var(--red)',
-      backgroundColor: 'var(--red-dim)',
-      color: 'var(--red)',
+      border: '1px solid var(--accent-border)',
+      backgroundColor: 'var(--accent-dim)',
+      color: 'var(--accent)',
       fontFamily: 'var(--font-mono)',
       fontSize: '12px'
     }}>
-      ACCESS_DENIED // SECURITY CLEARANCE INSUFFICIENT
+      {t("ACCESS_DENIED // SECURITY CLEARANCE INSUFFICIENT")}
     </div>
   );
 }

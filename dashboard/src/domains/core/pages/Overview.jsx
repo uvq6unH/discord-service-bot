@@ -50,7 +50,7 @@ export default function OverviewPage() {
             borderRadius: '4px'
           }}>
             <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 'bold', color: isBotEnabled ? 'var(--green)' : 'var(--red)' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 'bold', color: isBotEnabled ? 'var(--accent)' : 'var(--text-3)' }}>
                 {isBotEnabled ? t("● BOT ACTIVATED") : t("○ BOT DEACTIVATED")}
               </span>
               <span style={{ fontSize: '9px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
@@ -169,7 +169,7 @@ export default function OverviewPage() {
             <DataSlab 
               label={t("Virtual Currency Ledger")} 
               value={config?.economyEnabled ? t('ACTIVE') : t('STANDBY')} 
-              sub={t("Bạc, Vàng, Kim Cương daily rewards")}
+              sub={t("Silver, Gold, Diamond daily rewards")}
               highlight={config?.economyEnabled}
               onClick={() => navigate('/economy', { state: { highlight: 'ledger' } })}
             />

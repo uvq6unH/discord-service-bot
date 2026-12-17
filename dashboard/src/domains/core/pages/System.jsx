@@ -112,15 +112,15 @@ export default function SystemPage() {
         />
         <Panel title={t("SYSTEM TELEMETRY ERROR")} accent>
           <div style={{
-            border: '1px solid var(--red)',
-            backgroundColor: 'var(--red-dim)',
+            border: '1px solid var(--accent-border)',
+            backgroundColor: 'var(--accent-dim)',
             padding: 'var(--space-5)',
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--space-4)',
             fontFamily: 'var(--font-mono)'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--accent)', fontWeight: 'bold', fontSize: '13px' }}>
               <AlertTriangle size={20} />
               <span>{t("SYSTEM TELEMETRY ERROR")}</span>
             </div>
@@ -273,19 +273,19 @@ export default function SystemPage() {
         <div className="col-span-12" style={{ marginTop: 'var(--space-6)' }}>
           <Panel title={t("INTEGRATIONS & ADAPTERS HEALTH")} accent>
             <div className="grid-12" style={{ gap: 'var(--space-3)' }}>
-              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)' }}>
+              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)' }}>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-3)' }}>{t("RIOT API CONNECTIVITY")}</span>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: config?.riotApiKeyConfigured ? 'var(--green)' : 'var(--text-3)' }}>
+                <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: config?.riotApiKeyConfigured ? 'var(--accent)' : 'var(--text-3)' }}>
                   &gt;&gt;&gt; {t(config?.riotApiKeyConfigured ? 'KEY_NOMINAL' : 'NO_KEY_PROVIDED')}
                 </div>
               </div>
-              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)' }}>
+              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)' }}>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-3)' }}>{t("TFT CONFIG STATUS")}</span>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: config?.tftApiKeyConfigured ? 'var(--green)' : 'var(--text-3)' }}>
+                <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: config?.tftApiKeyConfigured ? 'var(--accent)' : 'var(--text-3)' }}>
                   &gt;&gt;&gt; {t(config?.tftApiKeyConfigured ? 'KEY_NOMINAL' : 'NO_KEY_PROVIDED')}
                 </div>
               </div>
-              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)' }}>
+              <div className="col-span-4" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)' }}>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-3)' }}>{t("LAVALINK NODES ONLINE")}</span>
                 {(() => {
                   const lava = status?.lavalink;
@@ -299,13 +299,13 @@ export default function SystemPage() {
                   if (lava?.initialized) {
                     const isUp = (lava.connectedNodes ?? 0) > 0;
                     return (
-                      <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: isUp ? 'var(--green)' : 'var(--red)' }}>
+                      <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: isUp ? 'var(--accent)' : 'var(--text-3)' }}>
                         &gt;&gt;&gt; {isUp ? `${t('ONLINE')} (${lava.connectedNodes}/${lava.totalNodes})` : `${t('DISCONNECTED')} (0/${lava.totalNodes})`}
                       </div>
                     );
                   }
                   return (
-                    <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: 'var(--yellow)' }}>
+                    <div style={{ fontSize: '14px', fontWeight: 'bold', marginTop: 'var(--space-2)', color: 'var(--text-2)' }}>
                       &gt;&gt;&gt; {t('MODULE_STANDBY')}
                     </div>
                   );

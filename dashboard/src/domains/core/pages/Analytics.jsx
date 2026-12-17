@@ -9,7 +9,7 @@ import { useAnalytics } from '../hooks/useAnalytics.js';
 import { RefreshCw, TrendingUp, TrendingDown, Minus, AlertTriangle } from 'lucide-react';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 
-function BarChart({ data, color = 'var(--accent)', labelKey = 'date', valueKey = 'count' }) {
+function BarChart({ data, color = 'var(--accent)', labelKey = 'date', valueKey = 'count', locale = 'en-US' }) {
   const chartWidth = 800;
   const chartHeight = 125;
   const bottomMargin = 25;
@@ -46,7 +46,7 @@ function BarChart({ data, color = 'var(--accent)', labelKey = 'date', valueKey =
                 opacity={val > 0 ? 0.88 : 0.4}
                 rx={1}
               >
-                <title>{d[labelKey]}: {val.toLocaleString('vi-VN')}</title>
+                <title>{d[labelKey]}: {val.toLocaleString(locale)}</title>
               </rect>
               {i % showEvery === 0 && (
                 <text 
@@ -104,7 +104,8 @@ export default function AnalyticsPage() {
     error,
     refetch
   } = useAnalytics(selectedGuild?.id);
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const numLocale = language === 'vi' ? 'vi-VN' : 'en-US';
 
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
@@ -134,15 +135,15 @@ export default function AnalyticsPage() {
         />
         <Panel title={t("ANALYTICS TELEMETRY ERROR")} accent>
           <div style={{
-            border: '1px solid var(--red)',
-            backgroundColor: 'var(--red-dim)',
+            border: '1px solid var(--accent-border)',
+            backgroundColor: 'var(--accent-dim)',
             padding: 'var(--space-5)',
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--space-4)',
             fontFamily: 'var(--font-mono)'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--red)', fontWeight: 'bold', fontSize: '13px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--accent)', fontWeight: 'bold', fontSize: '13px' }}>
               <AlertTriangle size={20} />
               <span>{t("ANALYTICS TELEMETRY ERROR")}</span>
             </div>
@@ -177,7 +178,7 @@ export default function AnalyticsPage() {
     const safeDelta = Number.isFinite(num) ? num : 0;
     const isUp = safeDelta > 0;
     const isFlat = safeDelta === 0;
-    const color = isFlat ? 'var(--text-3)' : isUp ? 'var(--green)' : 'var(--red)';
+    const color = isFlat ? 'var(--text-3)' : isUp ? 'var(--accent)' : 'var(--text-2)';
     const Icon = isFlat ? Minus : isUp ? TrendingUp : TrendingDown;
 
     return (
@@ -235,22 +236,22 @@ export default function AnalyticsPage() {
       <StatusZone>
         <KpiTile 
           label={t("Commands Executed")} 
-          value={(summary?.commandsExecuted?.value ?? 0).toLocaleString('vi-VN')} 
+          value={(summary?.commandsExecuted?.value ?? 0).toLocaleString(numLocale)} 
           sub={renderKpiDelta(summary?.commandsExecuted?.delta)}
         />
         <KpiTile 
           label={t("Active Users Metric")} 
-          value={(summary?.activeUsers?.value ?? 0).toLocaleString('vi-VN')} 
+          value={(summary?.activeUsers?.value ?? 0).toLocaleString(numLocale)} 
           sub={renderKpiDelta(summary?.activeUsers?.delta)}
         />
         <KpiTile 
           label={t("Ledger Transactions")} 
-          value={(summary?.economyTransactions?.value ?? 0).toLocaleString('vi-VN')} 
+          value={(summary?.economyTransactions?.value ?? 0).toLocaleString(numLocale)} 
           sub={renderKpiDelta(summary?.economyTransactions?.delta)}
         />
         <KpiTile 
           label={t("Moderation Actions")} 
-          value={(summary?.moderationActions?.value ?? 0).toLocaleString('vi-VN')} 
+          value={(summary?.moderationActions?.value ?? 0).toLocaleString(numLocale)} 
           sub={renderKpiDelta(summary?.moderationActions?.delta)}
         />
       </StatusZone>
@@ -261,7 +262,7 @@ export default function AnalyticsPage() {
         <Panel title={t("HISTORICAL COMMAND LOAD DISTRIBUTION")} accent className={highlight === 'metrics' ? 'flash-target' : ''}>
           <div style={{ padding: 'var(--space-4) 0' }}>
             {hasCommandsData ? (
-              <BarChart data={commandsChart} />
+              <BarChart data={commandsChart} locale={numLocale} />
             ) : (
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-3)' }}>
                 {t("[ NO COMMAND EXECUTION DATA IN SELECTED RANGE ]")}

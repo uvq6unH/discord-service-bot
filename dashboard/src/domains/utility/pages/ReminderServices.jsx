@@ -12,11 +12,11 @@ import { api } from '../../../app/services/api/index.js';
 
 const MAX_CLIENT_IMAGE_BYTES = 280 * 1024;
 
-function readFileAsDataUrl(file) {
+function readFileAsDataUrl(file, t) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Không thể đọc file ảnh.'));
+    reader.onerror = () => reject(new Error(t('Cannot read image file.')));
     reader.readAsDataURL(file);
   });
 }
@@ -28,21 +28,21 @@ function estimateDataUriBytes(dataUri) {
   return Math.floor((b64.length * 3) / 4);
 }
 
-async function compressImageFileForUpload(file) {
-  if (!file) throw new Error('Chưa chọn file ảnh.');
+async function compressImageFileForUpload(file, t) {
+  if (!file) throw new Error(t('No image file selected.'));
   if (file.size > 10 * 1024 * 1024) {
-    throw new Error('Ảnh quá lớn (tối đa 10 MB trước khi nén).');
+    throw new Error(t('Image is too large (max 10 MB before compression).'));
   }
 
   if (file.type === 'image/gif') {
     if (file.size > MAX_CLIENT_IMAGE_BYTES) {
-      throw new Error('Ảnh GIF động vượt quá 280 KB. Vui lòng chọn GIF nhỏ hơn hoặc ảnh PNG/JPG.');
+      throw new Error(t('Animated GIF exceeds 280 KB. Please choose a smaller GIF or a PNG/JPG image.'));
     }
-    return { name: file.name, dataBase64: await readFileAsDataUrl(file) };
+    return { name: file.name, dataBase64: await readFileAsDataUrl(file, t) };
   }
 
   if (file.size <= MAX_CLIENT_IMAGE_BYTES && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    return { name: file.name, dataBase64: await readFileAsDataUrl(file) };
+    return { name: file.name, dataBase64: await readFileAsDataUrl(file, t) };
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -50,7 +50,7 @@ async function compressImageFileForUpload(file) {
     const img = await new Promise((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('File không phải ảnh hợp lệ.'));
+      el.onerror = () => reject(new Error(t('File is not a valid image.')));
       el.src = objectUrl;
     });
 
@@ -61,7 +61,7 @@ async function compressImageFileForUpload(file) {
       canvas.width = Math.max(1, Math.round(img.width * ratio));
       canvas.height = Math.max(1, Math.round(img.height * ratio));
       const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Trình duyệt không hỗ trợ nén ảnh canvas.');
+      if (!ctx) throw new Error(t('Browser does not support canvas image compression.'));
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
       for (const quality of [0.84, 0.72, 0.6, 0.45]) {
@@ -71,7 +71,7 @@ async function compressImageFileForUpload(file) {
         }
       }
     }
-    throw new Error('Không thể nén ảnh xuống dưới 280 KB. Vui lòng chọn ảnh khác.');
+    throw new Error(t('Could not compress image under 280 KB. Please choose another image.'));
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -144,15 +144,15 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
             <label className="form-label" style={{ fontSize: '10px', display: 'flex', justifyContent: 'space-between' }}>
               <span>{t("Alert Message Payload")} *</span>
               {isMessageEmpty && (
-                <span style={{ color: 'var(--red)', fontWeight: 'bold' }}>{t("(Required)")}</span>
+                <span style={{ color: 'var(--accent)', fontWeight: 'bold' }}>{t("(Required)")}</span>
               )}
             </label>
             <IMEInput
               className="form-input"
               style={{
                 fontSize: '12px',
-                borderColor: isMessageEmpty ? 'var(--red)' : undefined,
-                boxShadow: isMessageEmpty ? '0 0 0 1px var(--red)' : undefined
+                borderColor: isMessageEmpty ? 'var(--accent)' : undefined,
+                boxShadow: isMessageEmpty ? '0 0 0 1px var(--accent)' : undefined
               }}
               value={reminder.message}
               placeholder={t("System notification content...")}
@@ -180,8 +180,8 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                     {u.displayName || u.username}
                     <span
                       onClick={() => handleRemoveUser(u.id)}
-                      style={{ color: 'var(--red)', cursor: 'pointer', fontWeight: 'bold' }}
-                      title="Remove user"
+                      style={{ color: 'var(--accent)', cursor: 'pointer', fontWeight: 'bold' }}
+                      title={t("Remove user")}
                     >
                       ×
                     </span>
@@ -227,8 +227,8 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                     {r.name}
                     <span
                       onClick={() => handleRemoveRole(r.id)}
-                      style={{ color: 'var(--red)', cursor: 'pointer', fontWeight: 'bold' }}
-                      title="Remove role"
+                      style={{ color: 'var(--accent)', cursor: 'pointer', fontWeight: 'bold' }}
+                      title={t("Remove role")}
                     >
                       ×
                     </span>
@@ -298,11 +298,11 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
             </div>
           </div>
 
-          {/* Attached Image / Preset Image ("Ảnh chọn trước") */}
+          {/* Attached Image / Preset Image */}
           <div className="form-group" style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--space-3)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-2)' }}>
               <label className="form-label" style={{ fontSize: '10px', display: 'flex', alignItems: 'center', gap: 'var(--space-1)', margin: 0 }}>
-                <ImageIcon size={12} style={{ color: 'var(--primary, #5865F2)' }} />
+                <ImageIcon size={12} style={{ color: 'var(--accent)' }} />
                 <span>{t("Attached Banner / Preset Image (Optional)")}</span>
               </label>
               {String(reminder.imageUrl ?? '').trim() && (
@@ -312,7 +312,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    color: 'var(--red)',
+                    color: 'var(--accent)',
                     fontSize: '10px',
                     fontFamily: 'var(--font-mono)',
                     cursor: 'pointer',
@@ -341,15 +341,15 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                   if (!file || !guildId) return;
                   setUploadingImage(true);
                   try {
-                    const payload = await compressImageFileForUpload(file);
+                    const payload = await compressImageFileForUpload(file, t);
                     const res = await api.uploadReminderImage(guildId, payload);
                     if (res?.image?.ref) {
                       onImagesChange((prev) => [res.image, ...prev.filter((i) => i.id !== res.image.id)]);
                       onUpdate(reminder.id, { imageUrl: res.image.ref });
-                      notify.success('Đã nén & tải ảnh nhắc nhở lên Upstash.', { id: 'reminder-image' });
+                      notify.success(t('Compressed & uploaded reminder image to Upstash.'), { id: 'reminder-image' });
                     }
                   } catch (err) {
-                    notify.error(err?.message || 'Tải ảnh lên thất bại.', { id: 'reminder-image' });
+                    notify.error(err?.message || t('Failed to upload image.'), { id: 'reminder-image' });
                   } finally {
                     setUploadingImage(false);
                   }
@@ -392,9 +392,8 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '6px',
-                          background: isSelected ? 'rgba(88, 101, 242, 0.15)' : 'var(--surface-2)',
-                          border: isSelected ? '1px solid var(--primary, #5865F2)' : '1px solid var(--border)',
-                          borderRadius: '4px',
+                          background: isSelected ? 'var(--accent-dim)' : 'var(--surface-2)',
+                          border: isSelected ? '1px solid var(--accent-border)' : '1px solid var(--border)',
                           padding: '3px 6px',
                         }}
                       >
@@ -406,7 +405,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                             border: 'none',
                             padding: 0,
                             cursor: 'pointer',
-                            color: isSelected ? 'var(--primary, #5865F2)' : 'var(--text-2)',
+                            color: isSelected ? 'var(--accent)' : 'var(--text-2)',
                             fontSize: '11px',
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -417,7 +416,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                           <img
                             src={`/api/guilds/${encodeURIComponent(guildId)}/reminder-images/${encodeURIComponent(img.id)}`}
                             alt={img.name}
-                            style={{ width: '20px', height: '14px', objectFit: 'cover', borderRadius: '2px' }}
+                            style={{ width: '20px', height: '14px', objectFit: 'cover' }}
                           />
                           <span style={{ maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {img.name}
@@ -434,7 +433,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                                 onUpdate(reminder.id, { imageUrl: '' });
                               }
                             } catch (err) {
-                              notify.error(err?.message || 'Không thể xóa ảnh.', { id: 'reminder-image' });
+                              notify.error(err?.message || t('Failed to delete image.'), { id: 'reminder-image' });
                             }
                           }}
                           style={{
@@ -457,7 +456,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
               </div>
             )}
 
-            {/* Quick Presets Selection ("Ảnh chọn trước") */}
+            {/* Quick Presets Selection */}
             <div style={{ marginBottom: 'var(--space-2)' }}>
               <span style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', display: 'block', marginBottom: 'var(--space-1-5)' }}>
                 {t("Quick Presets")}:
@@ -471,21 +470,20 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                       type="button"
                       onClick={() => onUpdate(reminder.id, { imageUrl: isSelected ? '' : preset.url })}
                       style={{
-                        background: isSelected ? 'rgba(88, 101, 242, 0.15)' : 'var(--surface-2)',
-                        border: isSelected ? '1px solid var(--primary, #5865F2)' : '1px solid var(--border)',
-                        color: isSelected ? 'var(--primary, #5865F2)' : 'var(--text-2)',
+                        background: isSelected ? 'var(--accent-dim)' : 'var(--surface-2)',
+                        border: isSelected ? '1px solid var(--accent-border)' : '1px solid var(--border)',
+                        color: isSelected ? 'var(--accent)' : 'var(--text-2)',
                         padding: 'var(--space-1) var(--space-2-5)',
                         fontSize: '11px',
                         cursor: 'pointer',
-                        borderRadius: '4px',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '6px',
                         transition: 'all 0.15s ease'
                       }}
-                      title={preset.desc}
+                      title={t(preset.desc)}
                     >
-                      <span>{preset.name}</span>
+                      <span>{t(preset.nameKey || preset.name)}</span>
                       {isSelected && <span style={{ fontSize: '10px', fontWeight: 'bold' }}>✓</span>}
                     </button>
                   );
@@ -515,7 +513,6 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                 padding: 'var(--space-2)',
                 background: 'var(--surface-2)',
                 border: '1px solid var(--border)',
-                borderRadius: '6px',
                 display: 'flex',
                 gap: 'var(--space-3)',
                 alignItems: 'center'
@@ -523,7 +520,6 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                 <div style={{
                   width: '96px',
                   height: '54px',
-                  borderRadius: '4px',
                   overflow: 'hidden',
                   background: 'rgba(0,0,0,0.2)',
                   flexShrink: 0,
@@ -532,12 +528,12 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                   justifyContent: 'center'
                 }}>
                   {previewFailed ? (
-                    <span style={{ fontSize: '10px', color: 'var(--red)', fontFamily: 'var(--font-mono)' }}>Failed</span>
+                    <span style={{ fontSize: '10px', color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>{t("Failed")}</span>
                   ) : (
                     <img
                       key={previewSrc}
                       src={previewSrc}
-                      alt="Reminder Banner Preview"
+                      alt={t("Reminder Banner Preview")}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       onError={() => setPreviewFailed(true)}
                     />
@@ -546,8 +542,8 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
                 <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                   <div style={{ fontSize: '11px', color: 'var(--text-1)', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <span>{t("Image Preview")}</span>
-                    <span style={{ fontSize: '9px', background: 'rgba(88, 101, 242, 0.2)', color: 'var(--primary, #5865F2)', padding: '1px 5px', borderRadius: '3px', fontFamily: 'var(--font-mono)' }}>
-                      {isRedisStored ? 'UPSTASH' : 'ATTACHED'}
+                    <span style={{ fontSize: '9px', background: 'var(--accent-dim)', border: '1px solid var(--accent-border)', color: 'var(--accent)', padding: '1px 5px', fontFamily: 'var(--font-mono)' }}>
+                      {isRedisStored ? 'UPSTASH' : t('ATTACHED')}
                     </span>
                   </div>
                   <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
@@ -564,7 +560,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
             <label className="form-label" style={{ fontSize: '10px', display: 'flex', justifyContent: 'space-between' }}>
               <span>{t("Target Channel Broadcast")} *</span>
               {isChannelEmpty && (
-                <span style={{ color: 'var(--red)', fontWeight: 'bold' }}>{t("(Required)")}</span>
+                <span style={{ color: 'var(--accent)', fontWeight: 'bold' }}>{t("(Required)")}</span>
               )}
             </label>
             <select
@@ -572,8 +568,8 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
               style={{
                 fontSize: '12px',
                 fontFamily: 'var(--font-mono)',
-                borderColor: isChannelEmpty ? 'var(--red)' : undefined,
-                boxShadow: isChannelEmpty ? '0 0 0 1px var(--red)' : undefined
+                borderColor: isChannelEmpty ? 'var(--accent)' : undefined,
+                boxShadow: isChannelEmpty ? '0 0 0 1px var(--accent)' : undefined
               }}
               value={reminder.channelId ?? ''}
               onChange={e => onUpdate(reminder.id, { channelId: e.target.value })}

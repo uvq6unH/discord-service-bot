@@ -12,40 +12,40 @@ export default function UptimeRobotStatus({ uptimeRobot, botOnline }) {
         title={t("UPTIMEROBOT 24/7 KEEP-ALIVE MONITORS")}
         accent
         actions={
-          <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '2px 8px', background: 'var(--surface-1)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', color: 'var(--text-3)' }}>
-            ● STANDBY (LOCAL HEARTBEAT ACTIVE)
+          <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '2px 8px', background: 'var(--surface-1)', border: '1px solid var(--border)', color: 'var(--text-3)' }}>
+            ● {t("STANDBY (LOCAL HEARTBEAT ACTIVE)")}
           </span>
         }
       >
         <div className="grid-12" style={{ gap: 'var(--space-3)' }}>
-          <div className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div>
               <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold' }}>
-                BOT SERVICE HTTP MONITOR [INDEX.BOT.JS]
+                {t("BOT SERVICE HTTP MONITOR [INDEX.BOT.JS]")}
               </div>
-              <div style={{ fontSize: '14px', fontWeight: 'bold', color: botOnline ? 'var(--green)' : 'var(--red)', marginTop: '4px' }}>
-                {botOnline ? '>>> HTTPS 200 OK — 24/7 ALIVE' : '>>> MONITOR ALERT — STANDBY / RESTARTING'}
+              <div style={{ fontSize: '14px', fontWeight: 'bold', color: botOnline ? 'var(--accent)' : 'var(--text-3)', marginTop: '4px' }}>
+                {botOnline ? t('>>> HTTPS 200 OK — 24/7 ALIVE') : t('>>> MONITOR ALERT — STANDBY / RESTARTING')}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                Ping target: https://discord-bot-sn8v.onrender.com/health
+                {t("Ping target")}: https://discord-bot-sn8v.onrender.com/health
               </div>
             </div>
-            <CheckCircle size={24} style={{ color: botOnline ? 'var(--green)' : 'var(--red)' }} />
+            <CheckCircle size={24} style={{ color: botOnline ? 'var(--accent)' : 'var(--text-3)' }} />
           </div>
 
-          <div className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div>
               <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold' }}>
-                DASHBOARD SERVICE HTTP MONITOR [INDEX.SERVER.JS]
+                {t("DASHBOARD SERVICE HTTP MONITOR [INDEX.SERVER.JS]")}
               </div>
-              <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--green)', marginTop: '4px' }}>
-                &gt;&gt;&gt; HTTPS 200 OK — 24/7 ALIVE
+              <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--accent)', marginTop: '4px' }}>
+                {t(">>> HTTPS 200 OK — 24/7 ALIVE")}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                Ping target: Primary Web Application URL
+                {t("Ping target")}: {t("Primary Web Application URL")}
               </div>
             </div>
-            <CheckCircle size={24} style={{ color: 'var(--green)' }} />
+            <CheckCircle size={24} style={{ color: 'var(--accent)' }} />
           </div>
         </div>
       </Panel>
@@ -57,22 +57,21 @@ export default function UptimeRobotStatus({ uptimeRobot, botOnline }) {
       title={t("UPTIMEROBOT 24/7 KEEP-ALIVE MONITORS")}
       accent
       actions={
-        <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '2px 8px', background: 'var(--surface-1)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', color: 'var(--green)' }}>
-          ● ACTIVE (LIVE API FEED)
+        <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '2px 8px', background: 'var(--accent-dim)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }}>
+          ● {t("ACTIVE (LIVE API FEED)")}
         </span>
       }
     >
       <div className="grid-12" style={{ gap: 'var(--space-3)' }}>
         {uptimeRobot.map(monitor => {
           const isUp = monitor.status === 2;
-          const statusText = monitor.status === 2 ? '>>> HTTPS 200 OK — 24/7 ALIVE' :
-                             monitor.status === 9 ? '>>> MONITOR ALERT — DOWN / OFFLINE' :
-                             monitor.status === 0 ? '>>> MONITOR PAUSED' : '>>> MONITOR STANDBY';
-          const statusColor = monitor.status === 2 ? 'var(--green)' :
-                              monitor.status === 9 ? 'var(--red)' : 'var(--yellow)';
+          const statusText = monitor.status === 2 ? t('>>> HTTPS 200 OK — 24/7 ALIVE') :
+                             monitor.status === 9 ? t('>>> MONITOR ALERT — DOWN / OFFLINE') :
+                             monitor.status === 0 ? t('>>> MONITOR PAUSED') : t('>>> MONITOR STANDBY');
+          const statusColor = isUp ? 'var(--accent)' : 'var(--text-3)';
 
           return (
-            <div key={monitor.id} className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div key={monitor.id} className="col-span-6" style={{ background: 'var(--surface-0)', border: '1px solid var(--border)', padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold', textTransform: 'uppercase' }}>
                   {monitor.friendly_name}
@@ -81,7 +80,7 @@ export default function UptimeRobotStatus({ uptimeRobot, botOnline }) {
                   {statusText}
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                  Ping target: {monitor.url}
+                  {t("Ping target")}: {monitor.url}
                 </div>
               </div>
               <CheckCircle size={24} style={{ color: statusColor }} />

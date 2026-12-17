@@ -472,18 +472,18 @@ const safeSerialize = (obj) => {
             top: 8,
             right: 8,
             zIndex: 99999,
-            background: 'rgba(10, 10, 15, 0.92)',
-            border: '1px solid var(--accent-cyan, #00f0ff)',
+            background: 'var(--surface-0)',
+            border: '1px solid var(--accent-border)',
             borderRadius: '6px',
             padding: '8px 12px',
             fontFamily: 'monospace',
             fontSize: '11px',
-            color: 'var(--text-1, #e0e0e0)',
-            boxShadow: '0 4px 16px rgba(0, 240, 255, 0.2)',
+            color: 'var(--text-1)',
+            boxShadow: '0 4px 16px var(--accent-dim)',
             pointerEvents: 'none'
           }}
         >
-          <div style={{ fontWeight: 'bold', color: 'var(--accent-cyan, #00f0ff)', marginBottom: '4px' }}>
+          <div style={{ fontWeight: 'bold', color: 'var(--accent)', marginBottom: '4px' }}>
             ⚡ MASONRY ENGINE v{MASONRY_ENGINE_VERSION} DEBUG
           </div>
           <div>Items: {validChildren.length} | Active Cols: {activeColsRef.current}</div>

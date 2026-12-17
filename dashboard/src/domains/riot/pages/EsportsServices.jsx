@@ -324,7 +324,7 @@ export default function EsportsServicesPage() {
                     alignItems: 'center',
                     gap: 'var(--space-2)'
                   }}>
-                    <Trophy size={16} color="var(--green)" />
+                    <Trophy size={16} color="var(--accent)" />
                     {t("Automated Match Results Broadcast")}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: 'var(--space-1)' }}>

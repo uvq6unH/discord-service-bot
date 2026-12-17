@@ -2,6 +2,7 @@ import React from 'react';
 import { useGuild } from '../hooks/useGuild.js';
 import { NavLink } from 'react-router-dom';
 import { Bot, Network } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.jsx';
 
 function ScreenLoader({ message, sub }) {
   return (
@@ -34,13 +35,14 @@ function ScreenLoader({ message, sub }) {
 
 export default function GuildGuard({ children }) {
   const { selectedGuild, appReady, syncing } = useGuild();
+  const { t } = useLanguage();
 
   if (!appReady) {
-    return <ScreenLoader message="Syncing Console State" sub="Resolving active guild coordinates..." />;
+    return <ScreenLoader message={t("Syncing Console State")} sub={t("Resolving active guild coordinates...")} />;
   }
 
   if (syncing) {
-    return <ScreenLoader message="Syncing Server List" sub="Fetching latest server configurations..." />;
+    return <ScreenLoader message={t("Syncing Server List")} sub={t("Fetching latest server configurations...")} />;
   }
 
   if (!selectedGuild) {
@@ -79,10 +81,10 @@ export default function GuildGuard({ children }) {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
             <h2 style={{ fontSize: '14px', color: 'var(--text-1)', fontWeight: 'bold', margin: 0 }}>
-              MISSION CONTROL // SELECT SERVER
+              {t("MISSION CONTROL // SELECT SERVER")}
             </h2>
             <p style={{ fontSize: '11px', color: 'var(--text-3)', lineHeight: 1.6, margin: 0 }}>
-              Vui lòng chọn một máy chủ Discord từ danh sách bên trái để bắt đầu cấu hình bot và theo dõi dữ liệu telemetry.
+              {t("Please select a Discord server from the left sidebar to configure the bot and monitor telemetry.")}
             </p>
           </div>
           <div style={{
@@ -97,7 +99,7 @@ export default function GuildGuard({ children }) {
             gap: 'var(--space-2)'
           }}>
             <Network size={12} />
-            <span>STATUS // WAITING_FOR_OPERATOR_INPUT</span>
+            <span>{t("STATUS // WAITING_FOR_OPERATOR_INPUT")}</span>
           </div>
           
           {/* Public legal links */}
@@ -109,11 +111,11 @@ export default function GuildGuard({ children }) {
             marginTop: 'var(--space-2)'
           }}>
             <NavLink to="/terms" style={{ color: 'var(--text-3)', textDecoration: 'underline' }} className="hover-accent">
-              TERMS OF SERVICE
+              {t("TERMS OF SERVICE")}
             </NavLink>
             <span style={{ color: 'var(--border)' }}>|</span>
             <NavLink to="/privacy" style={{ color: 'var(--text-3)', textDecoration: 'underline' }} className="hover-accent">
-              PRIVACY POLICY
+              {t("PRIVACY POLICY")}
             </NavLink>
           </div>
         </div>

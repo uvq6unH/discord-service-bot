@@ -1,9 +1,11 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ShieldAlert } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.jsx';
 
 export default function TermsPage() {
   const navigate = useNavigate();
+  const { t, language, setLanguage } = useLanguage();
 
   const handleBack = () => {
     if (window.history.state?.idx > 0) {
@@ -33,8 +35,8 @@ export default function TermsPage() {
         border: '1px solid var(--border-strong)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
       }}>
-        {/* Go Back / Home */}
-        <div style={{ marginBottom: 'var(--space-6)' }}>
+        {/* Go Back / Home + Language Switch */}
+        <div style={{ marginBottom: 'var(--space-6)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)' }}>
           <button type="button" onClick={handleBack} style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -51,12 +53,28 @@ export default function TermsPage() {
             transition: 'all 0.2s',
           }} className="hover-accent">
             <ArrowLeft size={12} />
-            <span>&lt;&lt;&lt; BACK</span>
+            <span>&lt;&lt;&lt; {t("BACK")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}
+            style={{
+              color: 'var(--text-2)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              border: '1px solid var(--border)',
+              padding: 'var(--space-2) var(--space-3)',
+              backgroundColor: 'var(--surface-1)',
+              cursor: 'pointer',
+            }}
+            className="hover-accent"
+          >
+            LANG: [{language.toUpperCase()}]
           </button>
         </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', borderBottom: '1px solid var(--border-strong)', paddingBottom: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
-        <ShieldAlert size={28} style={{ color: 'var(--accent-core)' }} />
+        <ShieldAlert size={28} style={{ color: 'var(--accent)' }} />
         <div>
           <h1 style={{
             fontFamily: 'var(--font-display)',
@@ -66,7 +84,7 @@ export default function TermsPage() {
             color: 'var(--text-1)',
             margin: 0
           }}>
-            TERMS OF SERVICE // BẢN ĐIỀU KHOẢN DỊCH VỤ
+            {t("TERMS OF SERVICE")}
           </h1>
           <p style={{
             fontFamily: 'var(--font-mono)',
@@ -75,7 +93,7 @@ export default function TermsPage() {
             margin: 0,
             marginTop: '2px'
           }}>
-            SYSTEM DEPLOYMENT VERSION 2.3.9 • LAST REVISION: 2026-07-23
+            {t("SYSTEM DEPLOYMENT VERSION")} 2.3.9 • {t("LAST REVISION")}: 2026-07-23
           </p>
         </div>
       </div>
@@ -83,37 +101,37 @@ export default function TermsPage() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-5)' }}>
         <section>
           <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [01] CHẤP THUẬN ĐIỀU KHOẢN / ACCEPTANCE OF TERMS
+            {t("[01] ACCEPTANCE OF TERMS")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Bằng việc thêm Bot vào máy chủ Discord của bạn hoặc truy cập trang quản trị này, bạn đồng ý tuân thủ toàn bộ các điều khoản dịch vụ và chính sách nhà phát triển của Discord. Nếu không đồng ý, vui lòng trục xuất (kick) Bot khỏi máy chủ.
+            {t("By adding the Bot to your Discord server or accessing this management dashboard, you agree to comply with all terms of service and Discord Developer Policies. If you do not agree, please remove the Bot from your server.")}
           </p>
         </section>
 
         <section>
           <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [02] NGUYÊN TẮC SỬ DỤNG / USE OF SERVICE
+            {t("[02] USE OF SERVICE")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Nghiêm cấm mọi hành vi lạm dụng câu lệnh, spam lệnh nhạc/kinh tế, cố tình khai thác lỗ hổng hệ thống (exploit) hoặc tấn công vào máy chủ lưu trữ dữ liệu. Hệ thống có quyền tự động chặn (cooldown) hoặc khóa quyền sử dụng của người dùng vi phạm.
+            {t("Command abuse, spamming music or economy commands, exploiting system vulnerabilities, or attacking backend storage servers is strictly prohibited. The system reserves the right to automatically rate-limit or suspend offending users.")}
           </p>
         </section>
 
         <section>
           <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [03] GIỚI HẠN TRÁCH NHIỆM / LIMITATION OF LIABILITY
+            {t("[03] LIMITATION OF LIABILITY")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Dịch vụ được cung cấp ở trạng thái "sẵn có" (As-Is). Nhà phát triển không chịu trách nhiệm đối với bất kỳ sự gián đoạn kết nối, mất mát dữ liệu tạm thời do sự cố hạ tầng hoặc các quyết định xử phạt từ phía Discord.
+            {t("The service is provided on an 'As-Is' basis. Developers are not liable for any connection interruptions, temporary data loss caused by infrastructure incidents, or moderation actions enforced by Discord.")}
           </p>
         </section>
 
         <section>
           <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--accent)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            [04] CẬP NHẬT ĐIỀU KHOẢN / MODIFICATIONS
+            {t("[04] MODIFICATIONS")}
           </h2>
           <p style={{ color: 'var(--text-2)', fontSize: '13px' }}>
-            Các điều khoản này có thể được điều chỉnh bất cứ lúc nào để phù hợp với quy định mới từ phía Discord Developer Policy. Việc tiếp tục sử dụng Bot đồng nghĩa với việc bạn đồng ý với các cập nhật mới.
+            {t("These terms may be updated at any time to align with updated Discord Developer Policies. Continued use of the Bot constitutes acceptance of any revised terms.")}
           </p>
         </section>
       </div>

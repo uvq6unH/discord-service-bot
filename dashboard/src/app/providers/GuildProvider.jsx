@@ -2,9 +2,11 @@ import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../services/api/index.js';
 import { GuildContext } from '../../shared/context/GuildContext.js';
+import { useLanguage } from '../../shared/context/LanguageContext.jsx';
 import { configsEqual, executeConfigSavePlan } from './configDiff.js';
 
 export function GuildProvider({ children }) {
+  const { t } = useLanguage();
   const [selectedGuild, setSelectedGuild] = useState(null);
   const [appReady, setAppReady]           = useState(false);
   const [syncing, setSyncing]             = useState(false);
@@ -87,10 +89,10 @@ export function GuildProvider({ children }) {
         queryClient.invalidateQueries({ queryKey: ['config', selectedGuildId] });
       }
       const completedCount = Array.isArray(apiErr?.completedOps) ? apiErr.completedOps.length : 0;
-      const baseMsg = apiErr?.message || 'Error committing config';
+      const baseMsg = apiErr?.message || t('Error committing config');
       setSaveError(
         completedCount > 0
-          ? `${baseMsg} (${completedCount} thao tác lời nhắc đã được lưu; bấm Lưu lại để tiếp tục phần còn lại.)`
+          ? `${baseMsg} (${t('{count} reminder operations were saved; click Save again to continue the rest.').replace('{count}', String(completedCount))})`
           : baseMsg
       );
       setSaveStatus('error');

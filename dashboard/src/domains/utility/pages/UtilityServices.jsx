@@ -308,9 +308,9 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
         if (!stillPending || attempts >= 6) {
           stopPolling();
           if (errored) {
-            notify.error(`Lỗi tạo kênh: ${errored.lastSyncError}`, { id: 'counters-sync' });
+            notify.error(`${t('Channel creation failed')}: ${errored.lastSyncError}`, { id: 'counters-sync' });
           } else if (!stillPending && list.some((c) => c.enabled !== false && c.channelExists)) {
-            notify.success('Đã đồng bộ kênh Counter thành công lên Discord!', { id: 'counters-sync' });
+            notify.success(t('Counter channels synced to Discord!'), { id: 'counters-sync' });
           }
         }
       } catch {
@@ -332,7 +332,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       }
     } catch (err) {
       console.error('Failed to load counters:', err);
-      notify.error(err?.message || 'Không thể tải danh sách Counter.', { id: 'counters-sync' });
+      notify.error(err?.message || t('Failed to load counter list.'), { id: 'counters-sync' });
     } finally {
       setLoading(false);
     }
@@ -356,10 +356,10 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       }
       const list = data.counters || [];
       syncState(list, data.configVersion);
-      notify.info(data.message || 'Đã gửi lệnh đồng bộ tới Bot, đang kiểm tra kết quả...', { id: 'counters-sync' });
+      notify.info(data.message || t('Sync command dispatched to bot, checking status...'), { id: 'counters-sync' });
       startSyncPolling();
     } catch (err) {
-      notify.error(err?.message || 'Không thể gửi yêu cầu đồng bộ.', { id: 'counters-sync' });
+      notify.error(err?.message || t('Failed to request counter sync.'), { id: 'counters-sync' });
     } finally {
       setSyncing(false);
     }
@@ -395,15 +395,15 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
         setChannelNameTemplate('👥 Members: {count}');
         setIsGoal(false);
         if (data.queued) {
-          notify.info('Đã lưu Counter & gửi lệnh tạo kênh tới Bot, đang chờ đồng bộ...', { id: 'counters-sync' });
+          notify.info(t('Counter saved & creation queued for bot, waiting for sync...'), { id: 'counters-sync' });
           startSyncPolling();
         } else if (data.warning) {
-          notify.error('Đã lưu Counter nhưng hàng đợi Redis chưa khả dụng để đẩy lệnh tới Bot.', { id: 'counters-sync' });
+          notify.error(t('Counter saved, but Redis queue is unavailable to dispatch to bot.'), { id: 'counters-sync' });
         }
       }
     } catch (err) {
       console.error('Error creating counter:', err);
-      notify.error(err?.message || 'Không thể tạo Counter.', { id: 'counters-sync' });
+      notify.error(err?.message || t('Failed to create counter.'), { id: 'counters-sync' });
     } finally {
       setLoading(false);
     }
@@ -420,13 +420,13 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       if (!data.error) {
         const list = data.counters || [];
         syncState(list, data.configVersion);
-        notify.success('Đã xóa Counter.', { id: 'counters-sync' });
+        notify.success(t('Counter deleted.'), { id: 'counters-sync' });
       } else {
         notify.error(data.error, { id: 'counters-sync' });
       }
     } catch (err) {
       console.error('Error deleting counter:', err);
-      notify.error(err?.message || 'Không thể xóa Counter.', { id: 'counters-sync' });
+      notify.error(err?.message || t('Failed to delete counter.'), { id: 'counters-sync' });
     } finally {
       setLoading(false);
     }
@@ -448,7 +448,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       }
     } catch (err) {
       console.error('Error toggling counter:', err);
-      notify.error(err?.message || 'Không thể cập nhật trạng thái Counter.', { id: 'counters-sync' });
+      notify.error(err?.message || t('Failed to update counter status.'), { id: 'counters-sync' });
     }
   };
 
@@ -468,7 +468,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
             {t("Discord Live Stat Counters & Goal Milestones")}
           </div>
           <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '2px' }}>
-            Hiển thị thống kê Server dạng kênh Voice tự động cập nhật mỗi 30 phút (yêu cầu Bot có quyền Manage Channels).
+            {t("Displays live server stats as locked voice channels updated every 30 minutes (requires Manage Channels permission).")}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
@@ -480,7 +480,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
             style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: 'var(--space-1-5) var(--space-3)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
             <RefreshCw size={12} />
-            Refresh
+            {t("Refresh")}
           </button>
           <button
             type="button"
@@ -490,7 +490,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
             style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: 'var(--space-1-5) var(--space-3)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
             <RefreshCw size={12} />
-            {syncing ? 'Syncing...' : 'Sync Now'}
+            {syncing ? t('Syncing...') : t('Sync Now')}
           </button>
         </div>
       </div>
@@ -506,14 +506,14 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       }}>
         <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 'bold', fontSize: '12px', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
           <Plus size={14} />
-          {t("THÊM KÊNH COUNTER / GOAL MỚI")}
+          {t("ADD NEW COUNTER / GOAL CHANNEL")}
         </div>
 
         {/* Grid 2 Column: Counter Type & Channel Name Template */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-4)' }}>
           <div className="form-group" style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1-5)' }}>
             <label className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-2)', margin: 0 }}>
-              COUNTER TYPE
+              {t("COUNTER TYPE")}
             </label>
             <select
               className="form-input"
@@ -531,7 +531,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
               style={{ fontSize: '12px', height: '38px', padding: '0 12px' }}
             >
               {COUNTER_TYPES.map(ct => (
-                <option key={ct.value} value={ct.value}>{ct.label}</option>
+                <option key={ct.value} value={ct.value}>{t(ct.label)}</option>
               ))}
             </select>
           </div>
@@ -539,20 +539,20 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
           <div className="form-group" style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1-5)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', height: '16px' }}>
               <label className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-2)', margin: 0 }}>
-                CHANNEL NAME TEMPLATE
+                {t("CHANNEL NAME TEMPLATE")}
               </label>
               <div style={{ display: 'flex', gap: '4px' }}>
                 <span
                   onClick={() => insertTag('{count}')}
-                  title="Chèn thẻ {count}"
-                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--accent)', cursor: 'pointer', fontSize: '10px', padding: '1px 6px', fontFamily: 'var(--font-mono)', borderRadius: '2px' }}
+                  title={t("Insert {count} token")}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--accent)', cursor: 'pointer', fontSize: '10px', padding: '1px 6px', fontFamily: 'var(--font-mono)' }}
                 >
                   +{`{count}`}
                 </span>
                 <span
                   onClick={() => insertTag('{goal}')}
-                  title="Chèn thẻ {goal}"
-                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--amber)', cursor: 'pointer', fontSize: '10px', padding: '1px 6px', fontFamily: 'var(--font-mono)', borderRadius: '2px' }}
+                  title={t("Insert {goal} token")}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--accent)', cursor: 'pointer', fontSize: '10px', padding: '1px 6px', fontFamily: 'var(--font-mono)' }}
                 >
                   +{`{goal}`}
                 </span>
@@ -570,14 +570,14 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
 
         {['membersWithRole', 'membersWithoutRole'].includes(type) && (
           <div className="form-group" style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-1-5)' }}>
-            <label className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-2)', margin: 0 }}>TARGET ROLE</label>
+            <label className="form-label" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-2)', margin: 0 }}>{t("TARGET ROLE")}</label>
             <select
               className="form-input"
               value={roleId}
               onChange={e => setRoleId(e.target.value)}
               style={{ fontSize: '12px', height: '38px', padding: '0 12px' }}
             >
-              <option value="">-- Chọn Role --</option>
+              <option value="">{t("-- Select Role --")}</option>
               {roles.map(r => (
                 <option key={r.id} value={r.id}>{r.name}</option>
               ))}
@@ -608,11 +608,11 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
                 }}
                 style={{ width: '15px', height: '15px', accentColor: 'var(--accent)', cursor: 'pointer' }}
               />
-              <span>Is Goal Counter? (Theo dõi cột mốc tăng trưởng)</span>
+              <span>{t("Is Goal Counter? (Track growth milestones)")}</span>
             </label>
             {isGoal && (
-              <span style={{ fontSize: '10px', color: 'var(--amber)', fontFamily: 'var(--font-mono)' }}>
-                🎯 GOAL TRACKING ACTIVE
+              <span style={{ fontSize: '10px', color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                🎯 {t("GOAL TRACKING ACTIVE")}
               </span>
             )}
           </div>
@@ -620,7 +620,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
           {isGoal && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1-5)' }}>
               <label style={{ fontSize: '11px', color: 'var(--text-2)', fontFamily: 'var(--font-mono)' }}>
-                Goal Milestones (Phân cách bằng dấu phẩy):
+                {t("Goal Milestones (Comma separated)")}:
               </label>
               <input
                 className="form-input"
@@ -636,7 +636,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
         {/* Footer Action Bar */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 'var(--space-1)' }}>
           <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
-            💡 Kênh voice sẽ tự động khóa và cập nhật số liệu trên Discord Server.
+            💡 {t("Voice channel will auto-lock and keep live statistics updated on Discord.")}
           </div>
 
           <button
@@ -646,7 +646,7 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
             style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: 'var(--space-2) var(--space-4)', display: 'flex', alignItems: 'center', gap: '6px' }}
           >
             <Plus size={14} />
-            Add Counter Channel
+            {t("Add Counter Channel")}
           </button>
         </div>
       </form>
@@ -654,12 +654,12 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
       {/* Active Counters List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
         <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', fontWeight: 'bold' }}>
-          ACTIVE COUNTERS ({counters.length}):
+          {t("ACTIVE COUNTERS")} ({counters.length}):
         </div>
 
         {counters.length === 0 ? (
           <div style={{ padding: 'var(--space-4)', background: 'var(--surface-1)', border: '1px dashed var(--border)', textAlign: 'center', color: 'var(--text-3)', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>
-            Chưa có kênh Counter nào. Hãy tạo mới bằng form ở trên.
+            {t("No counter channels configured yet. Create one using the form above.")}
           </div>
         ) : (
           counters.map((c, i) => {
@@ -679,34 +679,34 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
                       🔊 {c.evaluatedName || c.channelNameTemplate}
                     </span>
                     {c.isGoal && (
-                      <span style={{ background: 'rgba(255, 170, 0, 0.15)', color: 'var(--amber)', fontSize: '10px', padding: '1px 6px', borderRadius: '3px' }}>
-                        GOAL MILESTONE
+                      <span style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent-border)', color: 'var(--accent)', fontSize: '10px', padding: '1px 6px' }}>
+                        {t("GOAL MILESTONE")}
                       </span>
                     )}
                   </div>
 
                   <div style={{ fontSize: '11px', color: 'var(--text-3)', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                    <span>Type: <code>{c.type}</code></span>
-                    <span>Template: <code>{c.channelNameTemplate}</code></span>
+                    <span>{t("Type")}: <code>{c.type}</code></span>
+                    <span>{t("Template")}: <code>{c.channelNameTemplate}</code></span>
                     {c.formattedCount !== undefined && (
                       <span style={{ color: 'var(--accent)' }}>
-                        Current: <strong>{c.formattedCount}</strong>
+                        {t("Current")}: <strong>{c.formattedCount}</strong>
                       </span>
                     )}
                     {c.isGoal && c.formattedGoal && (
-                      <span style={{ color: 'var(--amber)' }}>
-                        Target Goal: <strong>{c.formattedGoal}</strong>
+                      <span style={{ color: 'var(--accent)' }}>
+                        {t("Target Goal")}: <strong>{c.formattedGoal}</strong>
                       </span>
                     )}
                     <span>
-                      Status:{' '}
+                      {t("Status")}:{' '}
                       {c.enabled === false
-                        ? '⏸️ Disabled'
+                        ? t('Disabled')
                         : c.channelExists
-                          ? '🟢 Connected'
+                          ? t('● Connected')
                           : c.lastSyncError
-                            ? `🔴 Sync Error: ${c.lastSyncError}`
-                            : '🟡 Pending Sync'}
+                            ? `${t('✖ Sync Error')}: ${c.lastSyncError}`
+                            : t('○ Pending Sync')}
                     </span>
                   </div>
                 </div>

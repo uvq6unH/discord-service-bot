@@ -85,7 +85,7 @@ export default function RiotServicesPage() {
                 <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                   {t("Riot API Token (LoL)")}
                   {isRiotConfigured && (
-                    <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: 'var(--space-half) var(--space-1-5)', backgroundColor: 'var(--green-dim)', color: 'var(--green)', border: '1px solid var(--green)' }}>
+                    <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: 'var(--space-half) var(--space-1-5)', backgroundColor: 'var(--accent-dim)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>
                       {t("CONFIGURED")}
                     </span>
                   )}
@@ -104,7 +104,7 @@ export default function RiotServicesPage() {
                 <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                   {t("TFT API Token (Optional)")}
                   {isTftConfigured && (
-                    <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: 'var(--space-half) var(--space-1-5)', backgroundColor: 'var(--green-dim)', color: 'var(--green)', border: '1px solid var(--green)' }}>
+                    <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: 'var(--space-half) var(--space-1-5)', backgroundColor: 'var(--accent-dim)', color: 'var(--accent)', border: '1px solid var(--accent-border)' }}>
                       {t("CONFIGURED")}
                     </span>
                   )}
@@ -240,7 +240,7 @@ export default function RiotServicesPage() {
                 <div>
                   <div className="form-group" style={{ margin: 0 }}>
                     <label className="form-label" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-                      {t("Failure (Bỏ cuộc)")}
+                      {t("Failure (Give up)")}
                     </label>
                     <input
                       type="number"

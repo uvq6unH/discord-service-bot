@@ -31,7 +31,7 @@ export default function MembersPage() {
     search,
     handleSearch
   } = useMembers(selectedGuild?.id);
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
@@ -123,7 +123,7 @@ export default function MembersPage() {
                       </span>
                     </div>
                     <span style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-3)' }}>
-                      {member.joinedAt ? new Date(member.joinedAt).toLocaleDateString('vi-VN') : '—'}
+                      {member.joinedAt ? new Date(member.joinedAt).toLocaleDateString(language === 'vi' ? 'vi-VN' : 'en-US') : '—'}
                     </span>
                   </div>
                 ))}
