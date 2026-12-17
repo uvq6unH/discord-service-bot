@@ -1,4 +1,4 @@
-import React, { createContext, useState, useContext } from 'react';
+import React, { createContext, useState, useContext, useEffect } from 'react';
 import { translations } from '../i18n/translations.js';
 
 const LanguageContext = createContext(null);
@@ -7,6 +7,12 @@ export function LanguageProvider({ children }) {
   const [language, setLanguageState] = useState(
     (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' ? localStorage.getItem('lang') : null) || 'en'
   );
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = language;
+    }
+  }, [language]);
 
   const setLanguage = (lang) => {
     if (lang === 'en' || lang === 'vi') {

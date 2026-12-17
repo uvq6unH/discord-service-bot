@@ -326,7 +326,7 @@ export default function LandingPage() {
                       onClick={() => setActivePreview(domain.id)}
                       className={`landing-tab ${isActive ? 'landing-tab--active' : ''}`}
                     >
-                      <span>{domain.code}</span>
+                      <span className="landing-tab__code">{domain.code}</span>
                       <span>{t(domain.tabLabel)}</span>
                     </button>
                   );
@@ -337,7 +337,7 @@ export default function LandingPage() {
             <div className="landing-console__body">
               <div className="landing-console__head">
                 <div>
-                  <div style={{ fontFamily: 'var(--font-display)', fontSize: '24px', letterSpacing: '0.05em', lineHeight: 1.05 }}>
+                  <div style={{ fontFamily: 'var(--font-display)', fontSize: '24px', letterSpacing: '0.04em', lineHeight: 1.15, fontWeight: 700 }}>
                     {t(currentPreview.title)}
                   </div>
                   <p style={{ fontSize: '12px', color: 'var(--text-2)', marginTop: '6px', lineHeight: 1.5 }}>

@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Be+Vietnam+Pro:wght@400;500;600;700&family=Bebas+Neue&family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap');
 @import "tailwindcss";
 
 /* ── Custom Properties mapping from tokens ────────────────────────────────── */
@@ -64,6 +64,12 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
+}
+
+/* Native Vietnamese font overrides so diacritics never trigger mixed fallback glyphs */
+html[lang='vi'] {
+  --font-display: 'Barlow Condensed', 'Be Vietnam Pro', system-ui, sans-serif;
+  --font-body: 'Be Vietnam Pro', 'IBM Plex Sans', system-ui, sans-serif;
 }
 
 html[data-theme='light'] {
@@ -1345,6 +1351,7 @@ html[data-theme='light'] .landing-root {
   font-weight: 700;
   color: var(--text-1);
   letter-spacing: 0.04em;
+  line-height: 1.35;
 }
 
 /* Interactive Mission Control Console Card */
@@ -1398,7 +1405,7 @@ html[data-theme='light'] .landing-console {
 }
 
 .landing-tab {
-  padding: 10px 8px;
+  padding: 9px 6px;
   border: none;
   border-right: 1px solid var(--border);
   border-bottom: 2px solid transparent;
@@ -1407,14 +1414,22 @@ html[data-theme='light'] .landing-console {
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 2px;
   transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.landing-tab__code {
+  font-size: 9px;
+  opacity: 0.7;
+  line-height: 1;
 }
 
 .landing-tab:last-child {
@@ -1491,6 +1506,7 @@ html[data-theme='light'] .landing-console {
   color: var(--text-1);
   font-weight: 600;
   text-align: right;
+  line-height: 1.35;
 }
 
 .landing-cmd-row {
@@ -1663,4 +1679,26 @@ html[data-theme='light'] .landing-console {
   .landing-console {
     animation: none;
   }
+}
+
+/* Vietnamese display typography spacing so stacked accents stay crisp and balanced */
+html[lang='vi'] .landing-headline {
+  font-size: clamp(34px, 4.3vw, 58px);
+  line-height: 1.12;
+  letter-spacing: 0.015em;
+  font-weight: 700;
+}
+
+html[lang='vi'] .panel__title,
+html[lang='vi'] .landing-cell__title,
+html[lang='vi'] .landing-brand__title {
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: 0.025em;
+}
+
+html[lang='vi'] .workspace__title {
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
 }
