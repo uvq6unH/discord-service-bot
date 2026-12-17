@@ -359,13 +359,13 @@ export function registerSystemRoutes(app, deps) {
         return res.status(400).json({ error: 'Invalid parameters: text and type are required strings.' });
       }
 
-      const cleanText = text.trim().slice(0, 100);
+      const cleanText = text.trim().slice(0, 128);
       const cleanType = type.trim().toUpperCase();
       const cleanStreamUrl = typeof streamUrl === 'string' ? streamUrl.trim().slice(0, 200) : '';
 
-      const validTypes = ['PLAYING', 'STREAMING', 'LISTENING', 'WATCHING', 'COMPETING'];
+      const validTypes = ['PLAYING', 'STREAMING', 'LISTENING', 'WATCHING', 'COMPETING', 'CUSTOM'];
       if (!validTypes.includes(cleanType)) {
-        return res.status(400).json({ error: 'Invalid activity type. Supported types: PLAYING, STREAMING, LISTENING, WATCHING, COMPETING.' });
+        return res.status(400).json({ error: 'Invalid activity type. Supported types: PLAYING, STREAMING, LISTENING, WATCHING, COMPETING, CUSTOM.' });
       }
       if (cleanStreamUrl && !isValidHttpUrl(cleanStreamUrl)) {
         return res.status(400).json({ error: 'streamUrl must be a valid http/https URL.' });

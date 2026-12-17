@@ -984,13 +984,22 @@ function _updatePresence(client) {
     else if (rawType === 'LISTENING') activityType = ActivityType.Listening;
     else if (rawType === 'WATCHING') activityType = ActivityType.Watching;
     else if (rawType === 'COMPETING') activityType = ActivityType.Competing;
+    else if (rawType === 'CUSTOM') activityType = ActivityType.Custom;
+
+    const activity = rawType === 'CUSTOM'
+      ? {
+          name: statusText,
+          state: statusText,
+          type: ActivityType.Custom,
+        }
+      : {
+          name: statusText,
+          type: activityType,
+          url: rawType === 'STREAMING' ? (process.env.BOT_STATUS_STREAM_URL || 'https://www.twitch.tv/discord') : undefined,
+        };
 
     client.user.setPresence({
-      activities: [{
-        name: statusText,
-        type: activityType,
-        url: rawType === 'STREAMING' ? (process.env.BOT_STATUS_STREAM_URL || 'https://www.twitch.tv/discord') : undefined
-      }],
+      activities: [activity],
       status: 'online'
     });
     console.log(`[bot] Presence updated: ${rawType} "${statusText}"`);

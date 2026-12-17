@@ -995,7 +995,9 @@ export const translations = {
     "COMMAND ENDPOINTS": "COMMAND ENDPOINTS",
     "Zero password stored — official Discord OAuth2": "Zero password stored — official Discord OAuth2",
     "SYSTEM CAPABILITIES": "SYSTEM CAPABILITIES",
-    "Click any module to preview its live accent theme": "Click any module to preview its live accent theme"
+    "Click any module to preview its live accent theme": "Click any module to preview its live accent theme",
+    "CUSTOM": "CUSTOM (NO PREFIX)",
+    "Custom Status displays text & Unicode emojis directly without a Playing/Watching prefix.": "Custom Status displays text & Unicode emojis directly without a Playing/Watching prefix."
   },
   vi: {
     // Navigation & AppShell
@@ -1993,6 +1995,8 @@ export const translations = {
     "COMMAND ENDPOINTS": "LỆNH NỔI BẬT",
     "Zero password stored — official Discord OAuth2": "Không lưu mật khẩu — xác thực Discord OAuth2 chính thức",
     "SYSTEM CAPABILITIES": "NĂNG LỰC HỆ THỐNG",
-    "Click any module to preview its live accent theme": "Nhấn vào từng phân hệ để xem trước màu chủ đạo trực tiếp"
+    "Click any module to preview its live accent theme": "Nhấn vào từng phân hệ để xem trước màu chủ đạo trực tiếp",
+    "CUSTOM": "TÙY CHỈNH (KHÔNG TIỀN TỐ)",
+    "Custom Status displays text & Unicode emojis directly without a Playing/Watching prefix.": "Trạng thái tùy chỉnh hiển thị chữ và emoji Unicode trực tiếp, không hiện tiền tố Playing/Watching."
   }
 };

@@ -262,6 +262,16 @@ describe('Phase 4 Coverage Expansion (P2-5, P3-1, P3-2)', () => {
         body: JSON.stringify({ text: 'Monitoring', type: 'WATCHING' })
       });
       expect(presenceRes.status).toBe(200);
+
+      // CUSTOM ActivityType.Custom with Unicode emoji is accepted and stored
+      const customPresenceRes = await fetch(`${baseUrl}/api/system/presence`, {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+        body: JSON.stringify({ text: '✨ Drowning in Her Eyes.', type: 'CUSTOM', streamUrl: '' })
+      });
+      expect(customPresenceRes.status).toBe(200);
+      expect(redis.store.get('config:global:bot_status_type')).toBe('CUSTOM');
+      expect(redis.store.get('config:global:bot_status_text')).toBe('✨ Drowning in Her Eyes.');
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

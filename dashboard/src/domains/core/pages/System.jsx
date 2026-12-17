@@ -328,14 +328,19 @@ export default function SystemPage() {
                     type="text"
                     value={presenceText}
                     onChange={(e) => setPresenceText(e.target.value)}
-                    placeholder="/help | {guilds} servers"
+                    placeholder={presenceType === 'CUSTOM' ? '✨ Drowning in Her Eyes.' : '/help | {guilds} servers'}
                     required
-                    maxLength={100}
+                    maxLength={128}
                     style={{ width: '100%', padding: 'var(--space-3)', background: 'var(--surface-1)', border: '1px solid var(--border)', color: 'var(--text-1)', outline: 'none', fontFamily: 'var(--font-mono)', borderRadius: 'var(--r2)' }}
                   />
                   <span style={{ fontSize: '11px', color: 'var(--text-3)', display: 'block', marginTop: 'var(--space-2)' }}>
                     {t("Supports dynamic placeholders: {guilds} (servers), {users} (members), {ping} (latency), {uptime} (uptime), {prefix} (prefix).")}
                   </span>
+                  {presenceType === 'CUSTOM' && (
+                    <span style={{ fontSize: '11px', color: 'var(--accent)', fontFamily: 'var(--font-mono)', display: 'block', marginTop: 'var(--space-1)' }}>
+                      {t("Custom Status displays text & Unicode emojis directly without a Playing/Watching prefix.")}
+                    </span>
+                  )}
                 </div>
 
                 <div className="col-span-3">
@@ -352,6 +357,7 @@ export default function SystemPage() {
                     <option value="LISTENING">{t("LISTENING")}</option>
                     <option value="STREAMING">{t("STREAMING")}</option>
                     <option value="COMPETING">{t("COMPETING")}</option>
+                    <option value="CUSTOM">{t("CUSTOM")}</option>
                   </select>
                 </div>
 

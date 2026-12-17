@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { Events, PermissionFlagsBits, ChannelType } from 'discord.js';
+import { Events, PermissionFlagsBits, ChannelType, ActivityType } from 'discord.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -421,6 +421,10 @@ describe('Coverage Safety Net — src/bot.js & src/bot/lolQuiz.js', () => {
       });
 
       // Pre-seed IPC jobs BEFORE ClientReady fires so eventQueueWorker processes them
+      const prevStatusText = process.env.BOT_STATUS_TEXT;
+      const prevStatusType = process.env.BOT_STATUS_TYPE;
+      await redis.set('config:global:bot_status_text', '✨ Drowning in Her Eyes. ({guilds})');
+      await redis.set('config:global:bot_status_type', 'CUSTOM');
       await redis.rpush('event_queue', JSON.stringify({ type: 'sync_commands', guildId: guild.id }));
       await redis.rpush('event_queue', JSON.stringify({ type: 'refresh_guild', guildId: guild.id }));
       await redis.rpush('event_queue', JSON.stringify({ type: 'purge_sessions' }));
@@ -430,8 +434,24 @@ describe('Coverage Safety Net — src/bot.js & src/bot/lolQuiz.js', () => {
       await redis.rpush('event_queue', JSON.stringify({ type: 'post_selfrole_panel', guildId: guild.id, panelId: 'p1' }));
 
       // Fire ClientReady and let async initialization + first batch of event_queue drain
-      client.emit(Events.ClientReady, client);
-      await new Promise((r) => setTimeout(r, 80));
+      try {
+        client.emit(Events.ClientReady, client);
+        await new Promise((r) => setTimeout(r, 80));
+
+        expect(client.user.setPresence).toHaveBeenCalledWith({
+          activities: [{
+            name: '✨ Drowning in Her Eyes. (1)',
+            state: '✨ Drowning in Her Eyes. (1)',
+            type: ActivityType.Custom,
+          }],
+          status: 'online',
+        });
+      } finally {
+        if (prevStatusText === undefined) delete process.env.BOT_STATUS_TEXT;
+        else process.env.BOT_STATUS_TEXT = prevStatusText;
+        if (prevStatusType === undefined) delete process.env.BOT_STATUS_TYPE;
+        else process.env.BOT_STATUS_TYPE = prevStatusType;
+      }
 
       expect(client.application.commands.set).toHaveBeenCalled();
       expect(redis.store.has('heartbeat:bot')).toBe(true);
