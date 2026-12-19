@@ -266,6 +266,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
   }));
 
   app.use('/api/guilds/:guildId/reminder-images', express.json({ limit: '512kb' }));
+  app.use('/api/system/bot-profile', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '128kb' }));
   const writeRateLimit = createRateLimiter({
     windowMs: 60_000,

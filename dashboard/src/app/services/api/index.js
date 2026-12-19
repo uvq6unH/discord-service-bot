@@ -181,6 +181,14 @@ export const api = {
       method: 'POST',
       body: payload
     }).then(r => r.json()),
+  botProfilePresets: () => apiFetch('/api/system/bot-profile/presets').then(r => r.json()),
+  updateBotProfile: (payload) =>
+    apiFetch('/api/system/bot-profile', {
+      method: 'POST',
+      body: payload
+    }).then(r => r.json()),
+  botProfileJob: (jobId) =>
+    apiFetch(`/api/system/bot-profile/jobs/${encodeURIComponent(jobId)}`).then(r => r.json()),
   postSelfRolePanel: (guildId, panelId) =>
     apiFetch(`/api/config/post-selfrole-panel?guildId=${encodeURIComponent(guildId)}`, {
       method: 'POST',

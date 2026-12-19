@@ -6,5 +6,14 @@ export const systemRepository = {
   },
   updateBotPresence: async (payload) => {
     return api.updatePresence(payload);
+  },
+  getBotProfilePresets: async () => {
+    return api.botProfilePresets();
+  },
+  updateBotProfile: async (payload) => {
+    return api.updateBotProfile(payload);
+  },
+  getBotProfileJob: async (jobId) => {
+    return api.botProfileJob(jobId);
   }
 };

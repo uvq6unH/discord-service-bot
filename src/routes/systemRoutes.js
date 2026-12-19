@@ -1,7 +1,18 @@
 /**
  * systemRoutes.js — Bot/Dashboard health telemetry, Upstash/UptimeRobot metrics,
- * global bot presence controls, live log streaming (SSE), and keepalive status.
+ * global bot presence controls, bot profile branding controls, live log streaming (SSE), and keepalive status.
  */
+
+import crypto from 'node:crypto';
+import {
+  BOT_PROFILE_PRESETS,
+  BOT_PROFILE_MAX_IMAGE_BYTES,
+  getPublicBotProfilePresets,
+  validateBotProfileImageDataUri,
+} from '../bot/botProfile.js';
+
+const SNOWFLAKE_RE = /^\d{17,20}$/;
+const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 
 export function registerSystemRoutes(app, deps) {
   const {
@@ -401,6 +412,170 @@ export function registerSystemRoutes(app, deps) {
       res.json({ success: true, queued });
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/system/bot-profile/presets', auth.requireAuth, auth.requireBotAdmin, readRateLimit, async (_req, res) => {
+    res.json({ presets: getPublicBotProfilePresets() });
+  });
+
+  app.post('/api/system/bot-profile', auth.requireAuth, auth.requireBotAdmin, writeRateLimit, async (req, res) => {
+    try {
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Request body must be a JSON object.' });
+      }
+      const {
+        scope,
+        guildId,
+        presetId,
+        usePresetAvatar,
+        usePresetBanner,
+        clearAvatar,
+        clearBanner,
+        avatarDataUri,
+        bannerDataUri,
+        bio,
+        nick,
+      } = req.body;
+
+      if (scope !== 'global' && scope !== 'guild') {
+        return res.status(400).json({ error: 'Invalid scope. Supported scopes: global, guild.' });
+      }
+
+      const cleanGuildId = scope === 'guild' ? String(guildId || '').trim() : null;
+      if (scope === 'guild' && !SNOWFLAKE_RE.test(cleanGuildId)) {
+        return res.status(400).json({ error: 'Valid Discord guildId is required when scope is guild.' });
+      }
+
+      let cleanPresetId = null;
+      if (presetId !== undefined && presetId !== null && presetId !== '') {
+        if (typeof presetId !== 'string' || !BOT_PROFILE_PRESETS[presetId.trim()]) {
+          return res.status(400).json({ error: 'Unknown bot profile preset.' });
+        }
+        cleanPresetId = presetId.trim();
+      }
+
+      let cleanAvatarDataUri;
+      if (avatarDataUri !== undefined && avatarDataUri !== null && avatarDataUri !== '') {
+        const check = validateBotProfileImageDataUri(avatarDataUri, BOT_PROFILE_MAX_IMAGE_BYTES);
+        if (!check.valid) return res.status(400).json({ error: `Avatar: ${check.error}` });
+        cleanAvatarDataUri = check.dataUri;
+      }
+
+      let cleanBannerDataUri;
+      if (bannerDataUri !== undefined && bannerDataUri !== null && bannerDataUri !== '') {
+        const check = validateBotProfileImageDataUri(bannerDataUri, BOT_PROFILE_MAX_IMAGE_BYTES);
+        if (!check.valid) return res.status(400).json({ error: `Banner: ${check.error}` });
+        cleanBannerDataUri = check.dataUri;
+      }
+
+      let cleanBio;
+      if (bio !== undefined && bio !== null) {
+        if (typeof bio !== 'string') {
+          return res.status(400).json({ error: 'bio must be a string.' });
+        }
+        cleanBio = bio.trim().slice(0, scope === 'global' ? 400 : 190);
+      }
+
+      let cleanNick;
+      if (nick !== undefined) {
+        if (scope !== 'guild') {
+          return res.status(400).json({ error: 'nick is only supported when scope is guild.' });
+        }
+        if (nick === null) {
+          cleanNick = null;
+        } else if (typeof nick === 'string') {
+          cleanNick = nick.trim().slice(0, 32);
+        } else {
+          return res.status(400).json({ error: 'nick must be a string or null.' });
+        }
+      }
+
+      const willUsePresetAvatar = Boolean(cleanPresetId && usePresetAvatar !== false);
+      const willUsePresetBanner = Boolean(cleanPresetId && usePresetBanner !== false);
+      const hasChange = Boolean(
+        clearAvatar
+        || clearBanner
+        || cleanAvatarDataUri
+        || cleanBannerDataUri
+        || willUsePresetAvatar
+        || willUsePresetBanner
+        || cleanBio !== undefined
+        || cleanNick !== undefined
+      );
+      if (!hasChange) {
+        return res.status(400).json({ error: 'No profile changes specified.' });
+      }
+
+      if (!redis) {
+        return res.status(503).json({ error: 'Redis is required for Split-Mode bot profile updates.' });
+      }
+
+      const jobId = crypto.randomUUID();
+      const jobPayload = {
+        scope,
+        ...(cleanGuildId ? { guildId: cleanGuildId } : {}),
+        ...(cleanPresetId ? { presetId: cleanPresetId } : {}),
+        usePresetAvatar: usePresetAvatar !== false,
+        usePresetBanner: usePresetBanner !== false,
+        ...(clearAvatar ? { clearAvatar: true } : {}),
+        ...(clearBanner ? { clearBanner: true } : {}),
+        ...(cleanAvatarDataUri ? { avatarDataUri: cleanAvatarDataUri } : {}),
+        ...(cleanBannerDataUri ? { bannerDataUri: cleanBannerDataUri } : {}),
+        ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+        ...(cleanNick !== undefined ? { nick: cleanNick } : {}),
+      };
+
+      await redis.set(`bot_profile_job:${jobId}`, JSON.stringify(jobPayload), 'EX', 120);
+      await pushEventQueue(redis, {
+        type: 'update_bot_profile',
+        jobId,
+        requestedAt: new Date().toISOString(),
+      });
+
+      await addAuditLog(redis, cleanGuildId || 'system', {
+        ...getAuditActor(req),
+        action: 'UPDATE_BOT_PROFILE',
+        details: {
+          scope,
+          guildId: cleanGuildId,
+          presetId: cleanPresetId,
+          hasAvatar: Boolean(cleanAvatarDataUri || willUsePresetAvatar),
+          hasBanner: Boolean(cleanBannerDataUri || willUsePresetBanner),
+          clearAvatar: Boolean(clearAvatar),
+          clearBanner: Boolean(clearBanner),
+          hasBio: cleanBio !== undefined,
+          hasNick: cleanNick !== undefined,
+          jobId,
+        },
+      });
+
+      res.status(202).json({ success: true, queued: true, jobId });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/system/bot-profile/jobs/:jobId', auth.requireAuth, auth.requireBotAdmin, readRateLimit, async (req, res) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      if (!JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ error: 'Invalid jobId.' });
+      }
+      if (!redis) {
+        return res.status(503).json({ error: 'Redis is unavailable.' });
+      }
+      const raw = await redis.get(`bot_profile_result:${jobId}`);
+      if (!raw) {
+        return res.json({ status: 'pending' });
+      }
+      const parsed = safeJsonParse(raw, null);
+      if (!parsed || typeof parsed !== 'object') {
+        return res.json({ status: 'pending' });
+      }
+      return res.json(parsed);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
     }
   });
 

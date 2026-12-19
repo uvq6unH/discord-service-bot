@@ -3,9 +3,11 @@
  *
  * Processes jobs dispatched by the Dashboard backend:
  *   sync_commands, sync_counters, create_counter_channels, delete_counter_channel,
- *   refresh_guild, purge_sessions, update_presence, esports_test_notify,
- *   post_selfrole_panel, setup_temp_vc, reset_temp_vc.
+ *   refresh_guild, purge_sessions, update_presence, update_bot_profile,
+ *   esports_test_notify, post_selfrole_panel, setup_temp_vc, reset_temp_vc.
  */
+
+import { applyBotProfileUpdate } from './botProfile.js';
 
 export function startEventQueueWorker(client, configStore, redis, deps = {}) {
   if (!redis) return null;
@@ -96,6 +98,25 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
       if (dbType !== null) process.env.BOT_STATUS_TYPE = dbType;
       if (dbStreamUrl !== null) process.env.BOT_STATUS_STREAM_URL = dbStreamUrl;
       updatePresence?.(client);
+    } else if (type === 'update_bot_profile') {
+      const jobId = String(job.jobId || '').trim();
+      if (!jobId) return;
+      const jobKey = `bot_profile_job:${jobId}`;
+      const resultKey = `bot_profile_result:${jobId}`;
+      try {
+        const rawPayload = await redis.get(jobKey);
+        await redis.del(jobKey).catch(() => null);
+        if (!rawPayload) {
+          throw new Error('Bot profile job payload expired or missing.');
+        }
+        const payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+        const result = await applyBotProfileUpdate(client, payload);
+        await redis.set(resultKey, JSON.stringify({ status: 'ok', ...result }), 'EX', 120);
+        console.log(`[event-queue] Bot profile updated (${result.scope}${result.guildId ? `:${result.guildId}` : ''}): ${result.appliedFields.join(', ')}`);
+      } catch (err) {
+        console.error('[event-queue] Bot profile update failed:', err.message);
+        await redis.set(resultKey, JSON.stringify({ status: 'error', error: err.message }), 'EX', 120).catch(() => null);
+      }
     } else if (type === 'esports_test_notify') {
       if (!guildId || !job.channelId) return;
       const guild = client.guilds.cache.get(guildId) || await client.guilds.fetch(guildId).catch(() => null);
