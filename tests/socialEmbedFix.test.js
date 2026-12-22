@@ -389,6 +389,68 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
       expect(suppressEmbeds).not.toHaveBeenCalled();
     });
 
+    it('accepts proxy when video CDN HEAD returns 503 or 403', async () => {
+      const fetchMock = vi.fn(async (url, opts = {}) => {
+        if (url.startsWith('https://tiktokez.com/') && opts.method !== 'HEAD') {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => [
+              '<meta property="og:title" content="ChangDory"/>',
+              '<meta property="og:video" content="https://cdn.tiktok.example/video.mp4"/>',
+            ].join(''),
+          };
+        }
+        if (url === 'https://cdn.tiktok.example/video.mp4' && opts.method === 'HEAD') {
+          return { ok: false, status: 503, headers: { get: () => null } };
+        }
+        return { ok: false, status: 404, text: async () => '' };
+      });
+
+      const send = vi.fn(async () => ({}));
+      const suppressEmbeds = vi.fn(async () => undefined);
+      const sent = await handleSocialEmbedFix(
+        {
+          content: 'https://www.tiktok.com/@dorychang_03/video/7713937976568450325',
+          author: { id: 'u_tt' },
+          channel: { id: 'c_tt', send },
+          suppressEmbeds,
+        },
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: true, platforms: { tiktok: true }, ignoredChannelIds: [] } },
+        { fetchImpl: fetchMock }
+      );
+
+      expect(sent).toBe(true);
+      expect(send.mock.calls[0][0].content).toBe('-# [TikTok](https://tiktokez.com/@dorychang_03/video/7713937976568450325)');
+      expect(suppressEmbeds).toHaveBeenCalledWith(true);
+    });
+
+    it('falls back to best-effort inline embed when all proxies fail with transient errors', async () => {
+      const fetchMock = vi.fn(async (url) => {
+        if (url.startsWith('https://fixupx.com')) {
+          throw new Error('AbortError: timeout');
+        }
+        return { ok: false, status: 503, text: async () => 'Service Unavailable' };
+      });
+
+      const send = vi.fn(async () => ({}));
+      const suppressEmbeds = vi.fn(async () => undefined);
+      const sent = await handleSocialEmbedFix(
+        {
+          content: 'https://x.com/faker/status/888888',
+          author: { id: 'u_x' },
+          channel: { id: 'c_x', send },
+          suppressEmbeds,
+        },
+        { socialEmbedFix: { enabled: true, suppressOriginalEmbed: true, platforms: { twitter: true }, ignoredChannelIds: [] } },
+        { fetchImpl: fetchMock }
+      );
+
+      expect(sent).toBe(true);
+      expect(send.mock.calls[0][0].content).toBe('-# [X / Twitter](https://fixupx.com/faker/status/888888)');
+      expect(suppressEmbeds).toHaveBeenCalledWith(true);
+    });
+
     it('skips when disabled or channel/parent thread is ignored', async () => {
       const reply = vi.fn();
       const cfgDisabled = { socialEmbedFix: { enabled: false } };

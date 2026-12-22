@@ -31,6 +31,7 @@ export const DISCOVERY_COOLDOWN_MS = 60_000;
 export const FORCE_DISCOVERY_FLOOR_MS = 15_000;
 export const MAX_DISCOVERY_BACKOFF_MS = 10 * 60_000;
 export const ERROR_DECAY_MS = 10 * 60_000;
+export const CONNECTING_GRACE_MS = 15_000;
 
 const TWO_LEVEL_PUBLIC_SUFFIXES = new Set(['co', 'com', 'net', 'org', 'my', 'eu', 'gov', 'edu']);
 
@@ -42,8 +43,42 @@ let _discoveryInFlight = null;
 let _lastDiscoveryAt = 0;
 let _consecutiveDiscoveryFailures = 0;
 
-/** @type {Map<string, { isPrivate: boolean, score: number, host: string, port: number, secure: boolean, providerKey: string, trackErrors: number, lastErrorAt: number }>} */
+/** @type {Map<string, { isPrivate: boolean, score: number, host: string, port: number, secure: boolean, providerKey: string, trackErrors: number, lastErrorAt: number, createdAt?: number }>} */
 const _nodeMeta = new Map();
+
+function attachSocketErrorNoop(sock) {
+  if (sock && typeof sock.on === 'function') {
+    sock.on('error', () => {});
+  }
+}
+
+export function safeDeletePublicNode(nodeManager, node) {
+  const id = getNodeId(node);
+  const sock = node?.socket;
+  try {
+    nodeManager?.deleteNode?.(id, true);
+  } catch {
+    // ignore if player move not needed or already removed
+  } finally {
+    // lavalink-client removes all listeners right after socket.close(); re-attach a no-op
+    // error handler so ws's deferred "closed before connection established" event cannot crash Node.
+    attachSocketErrorNoop(sock);
+  }
+}
+
+function wrapNodeDestroyWithSocketGuard(node) {
+  if (!node || typeof node.destroy !== 'function' || node._wsDestroyGuarded) return;
+  const originalDestroy = node.destroy.bind(node);
+  node.destroy = (...args) => {
+    const sock = node.socket;
+    try {
+      return originalDestroy(...args);
+    } finally {
+      attachSocketErrorNoop(sock);
+    }
+  };
+  node._wsDestroyGuarded = true;
+}
 
 // ── Mode & Validation Helpers ─────────────────────────────────────────────────
 
@@ -464,15 +499,19 @@ export async function ensureLavalinkNodes({
     }
     _lastDiscoveryAt = now;
 
-    // Prune dead public nodes before adding fresh replacements
+    // Prune dead public nodes before adding fresh replacements.
+    // Skip freshly-created nodes still mid-handshake (readyState === 0 / CONNECTING).
     for (const node of [..._manager.nodeManager.nodes.values()]) {
       const id = getNodeId(node);
       if (!node?.connected && id.startsWith('pub:')) {
-        try {
-          _manager.nodeManager.deleteNode?.(id, true);
-        } catch {
-          // ignore if player move not needed or already removed
-        }
+        const meta = _nodeMeta.get(id);
+        const isFreshlyConnecting =
+          node?.socket?.readyState === 0 &&
+          meta?.createdAt != null &&
+          now - meta.createdAt < CONNECTING_GRACE_MS;
+        if (isFreshlyConnecting) continue;
+
+        safeDeletePublicNode(_manager.nodeManager, node);
         _nodeMeta.delete(id);
       }
     }
@@ -523,6 +562,7 @@ export async function ensureLavalinkNodes({
         providerKey: cand.providerKey,
         trackErrors: 0,
         lastErrorAt: 0,
+        createdAt: Date.now(),
       });
 
       try {
@@ -535,6 +575,7 @@ export async function ensureLavalinkNodes({
           retryAmount: 2,
           retryDelay: 10_000,
         });
+        wrapNodeDestroyWithSocketGuard(created);
         console.log(
           `[lavalink] 🌐 Selected public node "${cand.id}" (latency=${cand.latencyMs}ms, yt=${cand.ytOk}, sc=${cand.scOk}, score=${cand.score})`
         );

@@ -318,4 +318,80 @@ describe('Hybrid Lavalink v4 Auto-Discovery & Self-Healing', () => {
     }));
     expect(player.play).toHaveBeenCalled();
   });
+
+  it('swallows deferred WebSocket close-before-open error when pruning a dead public node', async () => {
+    const fakeSocket = new EventEmitter();
+    fakeSocket.readyState = 0;
+    fakeSocket.close = vi.fn(() => {
+      process.nextTick(() => {
+        fakeSocket.emit('error', new Error('WebSocket was closed before the connection was established'));
+      });
+    });
+
+    const nm = new EventEmitter();
+    const stalePub = {
+      id: 'pub:stale.example:443:tls',
+      options: { id: 'pub:stale.example:443:tls', host: 'stale.example', port: 443, secure: true },
+      connected: false,
+      socket: fakeSocket,
+    };
+    nm.nodes = new Map([[stalePub.id, stalePub]]);
+    nm.deleteNode = vi.fn((id) => {
+      const target = nm.nodes.get(id);
+      target?.socket?.close(1000, 'Node-Destroy');
+      target?.socket?.removeAllListeners();
+      nm.nodes.delete(id);
+    });
+    nm.createNode = vi.fn(() => ({ id: 'pub:new', connected: false, connect: vi.fn(async () => null) }));
+
+    const mgr = { nodeManager: nm, initiated: false };
+    _setLavalinkManagerForTest(mgr, [
+      [stalePub.id, { isPrivate: false, score: 50, host: 'stale.example', port: 443, secure: true, createdAt: Date.now() - 30_000 }],
+    ]);
+
+    const uncaughtSpy = vi.fn();
+    process.once('uncaughtException', uncaughtSpy);
+    try {
+      await ensureLavalinkNodes({
+        env: { LAVALINK_DIRECTORY_URLS: 'https://dir.test/All' },
+        fetchImpl: vi.fn(async () => makeJsonRes([])),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('uncaughtException', uncaughtSpy);
+    }
+
+    expect(nm.deleteNode).toHaveBeenCalledWith(stalePub.id, true);
+    expect(fakeSocket.close).toHaveBeenCalledTimes(1);
+    expect(uncaughtSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips pruning freshly-created public nodes still in CONNECTING state', async () => {
+    const connectingSocket = new EventEmitter();
+    connectingSocket.readyState = 0;
+
+    const nm = new EventEmitter();
+    const connectingPub = {
+      id: 'pub:connecting.example:443:tls',
+      options: { id: 'pub:connecting.example:443:tls', host: 'connecting.example', port: 443, secure: true },
+      connected: false,
+      socket: connectingSocket,
+    };
+    nm.nodes = new Map([[connectingPub.id, connectingPub]]);
+    nm.deleteNode = vi.fn((id) => nm.nodes.delete(id));
+    nm.createNode = vi.fn();
+
+    const mgr = { nodeManager: nm, initiated: false };
+    _setLavalinkManagerForTest(mgr, [
+      [connectingPub.id, { isPrivate: false, score: 90, host: 'connecting.example', port: 443, secure: true, createdAt: Date.now() }],
+    ]);
+
+    await ensureLavalinkNodes({
+      env: { LAVALINK_DIRECTORY_URLS: 'https://dir.test/All' },
+      fetchImpl: vi.fn(async () => makeJsonRes([])),
+    });
+
+    expect(nm.deleteNode).not.toHaveBeenCalled();
+    expect(nm.nodes.has(connectingPub.id)).toBe(true);
+  });
 });

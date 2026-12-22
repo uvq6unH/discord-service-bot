@@ -41,11 +41,20 @@ try {
 }
 
 // ── Global error guards ───────────────────────────────────────────────────────
+function isTransientWsCloseBeforeOpenError(error) {
+  const msg = typeof error?.message === 'string' ? error.message : String(error ?? '');
+  return msg.includes('WebSocket was closed before the connection was established');
+}
+
 process.on('unhandledRejection', (reason) => {
   log.error('unhandled_rejection', { error: reason });
 });
 
 process.on('uncaughtException', (error) => {
+  if (isTransientWsCloseBeforeOpenError(error)) {
+    log.warn('transient_ws_close_before_open', { error });
+    return;
+  }
   log.error('uncaught_exception', { error });
   setTimeout(() => process.exit(1), 500);
 });

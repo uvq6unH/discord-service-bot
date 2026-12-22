@@ -59,9 +59,9 @@ const ESSENTIAL_QUERY_PARAMS = {
 
 const MAX_LINKS_PER_MESSAGE = 3;
 const MAX_INLINE_VIDEO_BYTES = 50 * 1024 * 1024;
-const REDIRECT_TIMEOUT_MS = 2_500;
-const PROXY_VERIFY_TIMEOUT_MS = 3_500;
-const VIDEO_HEAD_TIMEOUT_MS = 2_500;
+const REDIRECT_TIMEOUT_MS = 4_500;
+const PROXY_VERIFY_TIMEOUT_MS = 6_500;
+const VIDEO_HEAD_TIMEOUT_MS = 3_500;
 const DISCORD_BOT_UA = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 const STATE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_STATE_ENTRIES = 1_000;
@@ -412,10 +412,10 @@ export async function verifyProviderUrl(url, fetchImpl = globalThis.fetch) {
           redirect: 'follow',
           signal: makeTimeoutSignal(VIDEO_HEAD_TIMEOUT_MS),
         });
-        if (!headRes || (typeof headRes.status === 'number' && headRes.status >= 400)) {
-          return { ok: false, reason: `video_http_${headRes?.status ?? 'error'}` };
+        if (headRes && (headRes.status === 404 || headRes.status === 410)) {
+          return { ok: false, reason: `video_http_${headRes.status}` };
         }
-        const len = Number(headRes.headers?.get?.('content-length') || 0);
+        const len = Number(headRes?.headers?.get?.('content-length') || 0);
         if (Number.isFinite(len) && len > MAX_INLINE_VIDEO_BYTES) {
           return {
             ok: false,
@@ -437,6 +437,10 @@ export async function verifyProviderUrl(url, fetchImpl = globalThis.fetch) {
   } catch {
     return { ok: false, reason: 'fetch_error' };
   }
+}
+
+function isTransientVerifyFailure(reason) {
+  return /^(fetch_error|http_(403|408|429|5\d\d|error))$/.test(String(reason || ''));
 }
 
 async function fetchOriginalThumbnail(originalUrl, fetchImpl) {
@@ -466,10 +470,15 @@ async function selectBestProvider(item, fetchImpl, skipVerify) {
     const url = buildProviderUrl(item, 0);
     const check = await verifyProviderUrl(url, fetchImpl);
     if (check.ok) return { mode: 'inline', providerIndex: 0 };
-    return { mode: 'failed' };
+    if (isTransientVerifyFailure(check.reason)) {
+      return { mode: 'inline', providerIndex: 0, unverified: true };
+    }
+    return { mode: 'failed', reasons: [check.reason] };
   }
 
   let bestOversized = null;
+  let firstTransientIndex = -1;
+  const reasons = [];
   const providers = item.providers || [];
 
   for (let i = 0; i < providers.length; i += 1) {
@@ -481,7 +490,10 @@ async function selectBestProvider(item, fetchImpl, skipVerify) {
     }
     if (check.oversized && !bestOversized) {
       bestOversized = check.metadata;
+    } else if (!check.oversized && isTransientVerifyFailure(check.reason) && firstTransientIndex === -1) {
+      firstTransientIndex = i;
     }
+    if (check.reason) reasons.push(check.reason);
   }
 
   if (bestOversized) {
@@ -492,7 +504,11 @@ async function selectBestProvider(item, fetchImpl, skipVerify) {
     return { mode: 'card', metadata: bestOversized };
   }
 
-  return { mode: 'failed' };
+  if (firstTransientIndex !== -1) {
+    return { mode: 'inline', providerIndex: firstTransientIndex, unverified: true };
+  }
+
+  return { mode: 'failed', reasons };
 }
 
 function maskCodeBlocks(content) {
@@ -724,6 +740,7 @@ export async function handleSocialEmbedFix(message, config, options = {}) {
   }
 
   if (inlineItems.length === 0 && cardItems.length === 0) {
+    console.warn('[socialEmbedFix] Skipped message: all proxy providers failed', resolvedItems.map((i) => i.platform));
     return false;
   }
 
