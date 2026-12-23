@@ -15,6 +15,7 @@
 //   3. local (when LAVALINK_HOST is "localhost" or "127.0.0.1"):
 //      Connects local node only (no external directory requests).
 
+import dns from 'node:dns';
 import net from 'node:net';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { LavalinkManager } from 'lavalink-client';
@@ -159,12 +160,123 @@ function makePublicNodeId(host, port, secure) {
   return `pub:${host.toLowerCase()}:${port}${secure ? ':tls' : ''}`;
 }
 
+function expandIpv6ToGroups(rawIp) {
+  const ip = String(rawIp ?? '').split('%')[0].trim().toLowerCase();
+  if (!ip) return null;
+
+  // Handle trailing dotted-quad IPv4 segment (e.g., ::ffff:127.0.0.1, 64:ff9b::127.0.0.1)
+  let working = ip;
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = working.slice(lastColon + 1);
+    if (net.isIP(ipv4Part) !== 4) return null;
+    const o = ipv4Part.split('.').map(Number);
+    const high = ((o[0] << 8) | o[1]).toString(16);
+    const low = ((o[2] << 8) | o[3]).toString(16);
+    working = `${working.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+
+  const parts = working.split('::');
+  if (parts.length > 2) return null;
+
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 1 ? missing !== 0 : missing < 0) return null;
+
+  const full = parts.length === 2
+    ? [...left, ...Array(missing).fill('0'), ...right]
+    : left;
+  if (full.length !== 8) return null;
+
+  const groups = full.map((g) => {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return NaN;
+    return Number.parseInt(g, 16);
+  });
+  return groups.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff) ? null : groups;
+}
+
+function groupsToTrailingIpv4(groups) {
+  const o0 = (groups[6] >> 8) & 0xff;
+  const o1 = groups[6] & 0xff;
+  const o2 = (groups[7] >> 8) & 0xff;
+  const o3 = groups[7] & 0xff;
+  return `${o0}.${o1}.${o2}.${o3}`;
+}
+
+function isPrivateOrReservedIpv6(ip) {
+  const groups = expandIpv6ToGroups(ip);
+  if (!groups) return true;
+
+  const allZeroPrefix6 = groups.slice(0, 6).every((g) => g === 0);
+  const allZeroPrefix5 = groups.slice(0, 5).every((g) => g === 0);
+
+  // Unspecified ::, loopback ::1
+  if (allZeroPrefix6 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96) — covers BOTH dotted (::ffff:127.0.0.1) & hex (::ffff:7f00:1)
+  if (allZeroPrefix5 && groups[5] === 0xffff) {
+    return isPrivateOrReservedIpv4(groupsToTrailingIpv4(groups));
+  }
+
+  // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
+  if (allZeroPrefix6) {
+    return isPrivateOrReservedIpv4(groupsToTrailingIpv4(groups));
+  }
+
+  // NAT64 well-known (64:ff9b::/96) & local-use (64:ff9b:1::/48)
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && (groups[2] === 0x0000 || groups[2] === 0x0001)) {
+    if (groups[2] === 0x0001) return true;
+    return isPrivateOrReservedIpv4(groupsToTrailingIpv4(groups));
+  }
+
+  // Unique local fc00::/7, link-local fe80::/10, multicast ff00::/8
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+
+  // Documentation 2001:db8::/32, Teredo 2001:0::/32, 6to4 2002::/16
+  if (groups[0] === 0x2001 && (groups[1] === 0x0db8 || groups[1] === 0x0000)) return true;
+  if (groups[0] === 0x2002) return true;
+
+  return false;
+}
+
+export function isPublicIpAddress(ip) {
+  const ipType = net.isIP(String(ip ?? '').trim());
+  if (ipType === 4) return !isPrivateOrReservedIpv4(String(ip).trim());
+  if (ipType === 6) return !isPrivateOrReservedIpv6(String(ip).trim());
+  return false;
+}
+
+/**
+ * Resolves a public Lavalink hostname via DNS and verifies every returned IP
+ * is publicly routable (blocks DNS-based SSRF / rebinding to private/metadata IPs).
+ */
+export async function resolveAndValidatePublicHost(rawHost, dnsLookupImpl = dns.promises.lookup) {
+  if (!isSafePublicLavalinkHost(rawHost)) return false;
+  const host = rawHost.trim().toLowerCase();
+  if (net.isIP(host) !== 0) {
+    return isPublicIpAddress(host);
+  }
+  try {
+    const records = await dnsLookupImpl(host, { all: true });
+    if (!Array.isArray(records) || records.length === 0) return false;
+    return records.every((rec) => rec && isPublicIpAddress(rec.address));
+  } catch {
+    return false;
+  }
+}
+
 export function normalizePublicNodeCandidate(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.version != null && String(raw.version).trim().toLowerCase() !== 'v4') {
     return null;
   }
   if (!isSafePublicLavalinkHost(raw.host)) return null;
+
+  // Enforce TLS (https / wss) for all public community Lavalink nodes
+  if (raw.secure !== true) return null;
 
   const host = raw.host.trim();
   const port = Number(raw.port);
@@ -173,7 +285,7 @@ export function normalizePublicNodeCandidate(raw) {
   const password = typeof raw.password === 'string' ? raw.password : '';
   if (!password) return null;
 
-  const secure = Boolean(raw.secure);
+  const secure = true;
   return {
     host,
     port,
@@ -190,9 +302,19 @@ export function normalizePublicNodeCandidate(raw) {
  * Probe a candidate Lavalink v4 node with /v4/info + quick ytsearch / scsearch checks.
  * Never logs node authorization passwords.
  */
-export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch) {
+export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch, dnsLookupImpl = null) {
   if (!candidate || typeof fetchImpl !== 'function') return null;
-  const proto = candidate.secure ? 'https' : 'http';
+  if (candidate.secure !== true) return null;
+
+  // Always resolve & validate DNS before fetching at runtime (or when caller supplies dnsLookupImpl).
+  // Offline unit tests that inject a mock fetchImpl without dnsLookupImpl bypass OS DNS lookups.
+  const shouldCheckDns = Boolean(dnsLookupImpl) || fetchImpl === globalThis.fetch;
+  if (shouldCheckDns) {
+    const safeDns = await resolveAndValidatePublicHost(candidate.host, dnsLookupImpl || dns.promises.lookup);
+    if (!safeDns) return null;
+  }
+
+  const proto = 'https';
   const base = `${proto}://${candidate.host}:${candidate.port}`;
   const headers = { Authorization: candidate.password };
 
@@ -353,9 +475,13 @@ function getEffectiveNodeScore(node, now = Date.now()) {
 /**
  * Pick the healthiest connected node (preferring private node, then highest-scoring public node).
  */
-export function selectBestLavalinkNode() {
+export function selectBestLavalinkNode(excludeNodeId = null) {
   if (!_manager?.nodeManager?.nodes) return null;
-  const connected = [..._manager.nodeManager.nodes.values()].filter((n) => n?.connected);
+  const connected = [..._manager.nodeManager.nodes.values()].filter((n) => {
+    if (!n?.connected) return false;
+    if (excludeNodeId && getNodeId(n) === excludeNodeId) return false;
+    return true;
+  });
   if (connected.length === 0) return null;
 
   const now = Date.now();
@@ -370,11 +496,47 @@ export function selectBestLavalinkNode() {
   return connected.sort((a, b) => getEffectiveNodeScore(b, now) - getEffectiveNodeScore(a, now))[0];
 }
 
+/**
+ * Migrate active players off a disconnected/destroyed node to a healthy replacement.
+ * Destroys unrecoverable players so voice channels never hang silently.
+ */
+export async function migratePlayersFromNode(deadNodeId) {
+  const players = [...(_manager?.players?.values?.() ?? [])];
+  if (!players.length) return { migrated: 0, destroyed: 0 };
+  let migrated = 0;
+  let destroyed = 0;
+  for (const player of players) {
+    const pNodeId = player?.node ? getNodeId(player.node) : null;
+    if (!pNodeId || pNodeId !== deadNodeId) continue;
+    const replacement = selectBestLavalinkNode(deadNodeId);
+    if (replacement && typeof player.changeNode === 'function') {
+      try {
+        await player.changeNode(replacement);
+        migrated += 1;
+        continue;
+      } catch (err) {
+        console.warn(`[lavalink] Failed to migrate player ${player.guildId} from "${deadNodeId}":`, err?.message ?? err);
+      }
+    }
+    const ch = player.get?.('textChannel');
+    ch?.send?.('⚠️ Máy chủ nhạc hiện tại mất kết nối và không có node dự phòng — vui lòng dùng `/play` để phát lại.').catch?.(() => null);
+    await player.destroy?.().catch?.(() => null);
+    destroyed += 1;
+  }
+  return { migrated, destroyed };
+}
+
 // ── Initial Node Config Builder ───────────────────────────────────────────────
 
 function buildInitialNodeConfigs(env = process.env) {
   const mode = resolveLavalinkMode(env);
   if (mode === 'auto_public') return [];
+
+  const password = String(env.LAVALINK_PASSWORD ?? '').trim();
+  if (!password) {
+    console.warn(`[lavalink] LAVALINK_PASSWORD is not set; skipping private node "${mode}".`);
+    return [];
+  }
 
   if (mode === 'local') {
     const port = Number(env.LAVALINK_PORT ?? 2333);
@@ -382,7 +544,7 @@ function buildInitialNodeConfigs(env = process.env) {
       id: 'local',
       host: String(env.LAVALINK_HOST).trim(),
       port,
-      authorization: env.LAVALINK_PASSWORD ?? 'youshallnotpass',
+      authorization: password,
       secure: false,
       retryAmount: 3,
       retryDelay: 5_000,
@@ -406,7 +568,7 @@ function buildInitialNodeConfigs(env = process.env) {
     id: 'main',
     host: String(env.LAVALINK_HOST).trim(),
     port,
-    authorization: env.LAVALINK_PASSWORD ?? 'youshallnotpass',
+    authorization: password,
     secure,
     retryAmount: 5,
     retryDelay: 10_000,
@@ -661,7 +823,8 @@ export async function initLavalink(client) {
   _manager.nodeManager.on('disconnect', (node, reason) => {
     const id = getNodeId(node);
     console.warn(`[lavalink] ⚠️ Node "${id}" disconnected — code ${reason?.code ?? '?'}`);
-    if (getConnectedNodes().length === 0 && resolveLavalinkMode() !== 'local') {
+    migratePlayersFromNode(id).catch(() => null);
+    if (getConnectedNodes().length < MIN_HEALTHY_NODES && resolveLavalinkMode() !== 'local') {
       scheduleDiscoveryRecovery(2_000);
     }
   });
@@ -681,7 +844,8 @@ export async function initLavalink(client) {
     if (id.startsWith('pub:')) {
       _nodeMeta.delete(id);
     }
-    if (getConnectedNodes().length === 0 && resolveLavalinkMode() !== 'local') {
+    migratePlayersFromNode(id).catch(() => null);
+    if (getConnectedNodes().length < MIN_HEALTHY_NODES && resolveLavalinkMode() !== 'local') {
       scheduleDiscoveryRecovery(1_500);
     }
   });
@@ -690,6 +854,7 @@ export async function initLavalink(client) {
 
   _manager.on('trackStart', (player, track) => {
     console.log(`[lavalink] ▶️ trackStart: "${track.info.title}" | guild ${player.guildId}`);
+    player.set?.('consecutiveTrackErrors', 0);
     const ch = player.get('textChannel');
     ch?.send(`▶️ Bắt đầu phát: **${track.info.title}**`).catch(() => null);
 
@@ -719,6 +884,20 @@ export async function initLavalink(client) {
 
     console.error(`[lavalink] ❌ trackError: "${track?.info?.title}" | ${payload?.exception?.message}`);
     const ch = player.get('textChannel');
+    const consecutive = (Number(player.get?.('consecutiveTrackErrors')) || 0) + 1;
+    player.set?.('consecutiveTrackErrors', consecutive);
+    if (consecutive >= 3) {
+      ch?.send?.('⚠️ Nhiều bài liên tiếp bị lỗi — đã tạm dừng hàng phát để tránh lặp lỗi.').catch?.(() => null);
+      if (Array.isArray(player.queue?.tracks)) {
+        player.queue.tracks.length = 0;
+      }
+      if (typeof player.stopPlaying === 'function') {
+        player.stopPlaying(true, false).catch?.(() => null);
+      } else {
+        player.destroy?.().catch?.(() => null);
+      }
+      return;
+    }
     ch?.send(`⚠️ Lỗi phát nhạc: ${payload?.exception?.message ?? 'unknown error'}`).catch(() => null);
     player.skip().catch(() => null);
   });
@@ -747,7 +926,7 @@ export async function initLavalink(client) {
           const res = await player.search({ query: searchQuery }, lastTrack.requester);
           if (res?.tracks?.length > 0) {
             const nextTrack = res.tracks.find((t) => t.info.identifier !== lastTrack.info.identifier) ?? res.tracks[0];
-            player.queue.add(nextTrack);
+            await player.queue.add(nextTrack);
             const ch = player.get('textChannel');
             ch?.send(`📻 **Auto-Play (Radio Mode):** Tự động phát bài liên quan tiếp theo: **[${nextTrack.info.title}](${nextTrack.info.uri})**`).catch(() => null);
             await player.play();
@@ -765,7 +944,9 @@ export async function initLavalink(client) {
   _manager.on('playerCreate', (player) => {
     console.log(`[lavalink] playerCreate | guild ${player.guildId}`);
     player.set('autoplay', true);
-    player.setVolume(70);
+    if (player.volume == null || !Number.isFinite(Number(player.volume))) {
+      Promise.resolve(player.setVolume?.(70)).catch(() => null);
+    }
   });
 
   _manager.on('playerDestroy', (player) => {
@@ -798,6 +979,14 @@ export async function initLavalink(client) {
     }
   } else {
     console.log('[lavalink] Manager initialised in auto_public mode. Discovering healthy nodes in background…');
+    try {
+      await _manager.init({
+        id: client.user.id,
+        username: client.user.username,
+      });
+    } catch (err) {
+      console.warn('[lavalink] auto_public init warning (will continue discovery):', err?.message ?? err);
+    }
     ensureLavalinkNodes({ force: false }).catch((err) =>
       console.warn('[lavalink] Background auto-discovery failed:', err?.message ?? err)
     );

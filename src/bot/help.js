@@ -41,6 +41,8 @@ export const groupMap = {
   // Economy & Minigames Domain
   balance: 'economy',
   daily: 'economy',
+  pay: 'economy',
+  shop: 'economy',
   economyleaderboard: 'economy',
   ecoadd: 'economy',
   ecoset: 'economy',

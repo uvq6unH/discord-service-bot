@@ -277,11 +277,11 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
         // lavalink-client v2: all tracks (including playlist) are on res.tracks
         const playlistTracks = res.tracks ?? res.playlist?.tracks ?? [];
         for (const track of playlistTracks) {
-          player.queue.add(track);
+          await player.queue.add(track);
         }
         addedCount = playlistTracks.length;
       } else {
-        player.queue.add(res.tracks[0]);
+        await player.queue.add(res.tracks[0]);
         addedCount = 1;
       }
 
@@ -336,7 +336,7 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
   // ── skip / s ──────────────────────────────────────────────────────────────
   if (cmd?.type === 'musicskip') {
-    if (!player?.playing) return message.reply('❌ Không có bài nhạc nào đang phát!');
+    if (!player || (!player.playing && !player.paused)) return message.reply('❌ Không có bài nhạc nào đang phát!');
     const vcErr = checkSameVoiceChannel(message, player);
     if (vcErr) return message.reply(vcErr);
     await player.skip();
@@ -406,13 +406,13 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
     const lines = [];
     if (current) {
       const i = current.info;
-      lines.push(`▶️ **Đang phát:** [${i.title}](${i.uri}) \`${fmt(i.length)}\` — <@${current.requester?.id ?? '?'}>`);
+      lines.push(`▶️ **Đang phát:** [${i.title}](${i.uri}) \`${fmt(i.duration ?? i.length)}\` — <@${current.requester?.id ?? '?'}>`);
     }
     if (upcoming.length) {
       lines.push('');
       lines.push('**Hàng chờ:**');
       upcoming.slice(0, 10).forEach((t, idx) => {
-        lines.push(`\`${idx + 1}.\` [${t.info.title}](${t.info.uri}) \`${fmt(t.info.length)}\` — <@${t.requester?.id ?? '?'}>`);
+        lines.push(`\`${idx + 1}.\` [${t.info.title}](${t.info.uri}) \`${fmt(t.info.duration ?? t.info.length)}\` — <@${t.requester?.id ?? '?'}>`);
       });
       if (upcoming.length > 10) lines.push(`*... và **${upcoming.length - 10}** bài nữa*`);
     }

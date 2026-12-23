@@ -6,6 +6,7 @@
  */
 
 import { PermissionFlagsBits } from 'discord.js';
+import { validateAutomatableRole } from '../roleSafety.js';
 
 const XP_COOLDOWN_MS = 60_000;
 
@@ -38,8 +39,11 @@ async function grantLevelRoleRewards(message, config, newLevel) {
     if (message.member.roles?.cache?.has(roleId)) continue;
 
     const roleObj = message.guild.roles?.cache?.get(roleId);
-    if (!roleObj || roleObj.managed) continue;
-    if (Number.isFinite(roleObj.position) && Number.isFinite(meTopPos) && roleObj.position >= meTopPos) {
+    const roleCheck = validateAutomatableRole(roleObj, {
+      guildId: message.guild.id,
+      botTopPosition: meTopPos,
+    });
+    if (!roleCheck.ok) {
       continue;
     }
 

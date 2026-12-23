@@ -99,7 +99,11 @@ export async function writeGuildMetaCache(guild, redis, retries = 2) {
     const roles = [...(fetchedRoles?.values?.() || [])]
       .filter((r) => r && r.id)
       .map((r) => ({
-        id: r.id, name: r.name, rawPosition: r.rawPosition,
+        id: r.id,
+        name: r.name,
+        rawPosition: r.rawPosition,
+        managed: Boolean(r.managed),
+        permissions: String(r.permissions?.bitfield ?? '0'),
         color: r.color ? `#${r.color.toString(16).padStart(6, '0')}` : null,
       }))
       .sort((a, b) => b.rawPosition - a.rawPosition);

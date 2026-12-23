@@ -14,7 +14,8 @@
  */
 
 import { EmbedBuilder, ApplicationCommandOptionType, AttachmentBuilder, ActionRowBuilder, StringSelectMenuBuilder } from 'discord.js';
-import { Jimp, loadFont } from 'jimp';
+import { Jimp } from 'jimp';
+import { getCachedBitmapFonts, readRemoteJimpImage } from './utils/jimpRemote.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
@@ -712,39 +713,39 @@ function stripAccentsForCard(str) {
  */
 async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs, itemBuild, patch) {
   const tempDir = path.join(process.cwd(), 'data', 'temp');
-  if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true });
-  }
+  await fs.promises.mkdir(tempDir, { recursive: true });
 
   const runeHash = runeRecs.map(r => r.perkIds[0]).join('-');
   const itemHash = itemBuild ? [...(itemBuild.starter_items.ids || []), ...(itemBuild.boots.ids || []), ...(itemBuild.core_items.ids || [])].join('-') : 'noitems';
   const outPath = path.join(tempDir, `build_card_h_${detail.id}_${defaultPosition}_${patch}_${runeHash}_${itemHash}.png`);
-  
-  if (fs.existsSync(outPath)) {
+
+  const exists = await fs.promises.access(outPath).then(() => true).catch(() => false);
+  if (exists) {
     return outPath;
   }
 
   try {
     const baseImage = new Jimp({ width: 1200, height: 650 });
 
-    // Diagonal gradient background from top-left (dark indigo) to bottom-right (slate)
+    // Diagonal gradient background written directly to RGBA bitmap buffer
     const colorStart = { r: 9, g: 10, b: 15 };
     const colorEnd = { r: 22, g: 25, b: 38 };
+    const buf = baseImage.bitmap.data;
     for (let y = 0; y < 650; y++) {
+      const yFactor = y / 650;
+      const rowOffset = y * 1200 * 4;
       for (let x = 0; x < 1200; x++) {
-        const factor = (x / 1200 + y / 650) / 2;
-        const r = Math.round(colorStart.r + (colorEnd.r - colorStart.r) * factor);
-        const g = Math.round(colorStart.g + (colorEnd.g - colorStart.g) * factor);
-        const b = Math.round(colorStart.b + (colorEnd.b - colorStart.b) * factor);
-        const color = (r << 24) | (g << 16) | (b << 8) | 0xff;
-        baseImage.setPixelColor(color, x, y);
+        const factor = (x / 1200 + yFactor) * 0.5;
+        const idx = rowOffset + x * 4;
+        buf[idx] = Math.round(colorStart.r + (colorEnd.r - colorStart.r) * factor);
+        buf[idx + 1] = Math.round(colorStart.g + (colorEnd.g - colorStart.g) * factor);
+        buf[idx + 2] = Math.round(colorStart.b + (colorEnd.b - colorStart.b) * factor);
+        buf[idx + 3] = 0xff;
       }
     }
 
-    // Load fonts
-    const font32 = await loadFont(path.resolve(process.cwd(), 'assets/fonts/open-sans-32-white/open-sans-32-white.fnt'));
-    const font16 = await loadFont(path.resolve(process.cwd(), 'assets/fonts/open-sans-16-white/open-sans-16-white.fnt'));
-    const font8 = await loadFont(path.resolve(process.cwd(), 'assets/fonts/open-sans-8-white/open-sans-8-white.fnt'));
+    // Cached bitmap fonts
+    const [font32, font16, font8] = await getCachedBitmapFonts();
 
     // Draw panels
     drawStyledPanel(baseImage, 25, 25, 360, 600, 'THONG TIN & KY NANG', font16);
@@ -778,7 +779,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
     drawGoldBorder(baseImage, 43, 83, 84, 84);
     const portraitUrl = `https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/${detail.id}.png`;
     promises.push(
-      Jimp.read(portraitUrl).then(img => {
+      readRemoteJimpImage(portraitUrl).then(img => {
         img.resize({ w: 80, h: 80 });
         baseImage.composite(img, 45, 85);
       }).catch(e => console.error('Failed to load champion portrait:', e.message))
@@ -812,7 +813,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
       drawBox(baseImage, 43, y - 2, 52, 52, 0x171a26ff, 0x242838ff);
 
       promises.push(
-        Jimp.read(url).then(img => {
+        readRemoteJimpImage(url).then(img => {
           img.resize({ w: 48, h: 48 });
           baseImage.composite(img, 45, y);
         }).catch(e => console.error(`Failed to load spell icon ${sp.key}:`, e.message))
@@ -849,7 +850,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
       const priUrl = styleIcons[rec.primaryPerkStyleId];
       if (priUrl) {
         promises.push(
-          Jimp.read(priUrl).then(img => {
+          readRemoteJimpImage(priUrl).then(img => {
             img.resize({ w: 40, h: 40 });
             baseImage.composite(img, 445, relativeY + 15);
           }).catch(e => console.error('Failed to load primary style:', e.message))
@@ -860,7 +861,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
       const keystoneUrl = perkMap.get(keystoneId);
       if (keystoneUrl) {
         promises.push(
-          Jimp.read(keystoneUrl).then(img => {
+          readRemoteJimpImage(keystoneUrl).then(img => {
             img.resize({ w: 56, h: 56 });
             baseImage.composite(img, 495, relativeY + 7);
           }).catch(e => console.error('Failed to load keystone:', e.message))
@@ -872,7 +873,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         const perkUrl = perkMap.get(perkId);
         if (perkUrl) {
           promises.push(
-            Jimp.read(perkUrl).then(img => {
+            readRemoteJimpImage(perkUrl).then(img => {
               img.resize({ w: 32, h: 32 });
               baseImage.composite(img, 565 + j * 38, relativeY + 19);
             }).catch(e => console.error('Failed to load sub-perk:', e.message))
@@ -883,7 +884,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
       const secUrl = styleIcons[rec.secondaryPerkStyleId];
       if (secUrl) {
         promises.push(
-          Jimp.read(secUrl).then(img => {
+          readRemoteJimpImage(secUrl).then(img => {
             img.resize({ w: 40, h: 40 });
             baseImage.composite(img, 445, relativeY + 85);
           }).catch(e => console.error('Failed to load secondary style:', e.message))
@@ -895,7 +896,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         const perkUrl = perkMap.get(perkId);
         if (perkUrl) {
           promises.push(
-            Jimp.read(perkUrl).then(img => {
+            readRemoteJimpImage(perkUrl).then(img => {
               img.resize({ w: 32, h: 32 });
               baseImage.composite(img, 495 + j * 38, relativeY + 89);
             }).catch(e => console.error('Failed to load sub-perk:', e.message))
@@ -908,7 +909,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         const shardUrl = perkMap.get(shardId);
         if (shardUrl) {
           promises.push(
-            Jimp.read(shardUrl).then(img => {
+            readRemoteJimpImage(shardUrl).then(img => {
               img.resize({ w: 20, h: 20 });
               baseImage.composite(img, 585 + j * 28, relativeY + 95);
             }).catch(e => console.error('Failed to load shard:', e.message))
@@ -954,7 +955,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         drawBox(baseImage, drawX - 1, itemY + 24, 50, 50, 0x171a26ff, 0x242838ff);
         
         promises.push(
-          Jimp.read(url).then(img => {
+          readRemoteJimpImage(url).then(img => {
             img.resize({ w: 48, h: 48 });
             baseImage.composite(img, drawX, drawY);
           }).catch(e => console.error('Failed to load item:', e.message))
@@ -984,7 +985,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         drawBox(baseImage, drawX - 1, itemY + 24, 50, 50, 0x171a26ff, 0x242838ff);
         
         promises.push(
-          Jimp.read(url).then(img => {
+          readRemoteJimpImage(url).then(img => {
             img.resize({ w: 48, h: 48 });
             baseImage.composite(img, drawX, drawY);
           }).catch(e => console.error('Failed to load boot:', e.message))
@@ -1014,7 +1015,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         drawBox(baseImage, drawX - 1, itemY + 24, 50, 50, 0x171a26ff, 0x242838ff);
         
         promises.push(
-          Jimp.read(url).then(img => {
+          readRemoteJimpImage(url).then(img => {
             img.resize({ w: 48, h: 48 });
             baseImage.composite(img, drawX, drawY);
           }).catch(e => console.error('Failed to load core item:', e.message))
@@ -1059,7 +1060,7 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
         drawBox(baseImage, drawX - 1, itemY + 24, 50, 50, 0x171a26ff, 0x242838ff);
         
         promises.push(
-          Jimp.read(url).then(img => {
+          readRemoteJimpImage(url).then(img => {
             img.resize({ w: 48, h: 48 });
             baseImage.composite(img, drawX, drawY);
           }).catch(e => console.error('Failed to load situational item:', e.message))
@@ -1093,12 +1094,11 @@ async function getOrCreateChampBuildCardImage(detail, defaultPosition, runeRecs,
  */
 async function getOrCreateRuneTreeImage(tree, patch) {
   const tempDir = path.join(process.cwd(), 'data', 'temp');
-  if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true });
-  }
+  await fs.promises.mkdir(tempDir, { recursive: true });
 
   const outPath = path.join(tempDir, `runes_tree_${tree.id}_${patch}.png`);
-  if (fs.existsSync(outPath)) {
+  const exists = await fs.promises.access(outPath).then(() => true).catch(() => false);
+  if (exists) {
     return outPath;
   }
 
@@ -1126,7 +1126,7 @@ async function getOrCreateRuneTreeImage(tree, patch) {
         const url = `https://ddragon.leagueoflegends.com/cdn/img/${rune.icon}`;
 
         promises.push(
-          Jimp.read(url)
+          readRemoteJimpImage(url)
             .then(img => {
               img.resize({ w: iconSize, h: iconSize });
               baseImage.composite(img, x, y);

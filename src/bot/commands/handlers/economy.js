@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { createMutexPool } from '../../../asyncMutex.js';
 import { sendLog } from '../../logging.js';
 import { resolveMentionedUser } from '../../embeds.js';
+import { validateAutomatableRole } from '../../../roleSafety.js';
+
+const shopPurchaseMutex = createMutexPool();
 import {
-  CURRENCIES, GAME_CURRENCY, blackjackSessions, pokerSessions, createDeck, createBlackjackPlayer,
+  CURRENCIES, GAME_CURRENCY, blackjackSessions, pokerSessions, createDeck, createShoe, createBlackjackPlayer,
   validateGameBet, parseBetCommand, parseBet, formatCurrency, currencyMeta, normalizeCurrency,
   isCurrencyToken, playCoinflip, playDice, playSlots, buildBlackjackPayload, buildPokerPayload,
   persistGameSession, scheduleSessionExpiry, expireSession, serializeSession
@@ -130,7 +134,7 @@ export async function handleEconomy(ctx) {
     });
     if (!started) return;
     const { balance, opId } = started;
-    const deck = createDeck();
+    const deck = createShoe(6);
     const session = {
       guildId: guild.id,
       opId,
@@ -269,7 +273,9 @@ export async function handleEconomy(ctx) {
     const game = playCoinflip(sideArg);
     // tryDebitBalance already deducted bet; on win return 2x stake, on loss do nothing
     const delta = game.outcome === 'win' ? bet * 2 : 0;
-    const nextBalance = await client.stateStore.adjustBalance(guild.id, user.id, currency, delta);
+    const nextBalance = delta > 0
+      ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
+      : balance;
     return reply({
       embeds: [
         new EmbedBuilder()
@@ -305,7 +311,9 @@ export async function handleEconomy(ctx) {
     const game = playDice(target);
     // tryDebitBalance already deducted bet; on win return multiplier * stake, on loss do nothing
     const delta = game.outcome === 'win' ? bet * game.multiplier : 0;
-    const nextBalance = await client.stateStore.adjustBalance(guild.id, user.id, currency, delta);
+    const nextBalance = delta > 0
+      ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
+      : balance;
     return reply({
       embeds: [
         new EmbedBuilder()
@@ -340,8 +348,10 @@ export async function handleEconomy(ctx) {
 
     const game = playSlots();
     // tryDebitBalance already deducted bet; on win return multiplier * stake, on loss do nothing
-    const delta = game.multiplier > 0 ? bet * game.multiplier : 0;
-    const nextBalance = await client.stateStore.adjustBalance(guild.id, user.id, currency, delta);
+    const delta = game.multiplier > 0 ? Math.floor(bet * game.multiplier) : 0;
+    const nextBalance = delta > 0
+      ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
+      : balance;
     return reply({
       embeds: [
         new EmbedBuilder()
@@ -472,49 +482,58 @@ export async function handleEconomy(ctx) {
     }
 
     const roleObj = guild.roles?.cache?.get(chosen.roleId) ?? await guild.roles?.fetch?.(chosen.roleId).catch(() => null);
-    if (!roleObj || chosen.roleId === guild.id || roleObj.managed) {
-      return reply(isInteraction ? { content: '❌ Role này không hợp lệ hoặc không thể cấp tự động.', ephemeral: true } : '❌ Role này không hợp lệ hoặc không thể cấp tự động.');
-    }
     const meTop = me.roles?.highest?.position;
-    if (Number.isFinite(roleObj.position) && Number.isFinite(meTop) && roleObj.position >= meTop) {
-      return reply(isInteraction ? { content: '❌ Role này nằm cao hơn hoặc ngang bằng Role cao nhất của Bot.', ephemeral: true } : '❌ Role này nằm cao hơn hoặc ngang bằng Role cao nhất của Bot.');
+    const roleCheck = validateAutomatableRole(roleObj, { guildId: guild.id, botTopPosition: meTop });
+    if (!roleCheck.ok) {
+      const msg = roleCheck.reason === 'ROLE_HIERARCHY'
+        ? '❌ Role này nằm cao hơn hoặc ngang bằng Role cao nhất của Bot.'
+        : roleCheck.reason === 'DANGEROUS_PERMISSIONS'
+          ? '❌ Role này chứa quyền nguy hiểm và không thể bán qua cửa hàng.'
+          : '❌ Role này không hợp lệ hoặc không thể cấp tự động.';
+      return reply(isInteraction ? { content: msg, ephemeral: true } : msg);
     }
 
-    const member = ctx.actorMember ?? await guild.members.fetch(user.id).catch(() => null);
-    if (!member) {
-      return reply(isInteraction ? { content: '❌ Không tải được thông tin thành viên.', ephemeral: true } : '❌ Không tải được thông tin thành viên.');
-    }
-    if (member.roles?.cache?.has(chosen.roleId)) {
-      return reply(isInteraction ? { content: `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`, ephemeral: true } : `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`);
-    }
+    return shopPurchaseMutex(`${guild.id}:${user.id}`, async () => {
+      const baseMember = ctx.actorMember ?? await Promise.resolve(guild.members.fetch?.(user.id)).catch(() => null);
+      const refetchedMember = typeof guild.members.fetch === 'function'
+        ? await Promise.resolve(guild.members.fetch({ user: user.id, force: true })).catch(() => null)
+        : null;
+      const member = refetchedMember || baseMember;
+      if (!member) {
+        return reply(isInteraction ? { content: '❌ Không tải được thông tin thành viên.', ephemeral: true } : '❌ Không tải được thông tin thành viên.');
+      }
+      if (member.roles?.cache?.has(chosen.roleId)) {
+        return reply(isInteraction ? { content: `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`, ephemeral: true } : `ℹ️ Bạn đã sở hữu Role **${roleObj.name}** rồi.`);
+      }
 
-    const debit = await client.stateStore.tryDebitBalance(guild.id, user.id, chosen.currency, chosen.price);
-    if (!debit?.ok) {
-      return reply(isInteraction
-        ? { content: `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`, ephemeral: true }
-        : `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`);
-    }
+      const debit = await client.stateStore.tryDebitBalance(guild.id, user.id, chosen.currency, chosen.price);
+      if (!debit?.ok) {
+        return reply(isInteraction
+          ? { content: `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`, ephemeral: true }
+          : `❌ Bạn cần **${formatCurrency(config, chosen.currency, chosen.price)}** để mua **${chosen.name}**.`);
+      }
 
-    try {
-      await member.roles.add(chosen.roleId, `Economy Role Shop purchase (${chosen.id})`);
-    } catch (roleErr) {
-      await client.stateStore.adjustBalance(guild.id, user.id, chosen.currency, chosen.price).catch(() => null);
-      const errMsg = `❌ Không thể cấp Role (${roleErr?.message ?? 'unknown error'}). Đã hoàn lại **${formatCurrency(config, chosen.currency, chosen.price)}** cho bạn.`;
-      return reply(isInteraction ? { content: errMsg, ephemeral: true } : errMsg);
-    }
+      try {
+        await member.roles.add(chosen.roleId, `Economy Role Shop purchase (${chosen.id})`);
+      } catch (roleErr) {
+        await client.stateStore.adjustBalance(guild.id, user.id, chosen.currency, chosen.price).catch(() => null);
+        const errMsg = `❌ Không thể cấp Role (${roleErr?.message ?? 'unknown error'}). Đã hoàn lại **${formatCurrency(config, chosen.currency, chosen.price)}** cho bạn.`;
+        return reply(isInteraction ? { content: errMsg, ephemeral: true } : errMsg);
+      }
 
-    await sendLog(guild, config, `🛍️ <@${user.id}> bought shop role **${chosen.name}** (<@&${chosen.roleId}>) for ${formatCurrency(config, chosen.currency, chosen.price)}.`);
-    return reply({
-      embeds: [
-        new EmbedBuilder()
-          .setTitle('🛍️ Mua Role Thành Công!')
-          .setDescription([
-            `**Vật phẩm:** ${chosen.name} (<@&${chosen.roleId}>)`,
-            `**Đã thanh toán:** ${formatCurrency(config, chosen.currency, chosen.price)}`,
-            `**Số dư còn lại:** ${formatCurrency(config, chosen.currency, debit.balance?.[chosen.currency] ?? 0)}`
-          ].join('\n'))
-          .setColor(0x3ba55d)
-      ]
+      await sendLog(guild, config, `🛍️ <@${user.id}> bought shop role **${chosen.name}** (<@&${chosen.roleId}>) for ${formatCurrency(config, chosen.currency, chosen.price)}.`);
+      return reply({
+        embeds: [
+          new EmbedBuilder()
+            .setTitle('🛍️ Mua Role Thành Công!')
+            .setDescription([
+              `**Vật phẩm:** ${chosen.name} (<@&${chosen.roleId}>)`,
+              `**Đã thanh toán:** ${formatCurrency(config, chosen.currency, chosen.price)}`,
+              `**Số dư còn lại:** ${formatCurrency(config, chosen.currency, debit.balance?.[chosen.currency] ?? 0)}`
+            ].join('\n'))
+            .setColor(0x3ba55d)
+        ]
+      });
     });
   }
 

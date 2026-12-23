@@ -1,7 +1,66 @@
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { markBotOwnedChannel, unmarkBotOwnedChannel, isBotOwnedChannel } from '../../roleSafety.js';
 
 // Cooldown registry: channelId -> nextAllowedAt timestamp (ms)
+const MAX_RENAME_CACHE_SIZE = 5_000;
+const RENAME_BUDGET_WINDOW_MS = 10 * 60_000; // Discord limit: 2 channel renames per 10 minutes
+const RENAME_BUDGET_MAX_PER_WINDOW = 2;
 export const channelRenameCooldowns = new Map();
+const channelRenameHistory = new Map();
+
+function pruneBoundedMap(map, maxSize, isExpired) {
+  for (const [k, v] of map.entries()) {
+    if (isExpired(v)) map.delete(k);
+  }
+  while (map.size > maxSize) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
+}
+
+export async function isChannelRenameBudgetExhausted(channelId, redis = null, now = Date.now()) {
+  if (!channelId) return false;
+  const cutoff = now - RENAME_BUDGET_WINDOW_MS;
+  if (redis && typeof redis.get === 'function') {
+    try {
+      const raw = await redis.get(`rename_budget:channel:${channelId}`);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const recent = Array.isArray(parsed) ? parsed.filter((t) => Number.isFinite(t) && t > cutoff) : [];
+        if (recent.length >= RENAME_BUDGET_MAX_PER_WINDOW) return true;
+      }
+    } catch { /* fallback to local budget */ }
+  }
+  const local = (channelRenameHistory.get(channelId) || []).filter((t) => t > cutoff);
+  if (local.length === 0) channelRenameHistory.delete(channelId);
+  else channelRenameHistory.set(channelId, local);
+  return local.length >= RENAME_BUDGET_MAX_PER_WINDOW;
+}
+
+export async function recordChannelRenameAttempt(channelId, redis = null, now = Date.now()) {
+  if (!channelId) return;
+  const cutoff = now - RENAME_BUDGET_WINDOW_MS;
+  let recent = (channelRenameHistory.get(channelId) || []).filter((t) => t > cutoff);
+  if (redis && typeof redis.get === 'function') {
+    try {
+      const raw = await redis.get(`rename_budget:channel:${channelId}`);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (Array.isArray(parsed)) {
+          recent = [...new Set([...recent, ...parsed])].filter((t) => Number.isFinite(t) && t > cutoff).sort((a, b) => a - b);
+        }
+      }
+    } catch { /* non-fatal */ }
+  }
+  recent.push(now);
+  recent = recent.slice(-RENAME_BUDGET_MAX_PER_WINDOW);
+  channelRenameHistory.set(channelId, recent);
+  pruneBoundedMap(channelRenameHistory, MAX_RENAME_CACHE_SIZE, (arr) => !arr.some((t) => t > cutoff));
+  if (redis && typeof redis.set === 'function') {
+    await redis.set(`rename_budget:channel:${channelId}`, JSON.stringify(recent), 'EX', '610').catch(() => null);
+  }
+}
 
 /**
  * Standardizes retry_after units from Discord API or Discord.js into milliseconds.
@@ -42,7 +101,9 @@ export function handleChannelRenameError(err, channelId, redis = null) {
   if (isRateLimit) {
     const retryAfterMs = extractRetryAfterMs(err);
     const nextAllowedAt = Date.now() + retryAfterMs;
+    const now = Date.now();
     channelRenameCooldowns.set(channelId, nextAllowedAt);
+    pruneBoundedMap(channelRenameCooldowns, MAX_RENAME_CACHE_SIZE, (exp) => exp <= now);
     if (redis) {
       const ttlSec = Math.max(1, Math.ceil(retryAfterMs / 1000));
       redis.set(`cooldown:channel_rename:${channelId}`, '1', 'EX', String(ttlSec)).catch(() => null);
@@ -283,12 +344,14 @@ export async function createCounterChannel(guild, counter, configStore) {
     if (counter.channelId) {
       const existing = guild.channels.cache.get(counter.channelId) || await guild.channels.fetch(counter.channelId).catch(() => null);
       if (existing) {
-        const underCooldown = await isChannelRenameUnderCooldown(existing.id, redis);
+        const underCooldown = await isChannelRenameUnderCooldown(existing.id, redis)
+          || await isChannelRenameBudgetExhausted(existing.id, redis);
         if (underCooldown) {
           console.log(`[countersEngine] Channel #${existing.id} is under cluster rate limit backoff. Skipping rename.`);
           return { success: true, channelId: existing.id, name: existing.name, count: rawCount, targetGoal };
         }
         if (existing.name !== expectedName) {
+          await recordChannelRenameAttempt(existing.id, redis);
           await existing.setName(expectedName).catch(err => handleChannelRenameError(err, existing.id, redis));
         }
         if (counter.lastSyncError || newGoalIndex !== counter.currentGoalIndex) {
@@ -323,6 +386,9 @@ export async function createCounterChannel(guild, counter, configStore) {
         name: '\uD83D\uDCCA Server Stats',
         type: ChannelType.GuildCategory
       }).catch(() => null);
+      if (category) {
+        await markBotOwnedChannel(redis, guild.id, category.id);
+      }
     }
 
     if (category && configStore && config.counterCategoryId !== category.id) {
@@ -374,6 +440,8 @@ export async function createCounterChannel(guild, counter, configStore) {
       await persistCounterPatch(guild.id, counter, { channelId: null, lastSyncError: errMsg }, configStore);
       return { success: false, error: errMsg };
     }
+
+    await markBotOwnedChannel(redis, guild.id, channel.id);
 
     await persistCounterPatch(guild.id, counter, {
       channelId: channel.id,
@@ -471,20 +539,39 @@ export async function cleanupEmptyCounterCategory(
 /**
  * Deletes a counter's voice channel on Discord, and removes the empty counter category if no counters remain.
  */
-export async function deleteCounterChannel(guild, channelId, configStore = null) {
+export async function deleteCounterChannel(guild, channelId, configStore = null, redis = null) {
   if (!guild) return { deletedChannel: false, deletedCategory: false };
   let deletedChannel = false;
   let parentChannelId = null;
+  const activeRedis = redis ?? configStore?._redis ?? guild?.client?.redis ?? null;
 
   if (channelId) {
     try {
       const ch = guild.channels.cache.get(channelId) || await guild.channels.fetch(channelId).catch(() => null);
       if (ch) {
-        parentChannelId = ch.parentId ?? null;
-        await ch.delete('Counter deleted via Dashboard').then(() => {
-          deletedChannel = true;
-          console.log(`[countersEngine] Deleted counter channel ${channelId}`);
-        }).catch(() => null);
+        let allowedToDelete = await isBotOwnedChannel(activeRedis, guild.id, ch.id);
+        if (!allowedToDelete && ch.type === ChannelType.GuildVoice) {
+          // Legacy pre-tracking fallback: only allow voice channels under the Stats category
+          const cfg = configStore ? await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false }).catch(() => null) : null;
+          if (cfg?.counterCategoryId && ch.parentId === cfg.counterCategoryId) {
+            allowedToDelete = true;
+          } else if (ch.parentId) {
+            const parentCh = guild.channels.cache.get(ch.parentId) || await guild.channels.fetch(ch.parentId).catch(() => null);
+            if (parentCh && BOT_STATS_CATEGORY_NAME_RE.test(String(parentCh.name ?? '').trim())) {
+              allowedToDelete = true;
+            }
+          }
+        }
+        if (!allowedToDelete) {
+          console.warn(`[countersEngine] Refused to delete non-bot-owned channel ${channelId} in guild ${guild.id}`);
+        } else {
+          parentChannelId = ch.parentId ?? null;
+          await ch.delete('Counter deleted via Dashboard').then(async () => {
+            deletedChannel = true;
+            await unmarkBotOwnedChannel(activeRedis, guild.id, channelId);
+            console.log(`[countersEngine] Deleted counter channel ${channelId}`);
+          }).catch(() => null);
+        }
       }
     } catch (err) {
       console.warn(`[countersEngine] Could not delete channel ${channelId}:`, err.message);
@@ -568,11 +655,13 @@ export async function syncGuildCounters(guild, configStore, redis = null) {
       }
 
       const expectedName = generateCounterChannelName(counter, rawCount, targetGoal);
-      const underCooldown = await isChannelRenameUnderCooldown(existing.id, activeRedis);
+      const underCooldown = await isChannelRenameUnderCooldown(existing.id, activeRedis)
+        || await isChannelRenameBudgetExhausted(existing.id, activeRedis);
       let renameFailedMsg = '';
 
       if (!underCooldown && existing.name !== expectedName) {
         try {
+          await recordChannelRenameAttempt(existing.id, activeRedis);
           await existing.setName(expectedName);
           updated++;
         } catch (renameErr) {

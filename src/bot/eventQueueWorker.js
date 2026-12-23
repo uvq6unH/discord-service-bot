@@ -7,7 +7,9 @@
  *   esports_test_notify, post_selfrole_panel, setup_temp_vc, reset_temp_vc.
  */
 
+import { ChannelType } from 'discord.js';
 import { applyBotProfileUpdate } from './botProfile.js';
+import { isBotOwnedChannel, unmarkBotOwnedChannel } from '../roleSafety.js';
 
 export function startEventQueueWorker(client, configStore, redis, deps = {}) {
   if (!redis) return null;
@@ -200,14 +202,13 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         })
         .setTimestamp();
 
-      if (panel.thumbnailUrl) {
-        embed.setThumbnail(panel.thumbnailUrl);
-      }
-      if (panel.imageUrl) {
-        embed.setImage(panel.imageUrl);
-      }
-
       try {
+        if (panel.thumbnailUrl) {
+          embed.setThumbnail(panel.thumbnailUrl);
+        }
+        if (panel.imageUrl) {
+          embed.setImage(panel.imageUrl);
+        }
         const msg = await channel.send({ embeds: [embed] });
         if (panel.id && msg?.id) {
           const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
@@ -222,6 +223,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         }
       } catch (err) {
         console.error('[event-queue] Error posting reaction selfrole panel:', err.message);
+        throw err;
       }
     } else if (type === 'setup_temp_vc') {
       if (!guildId) return;
@@ -240,6 +242,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         console.log(`[event-queue] VoiceMaster setup completed for ${guildId}: master=${resSetup?.masterChannel?.id}`);
       } catch (err) {
         console.error(`[event-queue] VoiceMaster setup failed for ${guildId}:`, err.message);
+        throw err;
       }
     } else if (type === 'reset_temp_vc') {
       if (!guildId) return;
@@ -249,9 +252,17 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         return;
       }
       try {
+        const cfg = await configStore.getGuildConfig(guildId, { fresh: true }).catch(() => null);
         for (const chId of [job.masterChannelId, job.controlChannelId].filter(Boolean)) {
           const ch = guild.channels.cache.get(chId) || await guild.channels.fetch(chId).catch(() => null);
-          if (ch) await ch.delete('VoiceMaster reset via Dashboard').catch(() => null);
+          if (!ch) continue;
+          const owned = await isBotOwnedChannel(redis, guildId, ch.id);
+          const legacyVoiceMatch = ch.type === ChannelType.GuildVoice && Boolean(cfg?.tempVcCategoryId) && ch.parentId === cfg.tempVcCategoryId;
+          if (owned || legacyVoiceMatch) {
+            await ch.delete('VoiceMaster reset via Dashboard').then(() => unmarkBotOwnedChannel(redis, guildId, ch.id)).catch(() => null);
+          } else {
+            console.warn(`[event-queue] Refused to delete non-bot-owned channel ${chId} during reset_temp_vc in ${guildId}`);
+          }
         }
         const { executeSetupReset } = await import('./commands/handlers/tempVcSetup.js');
         await executeSetupReset(guild, configStore);
@@ -259,7 +270,11 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         console.log(`[event-queue] VoiceMaster reset completed for ${guildId}`);
       } catch (err) {
         console.error(`[event-queue] VoiceMaster reset failed for ${guildId}:`, err.message);
+        throw err;
       }
+    } else if (type === 'invalidate_config') {
+      // Cache invalidation already ran above when guildId is present.
+      return;
     }
   };
 
@@ -281,7 +296,36 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
             job = null;
           }
           if (job) {
-            await processJob(job);
+            let jobTimer = null;
+            const jobPromise = Promise.resolve().then(() => processJob(job));
+            // Prevent unhandledRejection if the timeout wins before jobPromise rejects.
+            jobPromise.catch(() => null);
+            try {
+              await Promise.race([
+                jobPromise,
+                new Promise((_, reject) => {
+                  jobTimer = setTimeout(() => reject(new Error(`Job ${job.type || 'unknown'} timed out after 45s`)), 45_000);
+                  jobTimer.unref?.();
+                }),
+              ]);
+            } catch (jobErr) {
+              const retries = Number(job._retries || 0);
+              console.error(`[event-queue] Job ${job.type || 'unknown'} failed (attempt ${retries + 1}):`, jobErr?.message || jobErr);
+              if (retries < 2 && typeof redis.rpush === 'function') {
+                await redis.rpush(EVENT_QUEUE, JSON.stringify({ ...job, _retries: retries + 1 })).catch(() => null);
+              } else if (typeof redis.lpush === 'function') {
+                await redis.lpush('event_queue:dlq', JSON.stringify({
+                  ...job,
+                  _error: String(jobErr?.message || jobErr),
+                  _failedAt: new Date().toISOString(),
+                })).catch(() => null);
+                if (typeof redis.ltrim === 'function') {
+                  await redis.ltrim('event_queue:dlq', 0, 99).catch(() => null);
+                }
+              }
+            } finally {
+              if (jobTimer) clearTimeout(jobTimer);
+            }
           }
           await new Promise((resolve) => setImmediate(resolve));
         } else {

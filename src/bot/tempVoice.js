@@ -11,6 +11,19 @@ import {
 
 // ── In-memory store for temp voice channels ──────────────────────────────────
 const _tempChannels = new Map(); // channelId -> { ownerId, isLocked }
+const _creatingUsers = new Set(); // `${guildId}:${userId}`
+const _userCreateCooldown = new Map(); // `${guildId}:${userId}` -> timestamp
+const _deletingChannels = new Set(); // channelId
+const TEMP_VC_CREATE_COOLDOWN_MS = 3_000;
+
+export async function cleanupDeletedTempChannel(guildId, channelId, redis = null) {
+  if (!channelId) return;
+  _tempChannels.delete(channelId);
+  _deletingChannels.delete(channelId);
+  if (redis && guildId && typeof redis.hdel === 'function') {
+    await redis.hdel(`guild:${guildId}:temp_vcs`, channelId).catch(() => null);
+  }
+}
 
 export async function getTempChannelOwner(guildId, channelId, redis = null) {
   const tracked = _tempChannels.get(channelId);
@@ -112,6 +125,21 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
     const member = newState.member;
     if (!member) return;
 
+    const createKey = `${guild.id}:${member.id}`;
+    const lastCreated = _userCreateCooldown.get(createKey) ?? 0;
+    if (_creatingUsers.has(createKey) || Date.now() - lastCreated < TEMP_VC_CREATE_COOLDOWN_MS) {
+      return;
+    }
+    _creatingUsers.add(createKey);
+    _userCreateCooldown.set(createKey, Date.now());
+    if (_userCreateCooldown.size > 5_000) {
+      const cutoff = Date.now() - TEMP_VC_CREATE_COOLDOWN_MS;
+      for (const [k, ts] of _userCreateCooldown.entries()) {
+        if (ts < cutoff) _userCreateCooldown.delete(k);
+      }
+    }
+
+    let createdChannel = null;
     try {
       const masterChannel = newState.channel;
       const parentCategory = config.tempVcCategoryId || masterChannel?.parentId || undefined;
@@ -162,6 +190,7 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
         parent: parentCategory,
         permissionOverwrites: overwrites,
       });
+      createdChannel = tempChannel;
 
       // Track it
       _tempChannels.set(tempChannel.id, { ownerId: member.id, isLocked: false });
@@ -171,15 +200,18 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
 
       // Move member into the new channel — re-fetch to ensure fresh voice state
       const freshMember = await guild.members.fetch(member.id).catch(() => member);
+      let moved = false;
       if (freshMember.voice?.channelId) {
         try {
           await freshMember.voice.setChannel(tempChannel);
+          moved = true;
           console.log(`[tempVoice] ✅ Moved ${freshMember.user.tag} → "${roomName}" (${tempChannel.id})`);
         } catch (moveErr) {
           console.error(`[tempVoice] ❌ setChannel failed for ${freshMember.user.tag}: ${moveErr.message} (code: ${moveErr.code})`);
           // Fallback: try via newState
           try {
             await newState.setChannel(tempChannel);
+            moved = true;
             console.log(`[tempVoice] ✅ Fallback move worked for ${freshMember.user.tag}`);
           } catch (e2) {
             console.error(`[tempVoice] ❌ Fallback also failed: ${e2.message}`);
@@ -189,13 +221,25 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
         console.warn(`[tempVoice] ⚠️ ${member.user.tag} left voice before we could move them`);
       }
 
+      if (!moved) {
+        await cleanupDeletedTempChannel(guild.id, tempChannel.id, redis);
+        await tempChannel.delete('Orphan temp voice channel cleanup').catch(() => null);
+        return;
+      }
+
       // Post the control panel into the channel's text chat
       const panel = buildControlPanel(tempChannel.id, member.id);
       await tempChannel.send(panel).catch(() => null);
 
       console.log(`[tempVoice] Created "${roomName}" (${tempChannel.id}) for ${member.user.tag}`);
     } catch (err) {
+      if (createdChannel) {
+        await cleanupDeletedTempChannel(guild.id, createdChannel.id, redis);
+        await createdChannel.delete('Temp voice setup failed').catch(() => null);
+      }
       console.error('[tempVoice] Error creating temp channel:', err.message, err.stack);
+    } finally {
+      _creatingUsers.delete(createKey);
     }
   }
 
@@ -210,16 +254,16 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
       } catch {}
     }
 
-    if (isTempVc && prevChannel.members.size === 0) {
+    if (isTempVc && prevChannel.members.size === 0 && !_deletingChannels.has(prevChannel.id)) {
+      _deletingChannels.add(prevChannel.id);
       try {
-        _tempChannels.delete(prevChannel.id);
-        if (redis) {
-          await redis.hdel(`guild:${guild.id}:temp_vcs`, prevChannel.id).catch(() => null);
-        }
+        await cleanupDeletedTempChannel(guild.id, prevChannel.id, redis);
         await prevChannel.delete('Temp voice channel is empty');
         console.log(`[tempVoice] Deleted empty temp channel (${prevChannel.id})`);
       } catch (err) {
         console.error('[tempVoice] Error deleting temp channel:', err.message);
+      } finally {
+        _deletingChannels.delete(prevChannel.id);
       }
     }
   }

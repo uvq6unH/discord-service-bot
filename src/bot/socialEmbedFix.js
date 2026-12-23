@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { resolveAndValidatePublicHost } from './music/lavalink.js';
 
 export const SOCIAL_PLATFORM_KEYS = ['tiktok', 'twitter', 'instagram', 'facebook', 'reddit', 'threads'];
 
@@ -369,6 +370,68 @@ async function resolveShortSocialRedirect(descriptor, fetchImpl = globalThis.fet
   return descriptor.requiresResolvedRedirect ? null : descriptor;
 }
 
+const MAX_HTML_READ_BYTES = 128 * 1024;
+const MAX_SAFE_REDIRECT_HOPS = 3;
+
+async function readTextCapped(res, maxBytes = MAX_HTML_READ_BYTES) {
+  if (!res) return '';
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let total = 0;
+    let out = '';
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const remaining = maxBytes - total;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        total += slice.byteLength;
+        out += decoder.decode(slice, { stream: total < maxBytes });
+        if (value.byteLength > remaining) {
+          await reader.cancel().catch(() => null);
+          break;
+        }
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      reader.releaseLock?.();
+    }
+  }
+  const full = typeof res.text === 'function' ? await res.text() : '';
+  return full.length > maxBytes ? full.slice(0, maxBytes) : full;
+}
+
+async function safeExternalFetch(url, options, fetchImpl, dnsLookupImpl = null) {
+  const shouldCheckDns = Boolean(dnsLookupImpl) || fetchImpl === globalThis.fetch;
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_SAFE_REDIRECT_HOPS; hop += 1) {
+    let parsed;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      throw new Error('invalid_url');
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('unsafe_protocol');
+    }
+    if (shouldCheckDns) {
+      const ok = await resolveAndValidatePublicHost(parsed.hostname, dnsLookupImpl || undefined);
+      if (!ok) throw new Error('blocked_private_host');
+    }
+    const res = await fetchImpl(currentUrl, { ...options, redirect: 'manual' });
+    if (res && res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.('location');
+      if (!location || hop === MAX_SAFE_REDIRECT_HOPS) return res;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('too_many_redirects');
+}
+
 function makeTimeoutSignal(ms) {
   return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
@@ -377,24 +440,28 @@ function makeTimeoutSignal(ms) {
  * Probe a proxy URL with Discordbot UA to verify it returns real media metadata
  * and check whether an embedded mp4 exceeds Discord's 50 MB inline limit.
  */
-export async function verifyProviderUrl(url, fetchImpl = globalThis.fetch) {
+export async function verifyProviderUrl(url, fetchImpl = globalThis.fetch, dnsLookupImpl = null) {
   if (typeof fetchImpl !== 'function') {
     return { ok: true, metadata: {} };
   }
 
   try {
-    const res = await fetchImpl(url, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: { 'User-Agent': DISCORD_BOT_UA },
-      signal: makeTimeoutSignal(PROXY_VERIFY_TIMEOUT_MS),
-    });
+    const res = await safeExternalFetch(
+      url,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': DISCORD_BOT_UA },
+        signal: makeTimeoutSignal(PROXY_VERIFY_TIMEOUT_MS),
+      },
+      fetchImpl,
+      dnsLookupImpl
+    );
 
     if (!res || !res.ok || (typeof res.status === 'number' && res.status >= 400)) {
       return { ok: false, reason: `http_${res?.status ?? 'error'}` };
     }
 
-    const html = await res.text();
+    const html = await readTextCapped(res, MAX_HTML_READ_BYTES);
     const meta = parseOpenGraphMeta(html);
 
     if (STUB_TITLES.test(meta.title) || STUB_DESCRIPTIONS.test(meta.description)) {
@@ -407,11 +474,15 @@ export async function verifyProviderUrl(url, fetchImpl = globalThis.fetch) {
 
     if (meta.video && /^https?:\/\//i.test(meta.video)) {
       try {
-        const headRes = await fetchImpl(meta.video, {
-          method: 'HEAD',
-          redirect: 'follow',
-          signal: makeTimeoutSignal(VIDEO_HEAD_TIMEOUT_MS),
-        });
+        const headRes = await safeExternalFetch(
+          meta.video,
+          {
+            method: 'HEAD',
+            signal: makeTimeoutSignal(VIDEO_HEAD_TIMEOUT_MS),
+          },
+          fetchImpl,
+          dnsLookupImpl
+        );
         if (headRes && (headRes.status === 404 || headRes.status === 410)) {
           return { ok: false, reason: `video_http_${headRes.status}` };
         }
@@ -446,14 +517,17 @@ function isTransientVerifyFailure(reason) {
 async function fetchOriginalThumbnail(originalUrl, fetchImpl) {
   if (!originalUrl || typeof fetchImpl !== 'function') return '';
   try {
-    const res = await fetchImpl(originalUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: { 'User-Agent': DISCORD_BOT_UA },
-      signal: makeTimeoutSignal(REDIRECT_TIMEOUT_MS),
-    });
+    const res = await safeExternalFetch(
+      originalUrl,
+      {
+        method: 'GET',
+        headers: { 'User-Agent': DISCORD_BOT_UA },
+        signal: makeTimeoutSignal(REDIRECT_TIMEOUT_MS),
+      },
+      fetchImpl
+    );
     if (!res || !res.ok) return '';
-    const html = await res.text();
+    const html = await readTextCapped(res, MAX_HTML_READ_BYTES);
     const meta = parseOpenGraphMeta(html);
     return /^https?:\/\//i.test(meta.image) ? meta.image : '';
   } catch {

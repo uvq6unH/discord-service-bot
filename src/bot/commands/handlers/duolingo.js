@@ -7,17 +7,13 @@ const SUPPORTED_LANGUAGES = {
   en: { name: 'Tiếng Anh (English)', emoji: '🇬🇧' }
 };
 
-function getDayKey(utcOffsetMinutes = 0) {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const local = new Date(utc + utcOffsetMinutes * 60000);
+export function getDayKey(utcOffsetMinutes = 0, now = new Date()) {
+  const local = new Date(now.getTime() + utcOffsetMinutes * 60000);
   return local.toISOString().split('T')[0];
 }
 
-function getPreviousDayKey(utcOffsetMinutes = 0) {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const local = new Date(utc + utcOffsetMinutes * 60000 - 24 * 60 * 60 * 1000);
+export function getPreviousDayKey(utcOffsetMinutes = 0, now = new Date()) {
+  const local = new Date(now.getTime() + utcOffsetMinutes * 60000 - 24 * 60 * 60 * 1000);
   return local.toISOString().split('T')[0];
 }
 

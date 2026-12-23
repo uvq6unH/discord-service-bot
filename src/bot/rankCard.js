@@ -1,19 +1,5 @@
-import path from 'node:path';
-import { Jimp, loadFont } from 'jimp';
-
-let _fontsPromise = null;
-
-function getRankCardFonts() {
-  if (!_fontsPromise) {
-    const f32Path = path.resolve(process.cwd(), 'assets/fonts/open-sans-32-white/open-sans-32-white.fnt');
-    const f16Path = path.resolve(process.cwd(), 'assets/fonts/open-sans-16-white/open-sans-16-white.fnt');
-    _fontsPromise = Promise.all([loadFont(f32Path), loadFont(f16Path)]).catch((err) => {
-      _fontsPromise = null;
-      throw err;
-    });
-  }
-  return _fontsPromise;
-}
+import { Jimp } from 'jimp';
+import { getCachedBitmapFonts, readRemoteJimpImage } from '../utils/jimpRemote.js';
 
 function sanitizeCardText(str) {
   return String(str ?? '')
@@ -82,10 +68,7 @@ export async function renderRankCardBuffer({
   let avatarImg = null;
   if (avatarUrl && typeof avatarUrl === 'string' && /^https?:\/\//i.test(avatarUrl)) {
     try {
-      avatarImg = await Promise.race([
-        Jimp.read(avatarUrl),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('avatar_timeout')), 3_000)),
-      ]);
+      avatarImg = await readRemoteJimpImage(avatarUrl, { timeoutMs: 3_000 });
       if (avatarImg) {
         avatarImg.resize({ w: 128, h: 128 });
         card.composite(avatarImg, 50, 56);
@@ -115,7 +98,7 @@ export async function renderRankCardBuffer({
     card.composite(trackFill, BAR_X, BAR_Y);
   }
 
-  const [font32, font16] = await getRankCardFonts();
+  const [font32, font16] = await getCachedBitmapFonts();
   const cleanName = (sanitizeCardText(username) || 'Discord Member').slice(0, 22);
   const rankBadge = Number.isInteger(rankPosition) && rankPosition > 0
     ? `RANK #${rankPosition}  |  LEVEL ${progress.level}`

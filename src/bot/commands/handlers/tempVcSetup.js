@@ -1,5 +1,6 @@
 import { ChannelType, PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import { getTempChannelOwner, setTempChannelOwner } from '../../tempVoice.js';
+import { markBotOwnedChannel, unmarkBotOwnedChannel, isBotOwnedChannel } from '../../../roleSafety.js';
 
 /**
  * /setup default — Create the Master "Join to Create" voice channel.
@@ -47,6 +48,9 @@ async function executeSetupDefault(guild, configStore, options = {}) {
     permissionOverwrites: overwrites,
   });
 
+  const activeRedis = store?._redis ?? guild?.client?.redis ?? null;
+  await markBotOwnedChannel(activeRedis, guild.id, masterChannel.id);
+
   // Persist config
   await store.updateGuildConfig(guild.id, {
     tempVcEnabled: true,
@@ -68,16 +72,21 @@ async function executeSetupReset(guild, configStore) {
   }
 
   const config = await store.getGuildConfig(guild.id).catch(() => null);
+  const activeRedis = store?._redis ?? guild?.client?.redis ?? null;
   if (config) {
-    if (config.tempVcMasterChannelId) {
-      const ch = guild.channels.cache.get(config.tempVcMasterChannelId)
-        || await guild.channels.fetch(config.tempVcMasterChannelId).catch(() => null);
-      if (ch) await ch.delete('VoiceMaster reset').catch(() => null);
-    }
-    if (config.tempVcControlChannelId) {
-      const ch = guild.channels.cache.get(config.tempVcControlChannelId)
-        || await guild.channels.fetch(config.tempVcControlChannelId).catch(() => null);
-      if (ch) await ch.delete('VoiceMaster reset').catch(() => null);
+    const canDeleteTempVcChannel = async (ch) => {
+      if (!ch) return false;
+      if (await isBotOwnedChannel(activeRedis, guild.id, ch.id)) return true;
+      // Legacy fallback for pre-tracking channels: must be a Voice channel under the configured VoiceMaster category
+      return ch.type === ChannelType.GuildVoice && Boolean(config.tempVcCategoryId) && ch.parentId === config.tempVcCategoryId;
+    };
+    for (const chId of [config.tempVcMasterChannelId, config.tempVcControlChannelId].filter(Boolean)) {
+      const ch = guild.channels.cache.get(chId) || await guild.channels.fetch(chId).catch(() => null);
+      if (ch && await canDeleteTempVcChannel(ch)) {
+        await ch.delete('VoiceMaster reset').then(() => unmarkBotOwnedChannel(activeRedis, guild.id, chId)).catch(() => null);
+      } else if (ch) {
+        console.warn(`[tempVcSetup] Refused to delete non-bot-owned channel ${chId} in guild ${guild.id}`);
+      }
     }
   }
 
@@ -124,6 +133,9 @@ export async function handleVoiceControl(ctx) {
     try {
       // /setup reset
       if (sub === 'reset') {
+        if (isInteraction && source?.options?.getBoolean?.('confirm') === false) {
+          return reply({ content: 'ℹ️ Đã hủy thao tác reset VoiceMaster.', ephemeral: true });
+        }
         await executeSetupReset(guild, store);
         const embed = new EmbedBuilder()
           .setTitle('🗑️ VoiceMaster Reset')
@@ -235,13 +247,13 @@ export async function handleVoiceControl(ctx) {
       }
       if (action === 'permit') {
         const id = value?.replace(/[<@!>]/g, '');
-        if (!id) return reply({ content: '❌ Nhập @user hoặc ID.', ephemeral: true });
+        if (!id || !/^\d{17,20}$/.test(id)) return reply({ content: '❌ Nhập @user hoặc Discord ID hợp lệ.', ephemeral: true });
         await vc.permissionOverwrites.edit(id, { Connect: true, ViewChannel: true });
         return reply({ content: `🟢 Đã cho phép <@${id}> truy cập.`, ephemeral: true });
       }
       if (action === 'reject') {
         const id = value?.replace(/[<@!>]/g, '');
-        if (!id) return reply({ content: '❌ Nhập @user hoặc ID.', ephemeral: true });
+        if (!id || !/^\d{17,20}$/.test(id)) return reply({ content: '❌ Nhập @user hoặc Discord ID hợp lệ.', ephemeral: true });
         await vc.permissionOverwrites.edit(id, { Connect: false });
         const m = guild.members.cache.get(id);
         if (m?.voice?.channelId === vc.id) await m.voice.disconnect().catch(() => null);
@@ -249,7 +261,7 @@ export async function handleVoiceControl(ctx) {
       }
       if (action === 'kick') {
         const id = value?.replace(/[<@!>]/g, '');
-        if (!id) return reply({ content: '❌ Nhập @user hoặc ID.', ephemeral: true });
+        if (!id || !/^\d{17,20}$/.test(id)) return reply({ content: '❌ Nhập @user hoặc Discord ID hợp lệ.', ephemeral: true });
         const m = guild.members.cache.get(id);
         if (m?.voice?.channelId === vc.id) {
           await m.voice.disconnect().catch(() => null);
@@ -259,7 +271,7 @@ export async function handleVoiceControl(ctx) {
       }
       if (action === 'invite') {
         const id = value?.replace(/[<@!>]/g, '');
-        if (!id) return reply({ content: '❌ Nhập @user hoặc ID.', ephemeral: true });
+        if (!id || !/^\d{17,20}$/.test(id)) return reply({ content: '❌ Nhập @user hoặc Discord ID hợp lệ.', ephemeral: true });
         await vc.permissionOverwrites.edit(id, { Connect: true, ViewChannel: true });
         const m = guild.members.cache.get(id);
         if (m) await m.send(`📩 **${actorMember.user.tag}** mời bạn tham gia **${vc.name}** tại **${guild.name}**`).catch(() => null);

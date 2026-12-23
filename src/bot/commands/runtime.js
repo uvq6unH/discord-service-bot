@@ -1,6 +1,6 @@
 import { memberCanUseCommand, canBotExecuteInChannel } from '../../commandAccess.js';
 import { PermissionFlagsBits } from 'discord.js';
-import { AUTO_DEFER_COMMAND_TYPES } from '../constants.js';
+import { AUTO_DEFER_COMMAND_TYPES, EPHEMERAL_AUTO_DEFER_COMMAND_TYPES } from '../constants.js';
 
 export async function createCommandContext({ client, config, configStore, command, source, args }) {
   const isInteraction = 'isChatInputCommand' in source;
@@ -50,7 +50,8 @@ export async function createCommandContext({ client, config, configStore, comman
   }
 
   if (isInteraction && AUTO_DEFER_COMMAND_TYPES.has(command.type) && !source.deferred && !source.replied) {
-    await source.deferReply();
+    const isEphemeral = EPHEMERAL_AUTO_DEFER_COMMAND_TYPES.has(command.type);
+    await source.deferReply(isEphemeral ? { ephemeral: true } : undefined);
   }
 
   return {

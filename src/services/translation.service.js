@@ -43,7 +43,7 @@ export class TranslationService {
     const cacheKey = `${sourceLang}:${targetLang}:${truncatedText}`;
     const cached = this.cache.get(cacheKey);
     if (cached) {
-      console.log(`[TranslationService] Cache hit for key: ${cacheKey}`);
+      console.log(`[TranslationService] Cache hit (len=${truncatedText.length}, src=${sourceLang}, dst=${targetLang})`);
       return cached;
     }
 

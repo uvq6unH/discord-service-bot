@@ -402,9 +402,14 @@ export async function findChampion(query) {
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'd');
 
-  // Exact key match first
+  // Exact key or normalized name match first (prevents "Vi" matching "Anivia")
   for (const [champKey, champ] of Object.entries(data.data)) {
-    if (champKey.toLowerCase() === query) return { alias: champKey, ...champ };
+    const name = champ.name.toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'd');
+    if (champKey.toLowerCase() === q || name === q) return { alias: champKey, ...champ };
   }
   // Partial name match
   for (const [champKey, champ] of Object.entries(data.data)) {

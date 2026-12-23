@@ -126,9 +126,9 @@ export async function handleTftLsd({ source, args, isInteraction, stateStore, gu
       });
     }
 
-    const [matchResults, [, champMap, augMap]] = await Promise.all([
+    const [matchResults, [champMap, augMap]] = await Promise.all([
       batchFetch(matchIds, (id) => getTftMatchDetail(id, region, apiKey)),
-      Promise.all([getTftItems(), getTftChampions(), getTftAugments()]),
+      Promise.all([getTftChampions(), getTftAugments()]),
     ]);
     const matches = matchResults.filter(r => r.status === 'fulfilled').map(r => r.value);
     const failCount = matchResults.filter(r => r.status === 'rejected').length;

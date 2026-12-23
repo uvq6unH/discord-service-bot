@@ -42,6 +42,7 @@ import { handleSocialEmbedFix }                from './bot/socialEmbedFix.js';
 import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig }                       from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
+import { validateAutomatableRole }             from './roleSafety.js';
 import {
   GUILD_CACHE_MEMBER_CHUNK_SIZE,
   GUILD_CACHE_REFRESH_MS,
@@ -154,6 +155,8 @@ export function createBot(configStore, stateStore, redis = null) {
   // Per-instance cooldown tracker — hybrid Map + Redis for heavy commands across instances.
   const commandCooldowns = new CommandCooldowns({ redis });
   const restOptions = getBotRestOptions();
+  const rejectOnRateLimit = (info) =>
+    Boolean(info?.route && String(info.route).includes('/channels/') && Number(info.timeToReset) > 5_000);
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -170,7 +173,7 @@ export function createBot(configStore, stateStore, redis = null) {
       Partials.Reaction,
       Partials.User
     ],
-    ...(restOptions ? { rest: restOptions } : {}),
+    rest: { ...(restOptions || {}), rejectOnRateLimit },
   });
   if (restOptions) {
     try {
@@ -251,6 +254,16 @@ export function createBot(configStore, stateStore, redis = null) {
       const guild = reaction.message.guild;
       if (!guild) return;
       if (!guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)) return;
+
+      const guildRole = guild.roles?.cache?.get(matchedRole.roleId);
+      const roleCheck = validateAutomatableRole(guildRole, {
+        guildId: guild.id,
+        botTopPosition: guild.members.me?.roles?.highest?.position,
+      });
+      if (!roleCheck.ok) {
+        console.warn(`[reaction-role] Blocked unsafe role ${matchedRole.roleId} in guild ${guild.id}: ${roleCheck.reason}`);
+        return;
+      }
 
       const member = await guild.members.fetch(user.id).catch(() => null);
       if (!member) return;
@@ -576,19 +589,33 @@ export function createBot(configStore, stateStore, redis = null) {
 
   // ── Member auto-role + welcome ──────────────────────────────────────────────
   client.on(Events.GuildMemberAdd, async (member) => {
-    const config = await configStore.getGuildConfig(member.guild.id);
+    try {
+      const config = await configStore.getGuildConfig(member.guild.id);
 
-    if (config.rolesEnabled && config.autoRoleId) {
-      await member.roles.add(config.autoRoleId).catch(() => null);
+      if (config.rolesEnabled && config.autoRoleId) {
+        const me = member.guild.members?.me;
+        const autoRole = member.guild.roles?.cache?.get(config.autoRoleId);
+        const autoRoleCheck = validateAutomatableRole(autoRole, {
+          guildId: member.guild.id,
+          botTopPosition: me?.roles?.highest?.position,
+        });
+        if (me?.permissions?.has(PermissionFlagsBits.ManageRoles) && autoRoleCheck.ok) {
+          await member.roles.add(config.autoRoleId).catch(() => null);
+        } else if (!autoRoleCheck.ok) {
+          console.warn(`[auto-role] Blocked unsafe autoRoleId ${config.autoRoleId} in guild ${member.guild.id}: ${autoRoleCheck.reason}`);
+        }
+      }
+
+      if (!config.enabled || !config.welcomeEnabled || !config.welcomeChannelId) return;
+
+      const channel = await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null);
+      if (!channel?.isTextBased()) return;
+
+      await channel.send(formatMessage(config.welcomeMessage, member)).catch(() => null);
+      await sendLog(member.guild, config, `Welcomed ${member.user.tag}.`);
+    } catch (err) {
+      console.error(`[bot] GuildMemberAdd error in ${member?.guild?.id}:`, err?.message || err);
     }
-
-    if (!config.enabled || !config.welcomeEnabled || !config.welcomeChannelId) return;
-
-    const channel = await member.guild.channels.fetch(config.welcomeChannelId).catch(() => null);
-    if (!channel?.isTextBased()) return;
-
-    await channel.send(formatMessage(config.welcomeMessage, member)).catch(() => null);
-    await sendLog(member.guild, config, `Welcomed ${member.user.tag}.`);
   });
 
   // ── Interaction handler ─────────────────────────────────────────────────────

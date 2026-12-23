@@ -4,6 +4,7 @@ import { findChampion, getChampionDetail, getItemData, getRuneData, getLatestPat
 import { Jimp } from 'jimp';
 import path from 'node:path';
 import fs from 'node:fs';
+import { readRemoteJimpImage } from '../utils/jimpRemote.js';
 
 // Map to hold active quiz sessions in memory.
 // Keyed by channelId:userId.
@@ -117,7 +118,7 @@ export async function generateGridImage(champions, channelId) {
 
   const promises = champions.map(async (champ, idx) => {
     try {
-      const img = await Jimp.read(champ.iconUrl);
+      const img = await readRemoteJimpImage(champ.iconUrl, { timeoutMs: 4_000 });
       img.resize({ w: iconSize, h: iconSize });
 
       const colIdx = idx % cols;
@@ -135,9 +136,7 @@ export async function generateGridImage(champions, channelId) {
   await Promise.all(promises);
 
   const tempDir = path.join(process.cwd(), 'data', 'temp');
-  if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true });
-  }
+  await fs.promises.mkdir(tempDir, { recursive: true });
 
   const outPath = path.join(tempDir, `connections_${channelId}.png`);
   await gridImage.write(outPath);
@@ -217,7 +216,7 @@ export async function generateBuildBanner(runeString, coreItems, channelId) {
     
     const promises = urls.map(async (url, idx) => {
       try {
-        const img = await Jimp.read(url);
+        const img = await readRemoteJimpImage(url, { timeoutMs: 4_000 });
         img.resize({ w: iconSize, h: iconSize });
         const x = padding + idx * (iconSize + padding);
         const y = padding;
@@ -230,10 +229,8 @@ export async function generateBuildBanner(runeString, coreItems, channelId) {
     await Promise.all(promises);
     
     const tempDir = path.join(process.cwd(), 'data', 'temp');
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
-    }
-    
+    await fs.promises.mkdir(tempDir, { recursive: true });
+
     const outPath = path.join(tempDir, `build_${channelId}.png`);
     await banner.write(outPath);
     return outPath;
@@ -1163,9 +1160,10 @@ export function buildQuizEmbed(session) {
         return `\`${idx + 1}.\` **${guess.name}**:\n${formatAttributeLine(guess, comp)}`;
       });
 
+      const rawHistory = lines.join('\n');
       embed.addFields({
         name: 'Lịch sử đoán tướng',
-        value: lines.join('\n')
+        value: rawHistory.length > 1020 ? `${rawHistory.slice(0, 1017)}...` : rawHistory
       });
     }
 
@@ -1218,7 +1216,7 @@ export function buildQuizEmbed(session) {
       },
       {
         name: 'Mô tả chiêu thức (Đã ẩn tên)',
-        value: `> ${session.abilityDescription}`
+        value: `> ${String(session.abilityDescription ?? '').slice(0, 990)}`
       }
     );
 

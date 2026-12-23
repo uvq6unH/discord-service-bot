@@ -19,7 +19,7 @@ import { PermissionFlagsBits, EmbedBuilder, AttachmentBuilder } from 'discord.js
 import { resolveEmojiNames } from './emojiMap.js';
 import { withRedisLock } from '../distributedLock.js';
 import { isGuildInaccessible, setGuildLifecycle } from '../guildLifecycle.js';
-import { parseRedisImageRef, getReminderImage } from '../reminderImageStore.js';
+import { parseRedisImageRef, getReminderImage, deleteReminderImage } from '../reminderImageStore.js';
 
 export function isValidImageUrl(url) {
   if (!url || typeof url !== 'string') return false;
@@ -63,7 +63,18 @@ export const _inMemoryClaims = new Map();
 setInterval(() => {
   if (_inMemoryClaims.size > 10_000) _inMemoryClaims.clear();
   if (_recentlyFiredInMemory.size > 10_000) _recentlyFiredInMemory.clear();
-}, 24 * 60 * 60 * 1000).unref();
+  const cutoff = Date.now() - DISPATCH_WINDOW_MS;
+  for (const [k, arr] of _dispatchHistory.entries()) {
+    const recent = Array.isArray(arr) ? arr.filter((t) => t > cutoff) : [];
+    if (recent.length === 0) _dispatchHistory.delete(k);
+    else _dispatchHistory.set(k, recent);
+  }
+  while (_dispatchHistory.size > 5_000) {
+    const firstKey = _dispatchHistory.keys().next().value;
+    if (firstKey === undefined) break;
+    _dispatchHistory.delete(firstKey);
+  }
+}, 15 * 60 * 1000).unref();
 
 export function _resetWorkerStateForTest() {
   if (_activeWorkerInterval) {
@@ -1043,11 +1054,12 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
         const rawCheck = await redis.get(claimKey);
         const parsedCheck = rawCheck ? (typeof rawCheck === 'string' ? JSON.parse(rawCheck) : rawCheck) : null;
         const currentExpires = Number(parsedCheck?.leaseExpiresAt || 0);
+        const elapsedWallMs = Date.now() - leaseAcquiredWallTime;
         if (
           !parsedCheck ||
           parsedCheck.token !== leaseToken ||
           parsedCheck.status !== 'dispatching' ||
-          (currentExpires && referenceNow >= currentExpires - 3_000)
+          (currentExpires && (referenceNow + elapsedWallMs) >= currentExpires - 3_000)
         ) {
           console.warn(`[reminder] Fencing abort: Pre-send JIT check failed for ${reminder.id} (status: ${parsedCheck?.status}, token mismatch: ${parsedCheck?.token !== leaseToken}). Aborting send.`);
           return reminder;
@@ -1065,11 +1077,12 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
       const rawCheck = _inMemoryClaims.get(claimKey);
       const parsedCheck = rawCheck ? (typeof rawCheck === 'string' ? JSON.parse(rawCheck) : rawCheck) : null;
       const currentExpires = Number(parsedCheck?.leaseExpiresAt || 0);
+      const elapsedWallMs = Date.now() - leaseAcquiredWallTime;
       if (
         !parsedCheck ||
         parsedCheck.token !== leaseToken ||
         parsedCheck.status !== 'dispatching' ||
-        (currentExpires && referenceNow >= currentExpires - 3_000)
+        (currentExpires && (referenceNow + elapsedWallMs) >= currentExpires - 3_000)
       ) {
         console.warn(`[reminder] Fencing abort: In-memory pre-send check failed for ${reminder.id}. Aborting send.`);
         return reminder;
@@ -1405,6 +1418,11 @@ async function _executeReminderTick(discordClient, configStore, redis = null) {
               console.log(`[reminder] Skipped stale recurring reminder ${reminder.id} (was ${Math.round(staleMs / 60000)}m late), rescheduled to ${res.reminder?.time}`);
             } else if (res?.ok && res.action === 'deleted') {
               console.log(`[reminder] Discarded stale one-shot reminder ${reminder.id} (was ${Math.round(staleMs / 60000)}m late)`);
+              const imgId = parseRedisImageRef(reminder.imageUrl);
+              if (imgId && redis) {
+                const stillUsed = Array.isArray(res.reminders) && res.reminders.some((r) => parseRedisImageRef(r?.imageUrl) === imgId);
+                if (!stillUsed) await deleteReminderImage(redis, guildId, imgId).catch(() => null);
+              }
             }
             continue;
           }
@@ -1490,7 +1508,7 @@ export async function reminderTick(discordClient, configStore) {
         return await withRedisLock(redis, 'lock:reminder-worker:tick', 50, async () => {
           lockAcquired = true;
           await _executeReminderTick(discordClient, configStore, redis);
-        }, { waitMs: 150 });
+        }, { waitMs: 150, autoRenew: true });
       } catch (err) {
         if (!lockAcquired && err.message?.includes('Could not acquire distributed lock')) {
           // Multi-instance deduplication: một instance khác đã nhận tick này

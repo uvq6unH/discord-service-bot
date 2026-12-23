@@ -313,23 +313,39 @@ function _collectAllSets(full) {
   return entries.map((e) => e.set);
 }
 
+let _tftStaticInFlight = null;
+
 export async function getTftStaticData() {
   const cacheKey = 'cdragon:tft:full';
-  let data = _cache.get(cacheKey);
-  if (data) return data;
+  const cached = _cache.get(cacheKey);
+  if (cached) return cached;
 
-  try {
-    data = await httpGet(`${CDRAGON_TFT}/vi_vn.json`);
-  } catch {
-    try {
-      data = await httpGet(`${CDRAGON_TFT}/en_us.json`);
-    } catch (e) {
-      console.error('[CDragon] Failed to fetch TFT static data:', e.message);
-      data = { items: [], augments: [], sets: {} };
-    }
+  if (_tftStaticInFlight) {
+    return _tftStaticInFlight;
   }
-  _cache.set(cacheKey, data, TTL.cdragon);
-  return data;
+
+  _tftStaticInFlight = (async () => {
+    let data = null;
+    let failed = false;
+    try {
+      data = await httpGet(`${CDRAGON_TFT}/vi_vn.json`);
+    } catch {
+      try {
+        data = await httpGet(`${CDRAGON_TFT}/en_us.json`);
+      } catch (e) {
+        console.error('[CDragon] Failed to fetch TFT static data:', e.message);
+        data = { items: [], augments: [], sets: {} };
+        failed = true;
+      }
+    }
+    // Use short negative TTL (60s) on upstream failure instead of caching empty data for 1h
+    _cache.set(cacheKey, data, failed ? 60_000 : TTL.cdragon);
+    return data;
+  })().finally(() => {
+    _tftStaticInFlight = null;
+  });
+
+  return _tftStaticInFlight;
 }
 
 export async function getTftItems() {

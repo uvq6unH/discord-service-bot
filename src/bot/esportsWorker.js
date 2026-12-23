@@ -55,7 +55,22 @@ export function startEsportsWorker(client, configStore, redis) {
   return handle;
 }
 
+let _isCycleRunning = false;
+
 export async function processEsportsWorkerCycle(client, configStore, redis, now = new Date()) {
+  if (_isCycleRunning) {
+    console.warn('[esportsWorker] Prior cycle still running; skipping overlapping tick.');
+    return;
+  }
+  _isCycleRunning = true;
+  try {
+    return await _runEsportsWorkerCycle(client, configStore, redis, now);
+  } finally {
+    _isCycleRunning = false;
+  }
+}
+
+async function _runEsportsWorkerCycle(client, configStore, redis, now = new Date()) {
 
   // Get current HH:MM in Asia/Ho_Chi_Minh (UTC+7)
   const timeFormatter = new Intl.DateTimeFormat('en-GB', {
@@ -95,61 +110,73 @@ export async function processEsportsWorkerCycle(client, configStore, redis, now 
       const configuredDailyTime = config.esportsDailyTime || '08:00';
       if (currentHHMM >= configuredDailyTime) {
         const dailyKey = `guild:${guild.id}:esports_daily:${todayYMD}`;
-        const claimedDaily = await claimDedupKey(_postedDailyCache, redis, dailyKey, 90_000);
+        if (!_postedDailyCache.has(dailyKey)) {
+          // Fetch BEFORE claiming 25h dedup so transient API outages don't lock out the entire day
+          let dailyData = null;
+          let fetchOk = false;
+          try {
+            dailyData = await getDailyMatchesForLeagues(targetLeagues, todayYMD);
+            fetchOk = true;
+          } catch (fetchErr) {
+            console.warn(`[esportsWorker] Daily schedule fetch failed for ${guild.id}, will retry next cycle:`, fetchErr?.message || fetchErr);
+          }
 
-        if (claimedDaily) {
-          const dailyData = await getDailyMatchesForLeagues(targetLeagues, todayYMD);
-          if (dailyData && dailyData.length > 0) {
-            const embeds = dailyData.map((group, idx) => {
-              const matchesText = group.matches.map((m) => {
-                const unixSec = Math.floor(new Date(m.startTime).getTime() / 1000);
-                const timeTag = `<t:${unixSec}:t>`;
-                const relativeTag = `<t:${unixSec}:R>`;
+          if (fetchOk) {
+            const claimedDaily = await claimDedupKey(_postedDailyCache, redis, dailyKey, 90_000);
+            if (claimedDaily) {
+              if (dailyData && dailyData.length > 0) {
+                const embeds = dailyData.map((group, idx) => {
+                  const matchesText = group.matches.map((m) => {
+                    const unixSec = Math.floor(new Date(m.startTime).getTime() / 1000);
+                    const timeTag = `<t:${unixSec}:t>`;
+                    const relativeTag = `<t:${unixSec}:R>`;
 
-                let vsStr = `**${m.team1}** 🆚 **${m.team2}**`;
-                let stateBadge = '📅 **SẮP BẮT ĐẦU**';
+                    let vsStr = `**${m.team1}** 🆚 **${m.team2}**`;
+                    let stateBadge = '📅 **SẮP BẮT ĐẦU**';
 
-                if (m.state === 'inProgress') {
-                  stateBadge = '🔴 **ĐANG THI ĐẤU**';
-                } else if (m.state === 'completed') {
-                  const scorePart = (m.score1 !== null && m.score2 !== null) ? `[ **${m.score1}** ] 🆚 [ **${m.score2}** ]` : '🆚';
-                  vsStr = `**${m.team1}** ${scorePart} **${m.team2}**`;
-                  const winnerTag = m.winnerName ? ` 🏆 **${m.winnerName}**` : '';
-                  stateBadge = `✅ **ĐÃ KẾT THÚC**${winnerTag}`;
+                    if (m.state === 'inProgress') {
+                      stateBadge = '🔴 **ĐANG THI ĐẤU**';
+                    } else if (m.state === 'completed') {
+                      const scorePart = (m.score1 !== null && m.score2 !== null) ? `[ **${m.score1}** ] 🆚 [ **${m.score2}** ]` : '🆚';
+                      vsStr = `**${m.team1}** ${scorePart} **${m.team2}**`;
+                      const winnerTag = m.winnerName ? ` 🏆 **${m.winnerName}**` : '';
+                      stateBadge = `✅ **ĐÃ KẾT THÚC**${winnerTag}`;
+                    }
+
+                    return (
+                      `⚔️ ${vsStr}\n` +
+                      `⏰ **Thời gian:** ${timeTag} (${relativeTag}) | 🎮 **Thể thức:** \`${m.strategy || 'BO3'}\` | ${stateBadge}\n`
+                    );
+                  }).join('\n');
+
+                  const card = new EmbedBuilder()
+                    .setTitle(`${group.league.icon} ${group.league.name.toUpperCase()}`)
+                    .setDescription(matchesText || 'Không có trận đấu nào.')
+                    .setColor(idx % 2 === 0 ? 0xFF4655 : 0x00FF88);
+
+                  if (group.league?.logoUrl) card.setThumbnail(group.league.logoUrl);
+
+                  if (idx === dailyData.length - 1) {
+                    card.setFooter({ text: `Riot LoL Esports Pipeline • Today (${todayYMD})` }).setTimestamp();
+                  }
+                  return card;
+                });
+
+                for (let i = 0; i < embeds.length; i += 10) {
+                  const chunk = embeds.slice(i, i + 10);
+                  const content = i === 0 ? `📅 **[LỊCH THI ĐẤU HÀNG NGÀY - ${todayYMD}]**` : undefined;
+                  await channel.send({ ...(content ? { content } : {}), embeds: chunk }).catch((err) => console.error('[esportsWorker] Send daily error:', err.message));
                 }
-
-                return (
-                  `⚔️ ${vsStr}\n` +
-                  `⏰ **Thời gian:** ${timeTag} (${relativeTag}) | 🎮 **Thể thức:** \`${m.strategy || 'BO3'}\` | ${stateBadge}\n`
-                );
-              }).join('\n');
-
-              const card = new EmbedBuilder()
-                .setTitle(`${group.league.icon} ${group.league.name.toUpperCase()}`)
-                .setDescription(matchesText || 'Không có trận đấu nào.')
-                .setColor(idx % 2 === 0 ? 0xFF4655 : 0x00FF88);
-
-              if (group.league?.logoUrl) card.setThumbnail(group.league.logoUrl);
-
-              if (idx === dailyData.length - 1) {
-                card.setFooter({ text: `Riot LoL Esports Pipeline • Today (${todayYMD})` }).setTimestamp();
+              } else {
+                const noMatchEmbed = new EmbedBuilder()
+                  .setTitle('📅 Lịch thi đấu hôm nay')
+                  .setDescription(`Hôm nay (**${todayYMD}**) không có trận đấu nào trong các giải đang theo dõi.\n\n🔍 Các giải: ${targetLeagues.map(l => `\`${l.toUpperCase()}\``).join(', ')}`)
+                  .setColor(0x95A5A6)
+                  .setFooter({ text: 'Riot LoL Esports Pipeline' })
+                  .setTimestamp();
+                await channel.send({ embeds: [noMatchEmbed] }).catch((err) => console.error('[esportsWorker] Send no-match daily error:', err.message));
               }
-              return card;
-            });
-
-            for (let i = 0; i < embeds.length; i += 10) {
-              const chunk = embeds.slice(i, i + 10);
-              const content = i === 0 ? `📅 **[LỊCH THI ĐẤU HÀNG NGÀY - ${todayYMD}]**` : undefined;
-              await channel.send({ ...(content ? { content } : {}), embeds: chunk }).catch((err) => console.error('[esportsWorker] Send daily error:', err.message));
             }
-          } else {
-            const noMatchEmbed = new EmbedBuilder()
-              .setTitle('📅 Lịch thi đấu hôm nay')
-              .setDescription(`Hôm nay (**${todayYMD}**) không có trận đấu nào trong các giải đang theo dõi.\n\n🔍 Các giải: ${targetLeagues.map(l => `\`${l.toUpperCase()}\``).join(', ')}`)
-              .setColor(0x95A5A6)
-              .setFooter({ text: 'Riot LoL Esports Pipeline' })
-              .setTimestamp();
-            await channel.send({ embeds: [noMatchEmbed] }).catch((err) => console.error('[esportsWorker] Send no-match daily error:', err.message));
           }
         }
       }

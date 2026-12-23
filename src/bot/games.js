@@ -47,18 +47,36 @@ export function parseBet(value) {
   return Number.isFinite(amount) ? amount : 0;
 }
 
-export function createDeck() {
+export const MAX_BLACKJACK_PLAYERS = 6;
+
+export function createShoe(decks = 6) {
   const suits = ['♠', '♥', '♦', '♣'];
   const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-  const deck = [];
-  for (const suit of suits) {
-    for (const rank of ranks) deck.push({ rank, suit });
+  const shoe = [];
+  const deckCount = Math.max(1, Math.floor(Number(decks) || 6));
+  for (let d = 0; d < deckCount; d++) {
+    for (const suit of suits) {
+      for (const rank of ranks) shoe.push({ rank, suit });
+    }
   }
-  for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [deck[i], deck[j]] = [deck[j], deck[i]];
+  for (let i = shoe.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [shoe[i], shoe[j]] = [shoe[j], shoe[i]];
   }
-  return deck;
+  return shoe;
+}
+
+export function drawCard(sessionOrDeck) {
+  const deck = Array.isArray(sessionOrDeck) ? sessionOrDeck : sessionOrDeck?.deck;
+  if (!Array.isArray(deck)) return createShoe(6).pop();
+  if (deck.length === 0) {
+    deck.push(...createShoe(6));
+  }
+  return deck.pop();
+}
+
+export function createDeck() {
+  return createShoe(1);
 }
 
 export function handValue(hand) {
@@ -310,7 +328,7 @@ export function createBlackjackPlayer(user, bet, deck, balanceAfterReserved) {
   return {
     userId: user.id,
     username: user.username,
-    hands: [{ cards: [deck.pop(), deck.pop()], bet, done: false, didDouble: false }],
+    hands: [{ cards: [drawCard(deck), drawCard(deck)], bet, done: false, didDouble: false }],
     activeHandIndex: 0,
     balanceAfterReserved
   };
@@ -330,7 +348,7 @@ export function activeBlackjackHand(session) {
 }
 
 export function drawToBlackjackHand(session, handState) {
-  handState.cards.push(session.deck.pop());
+  handState.cards.push(drawCard(session));
   if (handValue(handState.cards) >= 21) {
     handState.done = true;
   }
@@ -349,18 +367,19 @@ export function advanceBlackjackHand(session) {
 
 function settleBlackjackSession(client, session) {
   while (shouldDealerHit(session)) {
-    session.dealer.push(session.deck.pop());
+    session.dealer.push(drawCard(session));
   }
 
   const dealerValue = handValue(session.dealer);
   let totalPayout = 0;
   const results = [];
   for (const { player, handState } of blackjackHands(session)) {
-    if (handState.outcome === 'canceled') {
-      // Refund the original bet on cancel
-      handState.payout = handState.bet ?? 0;
+    if (handState.outcome === 'surrender' || handState.outcome === 'canceled') {
+      // Surrender refunds 50% of the original bet (only permitted on initial 2-card hand)
+      handState.outcome = 'surrender';
+      handState.payout = Math.floor((handState.bet ?? 0) * 0.5);
       totalPayout += handState.payout;
-      results.push(`${player.username}: ${formatHand(handState.cards)} - canceled (refunded)`);
+      results.push(`${player.username}: ${formatHand(handState.cards)} - surrendered (50% refunded)`);
       continue;
     }
     const playerValue = handValue(handState.cards);
@@ -420,23 +439,25 @@ export function buildBlackjackPayload(config, session) {
   const canAct = !finished && active;
   const canDouble = canAct && active.cards.length === 2 && !active.didDouble && activePlayer.balanceAfterReserved >= active.bet;
   const canSplit = canAct && activePlayer.hands.length < 2 && isPair(active.cards) && activePlayer.balanceAfterReserved >= active.bet;
+  const canSurrender = canAct && activePlayer.hands.length === 1 && active.cards.length === 2 && !active.didDouble;
+  const tableFull = session.players.length >= MAX_BLACKJACK_PLAYERS;
   const embed = new EmbedBuilder()
     .setTitle(finished ? 'Blackjack - finished' : 'Blackjack')
     .setDescription(fields.join('\n'))
     .setColor(finished ? 0x5865f2 : 0x3ba55d)
-    .setFooter({ text: 'Only the current player can act. Others can Join with the same Silver bet before dealer resolves.' });
+    .setFooter({ text: `Max ${MAX_BLACKJACK_PLAYERS} players per table. Surrender returns 50% on initial 2 cards only.` });
 
   const components = canAct
     ? [
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('bj:join').setLabel('Join').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId('bj:join').setLabel('Join').setStyle(ButtonStyle.Success).setDisabled(tableFull),
         new ButtonBuilder().setCustomId('bj:hit').setLabel('Hit').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId('bj:stand').setLabel('Theo / Stand').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId('bj:double').setLabel('x2').setStyle(ButtonStyle.Success).setDisabled(!canDouble),
         new ButtonBuilder().setCustomId('bj:split').setLabel('Split').setStyle(ButtonStyle.Success).setDisabled(!canSplit)
       ),
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('bj:cancel').setLabel('Huy').setStyle(ButtonStyle.Danger)
+        new ButtonBuilder().setCustomId('bj:surrender').setLabel('Surrender (50%)').setStyle(ButtonStyle.Danger).setDisabled(!canSurrender)
       )
     ]
     : [];
@@ -448,7 +469,7 @@ export async function finishBlackjackSession(client, session, config) {
   const result = settleBlackjackSession(client, session);
   session.totalPayout = result.totalPayout;
   const msgId = session.messageId;
-  const allCanceled = session.players.every((p) => p.hands.every((h) => h.outcome === 'canceled'));
+  const allCanceled = session.players.every((p) => p.hands.every((h) => h.outcome === 'surrender' || h.outcome === 'canceled'));
   const terminalState = allCanceled ? 'SETTLED_CANCELLED' : (result.totalPayout > 0 ? 'SETTLED_WIN' : 'SETTLED_LOSS');
   const statusMap = {
     SETTLED_WIN: 'settled_win',
@@ -576,8 +597,7 @@ export function buildPokerPayload(config, session) {
         )
       ),
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`vp:draw:${session.userId}`).setLabel('Draw').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`vp:cancel:${session.userId}`).setLabel('Huy').setStyle(ButtonStyle.Danger)
+        new ButtonBuilder().setCustomId(`vp:draw:${session.userId}`).setLabel('Draw').setStyle(ButtonStyle.Primary)
       )
     ];
 
@@ -587,12 +607,12 @@ export function buildPokerPayload(config, session) {
 export async function finishPokerSession(client, session, config, canceled = false) {
   let payout = 0;
   if (canceled) {
-    // Refund the full bet on cancel
-    payout = session.bet;
+    // Legacy cancel button treated as forfeit — never refund bet after cards are dealt
+    payout = 0;
   } else {
     for (let i = 0; i < session.hand.length; i += 1) {
       if (!session.held.has(i)) {
-        session.hand[i] = session.deck.pop();
+        session.hand[i] = drawCard(session);
       }
     }
     payout = session.bet * evaluateVideoPoker(session.hand).multiplier;
@@ -785,6 +805,10 @@ export async function handleBlackjackButton(interaction, { client, config }) {
     }
 
     if (action === 'join') {
+      if (session.players.length >= MAX_BLACKJACK_PLAYERS) {
+        await interaction.reply({ content: `Table is full (max ${MAX_BLACKJACK_PLAYERS} players).`, ephemeral: true });
+        return;
+      }
       if (session.players.some((player) => player.userId === interaction.user.id)) {
         await interaction.reply({ content: 'You are already at this table.', ephemeral: true });
         return;
@@ -850,7 +874,7 @@ export async function handleBlackjackButton(interaction, { client, config }) {
           targetPlayer.balanceAfterReserved = balance[targetSession.currency] ?? Math.max(0, (targetPlayer.balanceAfterReserved ?? 0) - targetHand.bet);
           targetHand.bet *= 2;
           targetHand.didDouble = true;
-          targetHand.cards.push(targetSession.deck.pop());
+          targetHand.cards.push(drawCard(targetSession));
           targetHand.done = true;
         }
       });
@@ -875,9 +899,9 @@ export async function handleBlackjackButton(interaction, { client, config }) {
           const targetHand = activeBlackjackHand(targetSession);
           targetPlayer.balanceAfterReserved = balance[targetSession.currency] ?? Math.max(0, (targetPlayer.balanceAfterReserved ?? 0) - targetHand.bet);
           const secondCard = targetHand.cards.pop();
-          targetHand.cards.push(targetSession.deck.pop());
+          targetHand.cards.push(drawCard(targetSession));
           targetPlayer.hands.splice(targetPlayer.activeHandIndex + 1, 0, {
-            cards: [secondCard, targetSession.deck.pop()],
+            cards: [secondCard, drawCard(targetSession)],
             bet: targetHand.bet,
             done: false,
             didDouble: false
@@ -885,12 +909,17 @@ export async function handleBlackjackButton(interaction, { client, config }) {
         }
       });
       if (!res.ok) return;
-    } else if (action === 'cancel') {
-      for (const handState of player.hands) {
-        handState.done = true;
-        handState.outcome = 'canceled';
-        handState.payout = 0;
+    } else if (action === 'surrender' || action === 'cancel') {
+      if (player.hands.length > 1 || hand.cards.length !== 2 || hand.didDouble) {
+        await interaction.reply({
+          content: 'Chỉ có thể đầu hàng (Surrender) ở 2 lá bài đầu tiên trước khi rút, tách hoặc gấp đôi.',
+          ephemeral: true,
+        });
+        return;
       }
+      hand.done = true;
+      hand.outcome = 'surrender';
+      hand.payout = Math.floor((hand.bet ?? 0) * 0.5);
     }
 
     advanceBlackjackHand(session);

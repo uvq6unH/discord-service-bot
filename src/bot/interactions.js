@@ -15,6 +15,7 @@ import { handleBlackjackButton, handlePokerButton } from './games.js';
 import { sendTicketLog } from './logging.js';
 import { buildControlPanel, getTempChannelOwner, setTempChannelOwner } from './tempVoice.js';
 import { buildTicketTranscriptHtml, fetchTicketMessages } from './ticketTranscript.js';
+import { validateAutomatableRole } from '../roleSafety.js';
 
 async function canControlTempChannel(interaction, channel, fallbackOwnerId, client) {
   if (
@@ -509,13 +510,18 @@ export async function handleComponentInteraction(interaction, { client, config, 
       return;
     }
     const guildRole = interaction.guild?.roles?.cache?.get(roleId);
-    if (guildRole?.managed) {
-      await interaction.reply({ content: 'This role cannot be self-assigned.', ephemeral: true });
-      return;
-    }
     const meHighestPos = interaction.guild?.members?.me?.roles?.highest?.position;
-    if (Number.isFinite(guildRole?.position) && Number.isFinite(meHighestPos) && guildRole.position >= meHighestPos) {
-      await interaction.reply({ content: 'Bot cannot manage this role due to role hierarchy.', ephemeral: true });
+    const roleCheck = validateAutomatableRole(guildRole, {
+      guildId: interaction.guild?.id,
+      botTopPosition: meHighestPos,
+    });
+    if (!roleCheck.ok) {
+      const msg = roleCheck.reason === 'ROLE_HIERARCHY'
+        ? 'Bot cannot manage this role due to role hierarchy.'
+        : roleCheck.reason === 'DANGEROUS_PERMISSIONS'
+          ? 'This role grants dangerous permissions and cannot be self-assigned.'
+          : 'This role cannot be self-assigned.';
+      await interaction.reply({ content: msg, ephemeral: true });
       return;
     }
     const roleName = roleConfig?.label || guildRole?.name || 'Role';

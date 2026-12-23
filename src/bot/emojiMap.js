@@ -70,7 +70,9 @@ const EMOJI_MAP = {
  */
 export function resolveEmojiNames(text, guild = null) {
   if (!text) return text;
-  return text.replace(/:([a-zA-Z0-9_]+):/g, (match, name) => {
+  // Preserve already-formatted Discord custom emojis (<:name:id> and <a:name:id>) intact
+  return text.replace(/<a?:[a-zA-Z0-9_]+:\d+>|:([a-zA-Z0-9_]+):/g, (match, name) => {
+    if (!name) return match;
     if (guild) {
       const custom = guild.emojis.cache.find(
         (e) => e.name.toLowerCase() === name.toLowerCase()
