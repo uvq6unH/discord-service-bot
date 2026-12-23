@@ -434,7 +434,7 @@ describe('Phase 1 Group B — Encryption Key Alignment & Legacy Secret Continuit
       tftApiKey: 'RGAPI-legacy-tft-2'
     });
     const oldCiphertext = mockRedis.store.get('config:secrets:guild_legacy_sec');
-    expect(oldCiphertext).toMatch(/^v1:/);
+    expect(oldCiphertext).toMatch(/^v2:/);
 
     // Bot process WITH CONFIG_ENCRYPTION_KEY reads the legacy Redis ciphertext
     process.env.CONFIG_ENCRYPTION_KEY = 'shared_bot_dashboard_secret_key_32_chars';
@@ -447,7 +447,7 @@ describe('Phase 1 Group B — Encryption Key Alignment & Legacy Secret Continuit
     // Next write upgrades ciphertext in Redis to the new primary key
     await botStore.updateGuildConfig('guild_legacy_sec', { prefix: '?' });
     const upgradedCiphertext = mockRedis.store.get('config:secrets:guild_legacy_sec');
-    expect(upgradedCiphertext).toMatch(/^v1:/);
+    expect(upgradedCiphertext).toMatch(/^v2:/);
     expect(upgradedCiphertext).not.toBe(oldCiphertext);
 
     // Verify a reader WITHOUT UPSTASH_REDIS_REST_TOKEN (only CONFIG_ENCRYPTION_KEY) can now decrypt it
@@ -477,9 +477,8 @@ describe('Phase 1 Group B — Encryption Key Alignment & Legacy Secret Continuit
     expect(cfg.riotApiKey).toBe('RGAPI-v1-key');
   });
 
-  it('warns in validateServerEnvironment when CONFIG_ENCRYPTION_KEY is missing in production', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    validateServerEnvironment({
+  it('throws in validateServerEnvironment when CONFIG_ENCRYPTION_KEY is missing in production', () => {
+    expect(() => validateServerEnvironment({
       NODE_ENV: 'production',
       DISCORD_CLIENT_ID: '123',
       DISCORD_CLIENT_SECRET: 'secret_abc',
@@ -487,8 +486,7 @@ describe('Phase 1 Group B — Encryption Key Alignment & Legacy Secret Continuit
       SESSION_SECRET: 'a_very_long_session_secret_with_at_least_32_characters',
       UPSTASH_REDIS_REST_URL: 'https://example.upstash.io',
       UPSTASH_REDIS_REST_TOKEN: 'redis_token_xyz'
-    });
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('CONFIG_ENCRYPTION_KEY'));
+    })).toThrow(/CONFIG_ENCRYPTION_KEY/);
   });
 });
 

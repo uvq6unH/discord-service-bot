@@ -761,10 +761,11 @@ describe('AUD-10 Final Hardening — Remaining Crash Windows & Lua Safety', () =
 
       const stuck = await store.getGameSession('g_can', 'blackjack', 'msg_can');
       expect(stuck.settlementState).toBe('SETTLED_CANCELLED');
-      expect((await store.getBalance('g_can', 'u_can')).silver).toBe(1000);
+      // Surrender on initial 2-card hand refunds 50% (50 of 100 bet -> 950)
+      expect((await store.getBalance('g_can', 'u_can')).silver).toBe(950);
 
       await store.purgeStaleGameSessions(0);
-      expect((await store.getBalance('g_can', 'u_can')).silver).toBe(1000);
+      expect((await store.getBalance('g_can', 'u_can')).silver).toBe(950);
       expect(await store.getGameSession('g_can', 'blackjack', 'msg_can')).toBeNull();
     });
 

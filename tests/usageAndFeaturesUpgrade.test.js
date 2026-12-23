@@ -90,6 +90,7 @@ describe('Usage Optimization & Feature Upgrades Regression Suite', () => {
       const configStore = new ConfigStore(null, redis);
       await configStore.ready;
       redis._calls.length = 0;
+      redis.mget.mockClear();
 
       const fakeClient = { guilds: { cache: new Map(), fetch: vi.fn() } };
       await reminderTick(fakeClient, configStore);
@@ -109,6 +110,7 @@ describe('Usage Optimization & Feature Upgrades Regression Suite', () => {
       const configStore = new ConfigStore(null, redis);
       await configStore.ready;
       redis._calls.length = 0;
+      redis.mget.mockClear();
 
       await configStore.getGuildConfig('111111111111111111', { fresh: true, includeSecrets: false });
       expect(redis._calls.some((c) => String(c[1]).startsWith('config:secrets:'))).toBe(false);

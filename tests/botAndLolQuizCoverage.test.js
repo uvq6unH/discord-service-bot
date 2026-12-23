@@ -187,7 +187,9 @@ function makeMockGuild(id = 'g_test', name = 'Test Guild') {
     }),
     messages: { fetch: vi.fn(async () => ({ delete: vi.fn(async () => {}) })) },
   };
-  const roleMock = { id: 'role_1', name: 'Member', rawPosition: 1, color: 0x5865f2 };
+  const roleMock = { id: 'role_1', name: 'Member', rawPosition: 1, position: 1, managed: false, permissions: 0n, color: 0x5865f2 };
+  const roleAutoMock = { id: 'role_auto', name: 'Auto', rawPosition: 1, position: 1, managed: false, permissions: 0n, color: 0x5865f2 };
+  const roleFireMock = { id: 'role_fire', name: 'Fire', rawPosition: 1, position: 1, managed: false, permissions: 0n, color: 0xff5500 };
   const mePerms = new Set([PermissionFlagsBits.ManageRoles, PermissionFlagsBits.Administrator]);
 
   const membersCache = new Map([
@@ -215,12 +217,12 @@ function makeMockGuild(id = 'g_test', name = 'Test Guild') {
       fetch: vi.fn(async (cid) => (cid ? channelMock : new Map([['ch_1', channelMock]]))),
     },
     roles: {
-      cache: new Map([['role_1', roleMock]]),
-      fetch: vi.fn(async () => new Map([['role_1', roleMock]])),
+      cache: new Map([['role_1', roleMock], ['role_auto', roleAutoMock], ['role_fire', roleFireMock]]),
+      fetch: vi.fn(async () => new Map([['role_1', roleMock], ['role_auto', roleAutoMock], ['role_fire', roleFireMock]])),
     },
     members: {
       cache: membersCache,
-      me: { permissions: { has: (p) => mePerms.has(p) } },
+      me: { permissions: { has: (p) => mePerms.has(p) }, roles: { highest: { position: 100 } } },
       fetch: vi.fn(async (uid) => (uid ? membersCache.get(uid) : membersCache)),
     },
     emojis: { cache: new Map() },

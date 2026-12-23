@@ -173,7 +173,7 @@ describe('Phase 2 Hardening Regression Suite (P1-1..P1-8, P1-15, P2-1)', () => {
 
     // Separate encrypted secrets key must exist and NOT contain plaintext
     const rawSecret = mockRedis.store.get('config:secrets:g_sec');
-    expect(rawSecret).toMatch(/^v1:/);
+    expect(rawSecret).toMatch(/^v2:/);
     expect(rawSecret).not.toContain('RGAPI-secret-1234');
 
     // Separate bot-worker ConfigStore instance must decrypt the keys transparently

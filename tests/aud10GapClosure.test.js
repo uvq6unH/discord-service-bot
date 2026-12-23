@@ -550,24 +550,20 @@ describe('AUD-10 Gap Closure — In-Game Wagers, Aggregate Single-Write Lua & St
         return origApply(...args);
       });
 
-      await expect(
-        handlePokerButton({
-          customId: 'vp:cancel:u_c',
-          guild: { id: 'g_canord' },
-          message: { id: 'msg_canord' },
-          user: { id: 'u_c' },
-          reply: vi.fn(),
-          update: vi.fn()
-        }, { client: { stateStore: store }, config: { ...defaultConfig, economyEnabled: true } })
-      ).rejects.toThrow('Timeout during cancel refund');
+      // Video Poker legacy cancel is now a forfeit (0 refund) — settled immediately as SETTLED_LOSS
+      await handlePokerButton({
+        customId: 'vp:cancel:u_c',
+        guild: { id: 'g_canord' },
+        message: { id: 'msg_canord' },
+        user: { id: 'u_c' },
+        reply: vi.fn(),
+        update: vi.fn()
+      }, { client: { stateStore: store }, config: { ...defaultConfig, economyEnabled: true } });
 
       const stuck = await store.getGameSession('g_canord', 'poker', 'msg_canord');
-      expect(stuck.settlementState).toBe('SETTLEMENT_PENDING');
+      expect(stuck).toBeNull();
       expect((await store.getBalance('g_canord', 'u_c')).silver).toBe(800);
-
-      await store.purgeStaleGameSessions(0);
-      expect((await store.getBalance('g_canord', 'u_c')).silver).toBe(1000);
-      expect(await store.getGameSession('g_canord', 'poker', 'msg_canord')).toBeNull();
+      expect(store.applyGameSettlementAtomic).not.toHaveBeenCalled();
     });
   });
 });

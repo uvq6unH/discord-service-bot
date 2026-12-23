@@ -75,6 +75,43 @@ describe('Economy Migration, Cluster Hash Slots & Concurrency (StateStore)', () 
           }
         }
 
+        // Simulate RECONCILE_NEW_KEY_LUA
+        if (script.includes('alreadyReconciled')) {
+          const [newKey, memberIndexKey, legacyHash, legSilverStr, legGoldStr, legDiamondStr, hasBaseStr, baseSilverStr, baseGoldStr, baseDiamondStr, userId, fallbackRaw] = args;
+          const legSilver = Number(legSilverStr) || 0;
+          const legGold = Number(legGoldStr) || 0;
+          const legDiamond = Number(legDiamondStr) || 0;
+          const rawNew = redisStorage.get(newKey);
+          if (!rawNew) {
+            const obj = fallbackRaw ? JSON.parse(fallbackRaw) : { silver: legSilver, gold: legGold, diamond: legDiamond };
+            obj._legacyHash = legacyHash;
+            obj._legacySnapshot = { silver: legSilver, gold: legGold, diamond: legDiamond };
+            redisStorage.set(newKey, JSON.stringify(obj));
+            await mockRedis.sadd(memberIndexKey, userId);
+            return JSON.stringify({ ok: true, initialized: true, deltaSilver: 0, deltaGold: 0, deltaDiamond: 0 });
+          }
+          const currentNew = JSON.parse(rawNew);
+          if (currentNew._legacyHash === legacyHash) {
+            await mockRedis.sadd(memberIndexKey, userId);
+            return JSON.stringify({ ok: true, alreadyReconciled: true, deltaSilver: 0, deltaGold: 0, deltaDiamond: 0 });
+          }
+          const snap = currentNew._legacySnapshot;
+          const effS = hasBaseStr === '1' ? Number(baseSilverStr) : (snap ? Number(snap.silver) : Number(currentNew.silver ?? 0));
+          const effG = hasBaseStr === '1' ? Number(baseGoldStr) : (snap ? Number(snap.gold) : Number(currentNew.gold ?? 0));
+          const effD = hasBaseStr === '1' ? Number(baseDiamondStr) : (snap ? Number(snap.diamond) : Number(currentNew.diamond ?? 0));
+          const dS = Math.max(0, Math.floor(legSilver - effS));
+          const dG = Math.max(0, Math.floor(legGold - effG));
+          const dD = Math.max(0, Math.floor(legDiamond - effD));
+          currentNew.silver = Number(currentNew.silver ?? 0) + dS;
+          currentNew.gold = Number(currentNew.gold ?? 0) + dG;
+          currentNew.diamond = Number(currentNew.diamond ?? 0) + dD;
+          currentNew._legacyHash = legacyHash;
+          currentNew._legacySnapshot = { silver: legSilver, gold: legGold, diamond: legDiamond };
+          redisStorage.set(newKey, JSON.stringify(currentNew));
+          await mockRedis.sadd(memberIndexKey, userId);
+          return JSON.stringify({ ok: true, alreadyReconciled: false, deltaSilver: dS, deltaGold: dG, deltaDiamond: dD });
+        }
+
         // Simulate TRANSFER_LUA
         if (script.includes('userFrom[currency] = math.max(0, math.floor(currentFrom - amount))')) {
           const [fromKey, toKey, memberIndexKey, currency, amountStr, fromId, toId] = args;

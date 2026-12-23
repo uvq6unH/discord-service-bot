@@ -93,8 +93,8 @@ describe('Phase 4 Low-Coverage Backend Handlers & Subsystems', () => {
 
   describe('tempVcSetup.js (setup default/reset & voice controls)', () => {
     it('creates and resets VoiceMaster channels via executeSetupDefault and executeSetupReset', async () => {
-      const cat = { id: 'cat-new', name: '🔊 Voice Channels' };
-      const master = { id: 'master-new', name: '➕ Join to Create', delete: vi.fn(async () => null) };
+      const cat = { id: 'cat-new', name: '🔊 Voice Channels', type: ChannelType.GuildCategory };
+      const master = { id: 'master-new', name: '➕ Join to Create', type: ChannelType.GuildVoice, parentId: 'cat-new', delete: vi.fn(async () => null) };
       const cache = new Map([['master-new', master]]);
       const guild = {
         id: 'g1',
@@ -107,7 +107,7 @@ describe('Phase 4 Low-Coverage Backend Handlers & Subsystems', () => {
         }
       };
       const store = {
-        getGuildConfig: vi.fn(async () => ({ tempVcMasterChannelId: 'master-new' })),
+        getGuildConfig: vi.fn(async () => ({ tempVcMasterChannelId: 'master-new', tempVcCategoryId: 'cat-new' })),
         updateGuildConfig: vi.fn(async () => ({}))
       };
 

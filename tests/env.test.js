@@ -44,9 +44,12 @@ describe('Environment Validation (src/env.js)', () => {
 
       const prodEnvWithRedis = {
         ...validBotEnv,
+        CONFIG_ENCRYPTION_KEY: 'prod_encryption_key_32_bytes_minimum_value',
         NODE_ENV: 'production',
       };
       expect(() => validateBotEnvironment(prodEnvWithRedis)).not.toThrow();
+      expect(() => validateBotEnvironment({ ...validBotEnv, NODE_ENV: 'production' }))
+        .toThrow(/Missing required env: CONFIG_ENCRYPTION_KEY/);
     });
 
     it('warns when placeholder or weak credentials are used', () => {
@@ -98,9 +101,16 @@ describe('Environment Validation (src/env.js)', () => {
 
       const validProdServer = {
         ...validServerEnv,
+        CONFIG_ENCRYPTION_KEY: 'prod_encryption_key_32_bytes_minimum_value',
         NODE_ENV: 'production',
       };
       expect(() => validateServerEnvironment(validProdServer)).not.toThrow();
+      expect(() => validateServerEnvironment({ ...validServerEnv, NODE_ENV: 'production' }))
+        .toThrow(/Missing required env: CONFIG_ENCRYPTION_KEY/);
+      expect(() => validateServerEnvironment({
+        ...validProdServer,
+        SESSION_SECRET: 'short_secret',
+      })).toThrow(/Placeholder\/weak required env in production: SESSION_SECRET/);
     });
 
     it('warns when SESSION_SECRET is too short (< 32 chars) or uses placeholder', () => {
