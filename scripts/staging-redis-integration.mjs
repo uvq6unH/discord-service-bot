@@ -39,7 +39,9 @@ import { performance } from 'node:perf_hooks';
 
 import { UpstashClient } from '../src/upstash.js';
 import { StateStore } from '../src/stateStore.js';
-import { ConfigStore } from '../src/configStore.js';
+import { ConfigStore, REGISTER_CONFIG_INDEX_LUA } from '../src/configStore.js';
+import { collectRedisBackupSnapshot } from './backup-redis.mjs';
+import { restoreRedisBackupSnapshot } from './restore-redis.mjs';
 import { withRedisLock } from '../src/distributedLock.js';
 import { createServer, sanitizeAuditValue } from '../src/server.js';
 import {
@@ -198,10 +200,11 @@ async function main() {
   const gCfg = generateSyntheticSnowflake(22);
   const gCfgOther = generateSyntheticSnowflake(33);
   const gSplitNew = generateSyntheticSnowflake(44);
+  const gHardening = generateSyntheticSnowflake(46);
   const chSynthetic = generateSyntheticSnowflake(55);
 
   const allEconomyGuilds = [gLua, gMig, gTr, gSplit, gPerf];
-  const allConfigGuilds = [gSplit, gRem, gCfg, gCfgOther, gSplitNew];
+  const allConfigGuilds = [gSplit, gRem, gCfg, gCfgOther, gSplitNew, gHardening];
   const allTestGuilds = Array.from(new Set([...allEconomyGuilds, ...allConfigGuilds]));
 
   const trackedReminderIds = new Set();
@@ -226,6 +229,7 @@ async function main() {
       splitMode: [],
       authorizationAndSecurity: [],
       auditLogging: [],
+      phase1To5Hardening: [],
       cleanup: []
     },
     knownLimitations: [
@@ -1448,15 +1452,90 @@ async function main() {
       };
     });
 
+    // ═════════════════════════════════════════════════════════════════════════
+    // SECTION 7: PHASE 1–5 HARDENING ON REAL REDIS (LUA 5.1, ZSET, BACKUP/RESTORE)
+    // ═════════════════════════════════════════════════════════════════════════
+    await runStep('phase1To5Hardening', 'Verify REGISTER_CONFIG_INDEX_LUA idempotency on real Lua 5.1', async () => {
+      const firstRaw = await redis.eval(REGISTER_CONFIG_INDEX_LUA, 1, 'config:_index', gHardening);
+      const secondRaw = await redis.eval(REGISTER_CONFIG_INDEX_LUA, 1, 'config:_index', gHardening);
+      const first = JSON.parse(firstRaw);
+      const second = JSON.parse(secondRaw);
+      assert.ok(Array.isArray(first) && Array.isArray(second));
+      assert.equal(second.filter((id) => String(id) === gHardening).length, 1);
+      for (const preId of preExistingIndexGuilds) {
+        assert.ok(second.map(String).includes(String(preId)), `Pre-existing guild ${preId} missing`);
+      }
+      return { indexSize: second.length, idempotent: true };
+    });
+
+    await runStep('phase1To5Hardening', 'Verify levels:_zset_ready prevents Partial-ZSET shadowing & SCARD count matches', async () => {
+      const storeHardening = new StateStore(null, { redis });
+      await redis.sadd(`{guild:${gHardening}}:levels:_members`, 'u1', 'u2');
+      await redis.set(`{guild:${gHardening}}:levels:u1`, JSON.stringify({ xp: 500, level: 2, lastMessageAt: 0 }));
+      await redis.set(`{guild:${gHardening}}:levels:u2`, JSON.stringify({ xp: 300, level: 1, lastMessageAt: 0 }));
+
+      // New user sends message before backfill -> creates partial ZSET
+      await storeHardening.addXp(gHardening, 'u3', 15);
+      const readyBefore = await redis.get(`{guild:${gHardening}}:levels:_zset_ready`);
+      assert.equal(readyBefore, null);
+
+      const board1 = await storeHardening.getLeaderboard(gHardening, 10);
+      assert.deepEqual(board1.map((e) => [e.userId, e.xp]), [['u1', 500], ['u2', 300], ['u3', 15]]);
+      const readyAfter = await redis.get(`{guild:${gHardening}}:levels:_zset_ready`);
+      assert.equal(readyAfter, '1');
+
+      const board2 = await storeHardening.getLeaderboard(gHardening, 10);
+      assert.deepEqual(board2.map((e) => [e.userId, e.xp]), [['u1', 500], ['u2', 300], ['u3', 15]]);
+      assert.equal(await storeHardening.getRankedUserCount(gHardening), 3);
+      return { rankedUsers: 3, readyMarker: readyAfter };
+    });
+
+    await runStep('phase1To5Hardening', 'Verify SCAN backup -> delete -> restore round-trip (string/set/zset & sess:* excluded)', async () => {
+      const cfgKey = `config:guild:${gHardening}`;
+      const ownedKey = `bot:owned_channels:${gHardening}`;
+      const zsetKey = `{guild:${gHardening}}:levels:_zset`;
+      const sessKey = `sess:staging_backup_${runId}`;
+      trackedExactKeys.add(sessKey);
+
+      const cfgPayload = JSON.stringify({ prefix: '!', archived: false, configVersion: 1 });
+      await redis.set(cfgKey, cfgPayload);
+      await redis.sadd(ownedKey, chSynthetic);
+      await redis.set(sessKey, JSON.stringify({ user: { id: 'secret' } }), 'EX', 120);
+
+      const snapshot = await collectRedisBackupSnapshot(redis, {
+        patterns: [cfgKey, `{guild:${gHardening}}:*`, ownedKey, sessKey],
+      });
+      assert.equal(snapshot.version, 2);
+      assert.equal(sessKey in snapshot.keys, false, 'sess:* must never appear in backup snapshot');
+      assert.equal(snapshot.types[cfgKey], 'string');
+      assert.equal(snapshot.types[ownedKey], 'set');
+      assert.equal(snapshot.types[zsetKey], 'zset');
+
+      await redis.del(cfgKey);
+      await redis.del(ownedKey);
+      await redis.del(zsetKey);
+
+      const restoreRes = await restoreRedisBackupSnapshot(redis, snapshot, { dryRun: false });
+      assert.ok(restoreRes.restoredCount >= 3);
+      assert.equal(await redis.get(cfgKey), cfgPayload);
+      assert.equal(await redis.type(ownedKey), 'set');
+      assert.equal(await redis.type(zsetKey), 'zset');
+      assert.ok((await redis.smembers(ownedKey)).includes(chSynthetic));
+      return {
+        restoredKeys: restoreRes.restoredCount,
+        sessExcluded: true,
+      };
+    });
+
     // Finalize latency summary
     report.performance.latencies = Object.fromEntries(
       Object.entries(latencies).map(([k, v]) => [k, summarizeLatencies(v)])
     );
     report.performance.keyspaceProportionalOps = [
-      'purgeStaleGameSessions (KEYS {guild:*}:game_tx:*, game:*, game_refund:*)',
-      'runEconomyOpsGarbageCollection (KEYS {guild:*}:economy:*)',
-      'getEconomyStorageMetrics (KEYS {guild:*}:game_tx:*, game:*, guild:*)',
-      'rebuildEconomyMemberIndex (KEYS {guild:${guildId}}:economy:*)'
+      'purgeStaleGameSessions (SCAN {guild:*}:game_tx:*, game:*, game_refund:*)',
+      'runEconomyOpsGarbageCollection (SCAN {guild:*}:economy:*)',
+      'getEconomyStorageMetrics (SCAN {guild:*}:game_tx:*, game:*, guild:*)',
+      'rebuildEconomyMemberIndex (SCAN {guild:${guildId}}:economy:*)'
     ];
   } finally {
     if (serverInstance) {
@@ -1508,6 +1587,7 @@ async function main() {
     splitModeTwoIndependentProcesses: sectionPassed('splitMode'),
     authorizationCsrfAndSecretEncryption: sectionPassed('authorizationAndSecurity'),
     auditLogRedactionAndBestEffortMetrics: sectionPassed('auditLogging'),
+    phase1To5Hardening: sectionPassed('phase1To5Hardening'),
     namespaceIsolatedCleanup: sectionPassed('cleanup')
   };
 
@@ -1565,10 +1645,14 @@ export async function runStagingCleanup({
         `config:guild:${gId}`,
         `config:secrets:${gId}`,
         `lock:config:${gId}`,
-        `guild_cache:${gId}*`
+        `guild_cache:${gId}*`,
+        `bot:owned_channels:${gId}`,
+        `guild:lifecycle:${gId}`
       ];
       for (const pat of patterns) {
-        const keys = (await redis.keys(pat)) ?? [];
+        const keys = typeof redis.scanKeys === 'function'
+          ? ((await redis.scanKeys(pat)) ?? [])
+          : ((await redis.keys(pat)) ?? []);
         for (const k of keys) {
           await redis.del(k);
           deletedCount += 1;

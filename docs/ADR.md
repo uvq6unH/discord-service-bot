@@ -195,7 +195,7 @@
 
 ## ADR-010 — Phân loại Command theo Module và Tùy biến Music Command
 
-**Quyết định:** Cấu trúc danh sách commands trong config được chia nhỏ theo từng module chuyên biệt (`core`, `moderation`, `levels`, `economy`, `riot`, `music`) thay vì lưu chung một danh mục phẳng. Riêng Music commands được cấu hình động tên và mô tả, chạy qua prefix text (`hb`) và bị loại trừ khỏi danh sách slash commands. Cho phép lưu custom command với response rỗng để nháp.
+**Quyết định (cập nhật v3.0.0):** Cấu trúc danh sách commands trong config được chia nhỏ theo từng module chuyên biệt (`core`, `moderation`, `levels`, `economy`, `riot`, `music`) thay vì lưu chung một danh mục phẳng. Hiện hành, Music cung cấp **8 slash commands** (`/play`, `/skip`, `/stop`, `/pause`, `/resume`, `/queue`, `/np`, `/volume`) song song với prefix (`hb`), trong khi `loop`, `remove`, và `autoplay` chạy prefix-only. Cho phép lưu custom command với response rỗng để nháp.
 
 **Lý do chọn:**
 - Gộp chung commands vào một chỗ làm phình to payload cấu hình và gây khó khăn khi quản trị giao diện theo từng cụm tính năng.
@@ -240,7 +240,7 @@
 
 ## ADR-013 — Disaster Recovery & Backup Strategy for Upstash Redis
 
-**Quyết định:** Sử dụng tính năng replication và daily auto-backup (giữ 7 ngày) của Upstash Pro ở production làm rào chắn an toàn chính. Cung cấp API xuất/nhập cấu hình (`GET /api/config?guildId={id}`) ra file JSON thủ công làm phương án dự phòng.
+**Quyết định (cập nhật v3.0.0):** Kết hợp replication/backup của Upstash Pro với cặp CLI script `pnpm backup:redis` (non-blocking `SCAN`, bảo toàn Redis `TYPE` + `TTL`, hỗ trợ hash-tagged `{guild:*}:*`, luôn loại trừ `sess:*`/`oauth:state:*`/`auth:guilds:*`/`lock:*`/`rename_budget:*`) và `pnpm restore:redis` (hỗ trợ `--dry-run` và `--include-secrets`). Cung cấp thêm `GET /api/config?guildId={id}` để xuất nhanh JSON per-guild đã redact secret.
 
 **Lý do chọn:**
 - Redis là single source of truth cho toàn bộ config và state. Mất Redis tương đương mất trắng dữ liệu server.
@@ -267,9 +267,9 @@
 
 ---
 
-## ADR-015 — Lavalink Single-Node Configuration (Superseded Multi-Node Draft)
+## ADR-015 — Hybrid Lavalink v4 Pool & Failover
 
-**Quyết định (hiện hành trong `src/bot/music/lavalink.js`):** Sử dụng một node Lavalink v4 (`main` từ `LAVALINK_HOST` / `LAVALINK_PORT` / `LAVALINK_PASSWORD` / `LAVALINK_SECURE`, hoặc `local` tại `localhost:2333`) với `retryAmount: 5`, `retryDelay: 10000ms` thay vì hardcode danh sách public node.
+**Quyết định (hiện hành trong `src/bot/music/lavalink.js`):** Sử dụng kiến trúc **Hybrid Lavalink v4** — ưu tiên node riêng (`LAVALINK_HOST` / `LAVALINK_PORT` / `LAVALINK_PASSWORD` / `LAVALINK_SECURE`) và hỗ trợ auto-discovery node public qua **TLS bắt buộc (`secure: true`)** kèm kiểm tra DNS chống private/reserved IPv4 & IPv6 (`resolveAndValidatePublicHost`). Tự động migrate player sang node khỏe khi `disconnect`/`destroy`, áp dụng circuit breaker 3 lỗi liên tiếp trên `trackError`, và không ghi đè volume cấu hình guild.
 
 ---
 

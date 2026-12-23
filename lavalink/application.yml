@@ -37,8 +37,8 @@ plugins:
       - "ytsearch:%QUERY%"            # Fallback: YouTube text search
     sources:
       spotify:
-        clientId:     ""              # Set via env: SPOTIFY_CLIENT_ID
-        clientSecret: ""              # Set via env: SPOTIFY_CLIENT_SECRET
+        clientId:     "${SPOTIFY_CLIENT_ID:}"
+        clientSecret: "${SPOTIFY_CLIENT_SECRET:}"
         # countryCode: VN
       applemusic:
         mediaAPIToken: ""             # Optional; without it only basic metadata
@@ -54,7 +54,7 @@ lavalink:
       repository: "https://maven.lavalink.dev/releases"
 
   server:
-    password: ${LAVALINK_PASSWORD:youshallnotpass}
+    password: ${LAVALINK_PASSWORD}
     sources:
       # Built-in extractors — disable YouTube here; use youtube-source plugin instead
       youtube:     false              # Handled by youtube-source plugin above
@@ -63,7 +63,7 @@ lavalink:
       twitch:      true
       vimeo:       true
       nico:        false
-      http:        true               # Direct URL streams
+      http:        false              # Disabled to prevent SSRF via arbitrary HTTP URLs
       local:       false
     filters:
       volume:       true

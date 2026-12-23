@@ -12,15 +12,20 @@
 | Guild config | `config:guild:{id}`, `config:secrets:{id}` | Bot dùng default config — prefix, commands, welcome, per-guild encrypted Riot/TFT keys reset |
 | Economy | `{guild:{id}}:economy:{userId}` | Mất số dư silver/gold/diamond và idempotency ledger `_ops` của người dùng |
 | Game Tx / Sessions | `{guild:{id}}:game_tx:*`, `{guild:{id}}:game:*` | Mất trạng thái ván chơi & transaction đang treo khi chưa settled |
-| Levels / XP | `guild:{id}:levels:{userId}` | Mất level và XP tích lũy |
-| Warnings | `guild:{id}:warnings:{userId}` | Mất lịch sử cảnh cáo |
-| Riot accounts | `guild:{id}:lolAccount:{userId}` | Người dùng phải link lại |
-| Sessions | `sess:{id}` | Người dùng bị logout — tự login lại, không mất data |
+| Levels / XP | `{guild:{id}}:levels:{userId}`, `{guild:{id}}:levels:_members`, `{guild:{id}}:levels:_zset`, `{guild:{id}}:levels:_zset_ready` | Mất level, XP tích lũy và index leaderboard |
+| Warnings | `{guild:{id}}:warnings:{userId}` | Mất lịch sử cảnh cáo |
+| Tickets | `{guild:{id}}:tickets:nextNumber` | Bộ đếm số ticket reset |
+| Riot / TFT accounts | `{guild:{id}}:lolAccount:{userId}`, `{guild:{id}}:tftAccount:{userId}` | Người dùng phải link lại |
+| Bot-owned channels | `bot:owned_channels:{guildId}` | Mất danh sách kênh do Bot sở hữu (chống xóa nhầm) |
+| Reminders images | `reminder:img:*`, `reminder:img_index:*` | Mất thư viện ảnh nhắc nhở |
+| Quiz & Duolingo | `quiz:points:*`, `duolingo:*` | Mất điểm quiz và tiến độ học từ vựng |
+| Audit logs | `guild:{id}:audit_logs` | Mất nhật ký quản trị gần đây |
+| Sessions | `sess:{id}` | Người dùng bị logout — luôn loại trừ khỏi backup |
 | Guild cache | `guild_cache:{id}` | Dashboard 503 tạm thời — bot tự rebuild khi restart |
 | Stats counters | `stats:*` | Mất counters — không ảnh hưởng chức năng |
-| Event queue | `event_queue`, `event_queue:signal` | Mất jobs đang chờ (`sync_commands`, counters, VoiceMaster) — cần trigger lại từ dashboard |
+| Event queue | `event_queue`, `event_queue:dlq` | Mất jobs đang chờ (`sync_commands`, `invalidate_config`, counters, VoiceMaster) — cần trigger lại từ dashboard |
 
-**Quan trọng nhất:** `config:guild:*`, `config:secrets:*`, `{guild:{id}}:economy:*`, `guild:{id}:levels:*`
+**Quan trọng nhất:** `config:guild:*`, `config:secrets:*`, `{guild:{id}}:economy:*`, `{guild:{id}}:levels:*`, `bot:owned_channels:*`, `reminder:img*`
 
 ---
 
@@ -64,16 +69,21 @@ Khi cần snapshot toàn bộ database:
 1. [console.upstash.com](https://console.upstash.com) → chọn database
 2. Tab **Backup** (nếu có) → Export → Download `.rdb` hoặc JSON
 
-**Bằng CLI Backup Script của repo (khuyến nghị):**
+**Bằng CLI Backup / Restore Scripts của repo (khuyến nghị):**
 ```bash
-# Dry-run kiểm tra số key & dung lượng (mặc định redact config:secrets:*)
+# Dry-run kiểm tra số key & dung lượng (dùng non-blocking SCAN, bảo toàn TYPE + TTL)
 node scripts/backup-redis.mjs --dry-run
 
-# Xuất snapshot JSON vào backups/ (đã gitignore)
+# Xuất snapshot JSON v2 vào backups/ (đã gitignore)
+# Luôn loại trừ sess:*, oauth:state:*, auth:guilds:*, lock:*, rename_budget:* kể cả khi --all
 pnpm backup:redis
 
-# Tuỳ chọn giữ ciphertext của config:secrets:* (vẫn ở dạng AES-256-GCM đã mã hoá)
+# Tuỳ chọn giữ ciphertext của config:secrets:* (vẫn ở dạng v2 AES-256-GCM + AAD)
 node scripts/backup-redis.mjs --out backups/pre-release.json --include-encrypted-secrets
+
+# Khôi phục (dry-run trước, sau đó chạy thật)
+pnpm restore:redis -- --in backups/pre-release.json --dry-run
+pnpm restore:redis -- --in backups/pre-release.json --include-secrets
 ```
 
 **Bằng script thủ công (REST / redis-cli):**
@@ -138,6 +148,6 @@ Nếu đang dùng Upstash Pro với Point-in-Time Restore:
 - `guild_cache:*` — bot tự rebuild khi restart
 - `heartbeat:*` — ephemeral, ghi mỗi 300 s, TTL 600 s
 - `stats:*` — counters, mất không ảnh hưởng chức năng
-- `sess:*` — sessions, người dùng tự login lại
-- `event_queue`, `event_queue:signal` — jobs tạm thời
-- `lock:*`, `reminder:claim:*` — distributed locks/leases, TTL ngắn, tự expire
+- `sess:*`, `oauth:state:*`, `auth:guilds:*` — tokens/sessions, người dùng tự login lại (bắt buộc loại trừ khỏi backup)
+- `event_queue`, `event_queue:signal`, `event_queue:dlq` — jobs tạm thời
+- `lock:*`, `{guild:*}:lock:*`, `reminder:claim:*`, `rename_budget:*` — distributed locks/leases & rate budgets, TTL ngắn, tự expire

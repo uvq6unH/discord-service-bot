@@ -16,7 +16,7 @@ services:
     runtime: node
     plan: starter
     region: oregon
-    buildCommand: NODE_ENV=development pnpm install --frozen-lockfile
+    buildCommand: pnpm install --prod --frozen-lockfile
     startCommand: node src/index.bot.js
     healthCheckPath: /health
     envVars:
@@ -97,6 +97,8 @@ services:
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
       - key: CONFIG_ENCRYPTION_KEY
+        sync: false
+      - key: ADMIN_USER_IDS
         sync: false
 
   # ── Lavalink (Docker — tùy chọn private node; bỏ trống để dùng Public v4 Auto-Discovery) ──

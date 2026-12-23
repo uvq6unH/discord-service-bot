@@ -250,15 +250,15 @@ Key operations exposed: `tryDebitBalance`, `adjustBalance`, `getLeaderboard`, `s
 
 #### `src/configStore.js` — Guild Config
 
-Redis-backed (`config:guild:{guildId}`). Local JSON file is a local-dev fallback only.
+Redis-backed (`config:guild:{guildId}` + `config:_index` updated atomically via `REGISTER_CONFIG_INDEX_LUA`). Uses a 60 s in-memory cache (`CONFIG_CACHE_TTL_MS`), chunked `MGET` on startup (`load()` populates `_cacheTimestamps`), single-`MGET` config+secret refresh, and `invalidate_config` IPC jobs over `event_queue`.
 
-`riotApiKey` and `tftApiKey` are never persisted to Redis — in-memory only, cleared on process restart.
+Per-guild `riotApiKey` and `tftApiKey` are encrypted at rest in `config:secrets:{guildId}` using **`v2:` AES-256-GCM with `AAD = guildId`** (powered by `CONFIG_ENCRYPTION_KEY`; production boot fails closed if missing). Legacy `v1:` ciphertexts remain readable and auto-upgrade on save.
 
 `configPatch.js` exports `pickBoolean` and `pickFlag` helpers to safely merge partial API patches without clobbering existing values.
 
 #### `src/upstash.js` — Redis Client
 
-Minimal Upstash REST client (no SDK dependency) using `fetch` + `AbortController`. Supports: `get`, `set`, `del`, `incr`, `expire`, `ttl`, `keys`, `smembers`, `sadd`, `srem`, `eval`, `lpop`, `rpush`, `llen`, `pipeline`. Each request has an 8 s timeout and up to 2 automatic retries with exponential backoff (200 ms → 400 ms).
+Minimal Upstash REST client (no SDK dependency) using `fetch` + `AbortController`. Supports: `get`, `mget`, `set`, `del`, `incr`, `expire`, `ttl`, `pttl`, `type`, `keys`, `scan`, `scanKeys`, `dbsize`, `ping`, `info`, `hget`, `hset`, `hdel`, `hgetall`, `hincrby`, `smembers`, `scard`, `sismember`, `sadd`, `srem`, `zadd`, `zrange`, `zrevrange`, `lpop`, `lpush`, `blpop`, `rpush`, `lrange`, `ltrim`, `llen`, `eval`, and `pipeline`. Each request has an 8 s timeout; **only read-only idempotent commands** auto-retry (up to 2 retries, 200 ms → 400 ms) to prevent duplicate mutations.
 
 #### `src/distributedLock.js` / `src/asyncMutex.js`
 
@@ -387,26 +387,26 @@ React SPA (Vite) → built to `public-react/` → served by Express as static fi
 
 ```
 dashboard/src/
-  api.js              ← apiFetch wrapper: auto-attaches CSRF token, redirects on 401
-  contexts/
-    AuthContext.jsx   ← useAuth() — wraps /auth/me
-    GuildContext.jsx  ← useGuild() — config, guildData, updateConfig, saveConfig
-  components/
-    ServerRail.jsx    ← 72 px guild icon sidebar
-    PluginNav.jsx     ← 220 px feature nav sidebar
-    ui.jsx            ← SaveBar, Toggle, ChannelSelect, RoleSelect, Spinner, SectionCard
-  pages/
-    Login.jsx         ← Discord OAuth entry point
-    Overview.jsx      ← Guild summary + welcome config
-    Members.jsx       ← Member list
-    Commands.jsx      ← Custom command editor
-    Economy.jsx       ← Economy settings
-    Moderation.jsx    ← Moderation settings
-    Lol.jsx           ← LoL / TFT API key config + command reference
-    System.jsx        ← Bot/dashboard heartbeat, slash queue length, stats counters
+  main.jsx                 ← Entry wrapped in <ErrorBoundary> + guarded vite:preloadError
+  app/
+    providers/             ← AuthProvider, GuildProvider (isolated draft/server snapshot), configDiff
+    router/                ← router.jsx (safeLazy chunk recovery, BotAdminGuard)
+    services/              ← apiFetch (CSRF + 401 handling), queryClient
+  domains/
+    core/                  ← Overview, Members, Commands, Economy, Moderation, Analytics, AuditLogs, System
+    riot/                  ← RiotServices, EsportsServices
+    music/                 ← MusicServices, VoiceServices
+    utility/               ← UtilityServices, ReminderServices
+  shared/
+    layouts/               ← AppShell
+    navigation/            ← GuildGuard, BotAdminGuard, PermissionGuard
+    primitives/            ← ErrorBoundary, IMEInput (IME composition-safe), Panel, DataSlab, ...
+    context/               ← LanguageContext, NotificationContext
+    i18n/translations.js   ← EN/VI dictionaries (1:1 parity, split into i18n chunk)
+  design/index.css         ← Monochrome telemetry CSS vars, :focus-visible A11y (no Tailwind v4)
 ```
 
-`GuildContext.saveConfig()` → `PUT /api/config` → `configStore.updateGuildConfig()` → `SET config:guild:{guildId}` in Redis.
+Vite `manualChunks` splits `vendor-react`, `vendor-query`, `vendor-icons`, and `i18n`, keeping the entry JS chunk lean (~75 KB). `GuildProvider.saveConfig()` sends `{ guildId, currentDraft, serverSnapshot }` with `expectedConfigVersion` OCC to `PUT /api/config`.
 
 ### Theming
 
@@ -461,22 +461,36 @@ stats:discord_errors                     → integer
 {guild:{guildId}}:economy:_members       → Set<userId>
 economy:schema_state                     → JSON { version: 3, state: "ACTIVE"|"DRAINING", minWriterVersion: 3 }
 
-# Levels / XP
-guild:{guildId}:levels:{userId}          → JSON { xp, level, lastMessageAt }
-guild:{guildId}:levels:_members          → Set<userId>
+# Levels / XP (ZSET leaderboard with readiness guard preventing partial-ZSET shadowing)
+{guild:{guildId}}:levels:{userId}        → JSON { xp, level, lastMessageAt }
+{guild:{guildId}}:levels:_members        → Set<userId>
+{guild:{guildId}}:levels:_zset           → ZSet<userId, xp>
+{guild:{guildId}}:levels:_zset_ready     → '1' (set only after full backfill)
 
-# Moderation
-guild:{guildId}:warnings:{userId}        → JSON Warning[]
+# Moderation & Safety
+{guild:{guildId}}:warnings:{userId}      → JSON Warning[]
+bot:owned_channels:{guildId}             → Set<channelId> (guards deletion of non-bot channels)
+rename_budget:channel:{channelId}        → List/window (proactive 2 renames / 10 min)
 
 # Tickets
-guild:{guildId}:tickets:nextNumber       → string (INCR-safe counter)
+{guild:{guildId}}:tickets:nextNumber     → string
 
 # Games
-guild:{guildId}:game:{type}:{messageId}  → JSON session (TTL 30 s)
+{guild:{guildId}}:game:{type}:{messageId} → JSON session
+{guild:{guildId}}:game_tx:{opId}         → JSON transaction state
+{guild:{guildId}}:game_refund:{type}:{msgId}:{userId} → claim tombstone
 
 # Riot accounts
-guild:{guildId}:lolAccount:{userId}      → JSON { riotId, puuid, region, linkedAt }
-guild:{guildId}:tftAccount:{userId}      → JSON { riotId, puuid, region, linkedAt }
+{guild:{guildId}}:lolAccount:{userId}    → JSON { riotId, puuid, region, linkedAt }
+{guild:{guildId}}:tftAccount:{userId}    → JSON { riotId, puuid, region, linkedAt }
+
+# Reminders & Media
+reminder:img:{guildId}:{imageId}         → compressed image payload (header-dimension validated)
+reminder:img_index:{guildId}             → Set<imageId>
+
+# Event Queue & DLQ
+event_queue                              → List<JSON job> (incl. invalidate_config, sync_commands)
+event_queue:dlq                          → Bounded DLQ List (max 100 failed jobs)
 
 # Quiz / Minigame
 quiz:daily:{userId}:{mode}:{dayKey}      → 'true' (indicates user completed today's daily, TTL 36h)
@@ -536,15 +550,21 @@ pnpm start:server           # Dashboard server
 | `DISCORD_CLIENT_ID` | ✅ | ✅ |
 | `DISCORD_CLIENT_SECRET` | — | ✅ |
 | `DISCORD_REDIRECT_URI` | — | ✅ |
-| `SESSION_SECRET` | — | ✅ |
+| `SESSION_SECRET` | — | ✅ (≥ 32 chars in prod) |
+| `CONFIG_ENCRYPTION_KEY` | ✅ (prod required) | ✅ (prod required, shared) |
+| `ADMIN_USER_IDS` | — | ✅ (Bot Admin routes) |
 | `UPSTASH_REDIS_REST_URL` | ✅ | ✅ |
 | `UPSTASH_REDIS_REST_TOKEN` | ✅ | ✅ |
 | `RIOT_API_KEY` | ✅ | — |
 | `TFT_API_KEY` | ✅ | — |
 | `LAVALINK_HOST/PORT/PASSWORD/SECURE` | ✅ | — |
+| `CONFIG_CACHE_TTL_MS` | optional (60s) | optional (60s) |
+| `ANALYTICS_CACHE_TTL_MS` | — | optional (60s/180s) |
 | `KEEPALIVE_CHANNEL_ID` | — | ✅ |
 | `PORT` | ✅ | ✅ |
 | `NODE_ENV` | ✅ | ✅ |
+
+Runtime Docker image uses `node:22-alpine`, backend-only production dependencies (`--filter discord-service-bot`), non-root `USER node`, `HEALTHCHECK` against `/health`, and `/ready` readiness probes verifying Discord/Redis connectivity.
 
 ---
 

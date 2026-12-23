@@ -31,7 +31,7 @@ const metaRaw = {
   Chogath: { gender: 'Male', position: ['Top', 'Mid'], species: ['Void-Born'], resource: 'Mana', range: 'Melee', region: 'Void', releaseYear: 2009 },
   Corki: { gender: 'Male', position: ['Mid', 'Bot'], species: ['Yordle'], resource: 'Mana', range: 'Ranged', region: 'Bandle City', releaseYear: 2009 },
   Darius: { gender: 'Male', position: ['Top'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Noxus', releaseYear: 2010 },
-  Diana: { gender: 'Female', position: ['Jungle', 'Mid'], species: ['✨'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2012 },
+  Diana: { gender: 'Female', position: ['Jungle', 'Mid'], species: ['Aspect'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2012 },
   DrMundo: { gender: 'Male', position: ['Top'], species: ['Mutant'], resource: 'Health', range: 'Melee', region: 'Zaun', releaseYear: 2009 },
   Draven: { gender: 'Male', position: ['Bot'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Noxus', releaseYear: 2012 },
   Ekko: { gender: 'Male', position: ['Jungle', 'Mid'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Zaun', releaseYear: 2015 },
@@ -66,7 +66,7 @@ const metaRaw = {
   Karthus: { gender: 'Male', position: ['Jungle', 'Bot'], species: ['Undead'], resource: 'Mana', range: 'Ranged', region: 'Shadow Isles', releaseYear: 2009 },
   Kassadin: { gender: 'Male', position: ['Mid'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Void', releaseYear: 2009 },
   Katarina: { gender: 'Female', position: ['Mid'], species: ['Human'], resource: 'None', range: 'Melee', region: 'Noxus', releaseYear: 2009 },
-  Kayle: { gender: 'Female', position: ['Top', 'Mid'], species: ['✨'], resource: 'Mana', range: 'Ranged', region: 'Demacia', releaseYear: 2009 },
+  Kayle: { gender: 'Female', position: ['Top', 'Mid'], species: ['Aspect'], resource: 'Mana', range: 'Ranged', region: 'Demacia', releaseYear: 2009 },
   Kayn: { gender: 'Male', position: ['Jungle'], species: ['Human', 'Darkin'], resource: 'Mana', range: 'Melee', region: 'Ionia', releaseYear: 2017 },
   Kennen: { gender: 'Male', position: ['Top', 'Mid'], species: ['Yordle'], resource: 'Energy', range: 'Ranged', region: 'Ionia', releaseYear: 2010 },
   Khazix: { gender: 'Male', position: ['Jungle'], species: ['Void-Born'], resource: 'Mana', range: 'Melee', region: 'Void', releaseYear: 2012 },
@@ -75,7 +75,7 @@ const metaRaw = {
   KogMaw: { gender: 'Male', position: ['Bot'], species: ['Void-Born'], resource: 'Mana', range: 'Ranged', region: 'Void', releaseYear: 2010 },
   Leblanc: { gender: 'Female', position: ['Mid'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Noxus', releaseYear: 2010 },
   LeeSin: { gender: 'Male', position: ['Jungle'], species: ['Human'], resource: 'Energy', range: 'Melee', region: 'Ionia', releaseYear: 2011 },
-  Leona: { gender: 'Female', position: ['Support'], species: ['✨'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2011 },
+  Leona: { gender: 'Female', position: ['Support'], species: ['Aspect'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2011 },
   Lillia: { gender: 'Female', position: ['Jungle'], species: ['Spirit'], resource: 'Mana', range: 'Melee', region: 'Ionia', releaseYear: 2020 },
   Lissandra: { gender: 'Female', position: ['Mid'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Freljord', releaseYear: 2013 },
   Lucian: { gender: 'Male', position: ['Bot'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Demacia', releaseYear: 2012 },
@@ -88,7 +88,7 @@ const metaRaw = {
   Milio: { gender: 'Male', position: ['Support'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Ixtal', releaseYear: 2023 },
   MissFortune: { gender: 'Female', position: ['Bot'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Bilgewater', releaseYear: 2010 },
   Mordekaiser: { gender: 'Male', position: ['Top'], species: ['Undead'], resource: 'Shield', range: 'Melee', region: 'Noxus', releaseYear: 2010 },
-  Morgana: { gender: 'Female', position: ['Support'], species: ['✨'], resource: 'Mana', range: 'Ranged', region: 'Targon', releaseYear: 2009 },
+  Morgana: { gender: 'Female', position: ['Support'], species: ['Aspect'], resource: 'Mana', range: 'Ranged', region: 'Targon', releaseYear: 2009 },
   Naafiri: { gender: 'Female', position: ['Mid'], species: ['Darkin'], resource: 'Mana', range: 'Melee', region: 'Shurima', releaseYear: 2023 },
   Nami: { gender: 'Female', position: ['Support'], species: ['Vastaya'], resource: 'Mana', range: 'Ranged', region: 'Bilgewater', releaseYear: 2012 },
   Nasus: { gender: 'Male', position: ['Top'], species: ['God-Warrior'], resource: 'Mana', range: 'Melee', region: 'Shurima', releaseYear: 2009 },
@@ -99,7 +99,7 @@ const metaRaw = {
   Nocturne: { gender: 'Male', position: ['Jungle'], species: ['Demon'], resource: 'Mana', range: 'Melee', region: 'Runeterra', releaseYear: 2011 },
   Nunu: { gender: 'Male', position: ['Jungle'], species: ['Human', 'Yeti'], resource: 'Mana', range: 'Melee', region: 'Freljord', releaseYear: 2009 },
   Olaf: { gender: 'Male', position: ['Top', 'Jungle'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Freljord', releaseYear: 2010 },
-  Orianna: { gender: 'Female', position: ['Mid'], species: ['mechanical'], resource: 'Mana', range: 'Ranged', region: 'Piltover', releaseYear: 2011 },
+  Orianna: { gender: 'Female', position: ['Mid'], species: ['Golem'], resource: 'Mana', range: 'Ranged', region: 'Piltover', releaseYear: 2011 },
   Ornn: { gender: 'Male', position: ['Top'], species: ['God', 'Spirit'], resource: 'Mana', range: 'Melee', region: 'Freljord', releaseYear: 2017 },
   Pantheon: { gender: 'Male', position: ['Top', 'Mid', 'Support'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2010 },
   Poppy: { gender: 'Female', position: ['Top', 'Jungle', 'Support'], species: ['Yordle'], resource: 'Mana', range: 'Melee', region: 'Demacia', releaseYear: 2010 },
@@ -117,7 +117,7 @@ const metaRaw = {
   Rumble: { gender: 'Male', position: ['Top'], species: ['Yordle'], resource: 'Heat', range: 'Melee', region: 'Bandle City', releaseYear: 2011 },
   Ryze: { gender: 'Male', position: ['Mid'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Runeterra', releaseYear: 2009 },
   Samira: { gender: 'Female', position: ['Bot'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Noxus', releaseYear: 2020 },
-  Sejuani: { gender: 'Male', position: ['Jungle'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Freljord', releaseYear: 2012 },
+  Sejuani: { gender: 'Female', position: ['Jungle'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Freljord', releaseYear: 2012 },
   Senna: { gender: 'Female', position: ['Support', 'Bot'], species: ['Undead'], resource: 'Mana', range: 'Ranged', region: 'Shadow Isles', releaseYear: 2019 },
   Seraphine: { gender: 'Female', position: ['Support', 'Mid'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Piltover', releaseYear: 2020 },
   Sett: { gender: 'Male', position: ['Top'], species: ['Vastaya', 'Human'], resource: 'Grit', range: 'Melee', region: 'Ionia', releaseYear: 2020 },
@@ -136,7 +136,7 @@ const metaRaw = {
   TahmKench: { gender: 'Male', position: ['Support', 'Top'], species: ['Demon'], resource: 'Mana', range: 'Melee', region: 'Bilgewater', releaseYear: 2015 },
   Taliyah: { gender: 'Female', position: ['Mid', 'Jungle'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Shurima', releaseYear: 2016 },
   Talon: { gender: 'Male', position: ['Mid', 'Jungle'], species: ['Human'], resource: 'Mana', range: 'Melee', region: 'Noxus', releaseYear: 2011 },
-  Taric: { gender: 'Male', position: ['Support'], species: ['✨'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2009 },
+  Taric: { gender: 'Male', position: ['Support'], species: ['Aspect'], resource: 'Mana', range: 'Melee', region: 'Targon', releaseYear: 2009 },
   Teemo: { gender: 'Male', position: ['Top'], species: ['Yordle'], resource: 'Mana', range: 'Ranged', region: 'Bandle City', releaseYear: 2009 },
   Thresh: { gender: 'Male', position: ['Support'], species: ['Undead'], resource: 'Mana', range: 'Ranged', region: 'Shadow Isles', releaseYear: 2013 },
   Tristana: { gender: 'Female', position: ['Bot'], species: ['Yordle'], resource: 'Mana', range: 'Ranged', region: 'Bandle City', releaseYear: 2009 },
@@ -170,7 +170,7 @@ const metaRaw = {
   Zeri: { gender: 'Female', position: ['Bot'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Zaun', releaseYear: 2022 },
   Ziggs: { gender: 'Male', position: ['Bot', 'Mid'], species: ['Yordle'], resource: 'Mana', range: 'Ranged', region: 'Zaun', releaseYear: 2011 },
   Zilean: { gender: 'Male', position: ['Support', 'Mid'], species: ['Human'], resource: 'Mana', range: 'Ranged', region: 'Runeterra', releaseYear: 2009 },
-  Zoe: { gender: 'Female', position: ['Mid'], species: ['✨'], resource: 'Mana', range: 'Ranged', region: 'Targon', releaseYear: 2017 },
+  Zoe: { gender: 'Female', position: ['Mid'], species: ['Aspect'], resource: 'Mana', range: 'Ranged', region: 'Targon', releaseYear: 2017 },
   Zyra: { gender: 'Female', position: ['Support', 'Mid'], species: ['Plant'], resource: 'Mana', range: 'Ranged', region: 'Ixtal', releaseYear: 2012 },
   Smolder: { gender: 'Male', position: ['Bot'], species: ['Dragon'], resource: 'Mana', range: 'Ranged', region: 'Runeterra', releaseYear: 2024 },
   Aurora: { gender: 'Female', position: ['Mid'], species: ['Vastaya'], resource: 'Mana', range: 'Ranged', region: 'Freljord', releaseYear: 2024 },
@@ -358,7 +358,7 @@ for (const [key, val] of Object.entries(metaRaw)) {
 }
 
 // Write the champion metadata JSON file
-const dataDir = path.join(__dirname, '..', 'data');
+const dataDir = path.join(__dirname, '..', 'src', 'data');
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }

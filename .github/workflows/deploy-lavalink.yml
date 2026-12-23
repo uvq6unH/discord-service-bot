@@ -7,13 +7,20 @@ on:
       - "lavalink/**"   # chỉ chạy khi có thay đổi trong folder lavalink/
   workflow_dispatch:    # cho phép chạy thủ công từ tab Actions trên GitHub
 
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-lavalink
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
 
       - name: Deploy Lavalink
         run: flyctl deploy --remote-only --config fly.toml

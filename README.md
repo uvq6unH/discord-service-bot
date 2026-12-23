@@ -10,11 +10,11 @@
 **A production-hardened, Split-Mode Discord Operations Bot and Real-Time React Control Plane backed by Upstash Redis Lua, Lavalink v4, and Riot Games APIs.**
 
 [![CI Pipeline](https://github.com/uvq6unH/discord-service-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/uvq6unH/discord-service-bot/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20%20(Docker%2022)-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
 [![React](https://img.shields.io/badge/React-18%20%2B%20Vite-20232A?logo=react&logoColor=61DAFB)](https://react.dev/)
 [![Redis](https://img.shields.io/badge/Upstash-Redis%20Lua-00E9A3?logo=redis&logoColor=black)](https://upstash.com/)
-[![Tests](https://img.shields.io/badge/Vitest-499%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
+[![Tests](https://img.shields.io/badge/Vitest-582%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 [Live Dashboard](https://discord-dashboard-g3xb.onrender.com) · [Architecture](#-system-architecture) · [Engineering Highlights](#-engineering-highlights) · [Commands](#-command-reference) · [Quick Start](#-quick-start) · [Security](./SECURITY.md) · [Changelog](./CHANGELOG.md)
@@ -62,8 +62,8 @@ flowchart LR
 | **Atomic Economy v3** | Per-user hash-tagged keys (`{guild:{id}}:economy:{userId}`) execute single-write Lua balance updates with embedded `_ops` idempotency ledgers, atomic `MSET` peer transfers, durable pre-bet game session recovery, and scheduled ledger GC. |
 | **Fenced Reminder Delivery** | Atomic per-reminder mutations (`mutateReminder`), short-lived distributed Redis leases (`ACQUIRE_LEASE_LUA`) with fencing tokens, and a Delivery Oracle that prevents duplicate sends across ambiguous timeouts and worker restarts. |
 | **Optimistic Concurrency (OCC)** | `PUT /api/config` and per-reminder `POST`/`PATCH`/`DELETE` enforce version matching (`428 VERSION_REQUIRED` / `409 CONFLICT`) with Dashboard partial-save recovery to eliminate multi-admin lost updates. |
-| **Split-Mode Security** | OAuth2 state session binding, session regeneration on login, CSRF verification on all mutating routes, per-guild AES-256-GCM secret encryption (`CONFIG_ENCRYPTION_KEY`), `/voice` & RBAC checks, and `BotAdminGuard` on host telemetry. |
-| **Hybrid Lavalink v4 Pool** | Connects to dedicated `LAVALINK_HOST` nodes with automatic fallback discovery, self-healing reconnects, and Redis-persisted playback queues. |
+| **Split-Mode Security** | OAuth2 state session binding, session regeneration on login, CSRF verification on all mutating routes (passive session read), pre-auth IP rate limiting, privilege-escalation role/channel guards, per-guild **`v2:` AES-256-GCM + AAD** secret encryption (`CONFIG_ENCRYPTION_KEY`), and `BotAdminGuard` on host telemetry. |
+| **Hybrid Lavalink v4 Pool** | Connects to dedicated `LAVALINK_HOST` nodes with TLS-only, DNS-validated fallback discovery, live player migration on disconnect/destroy, 3-error circuit breaker, and Redis-persisted playback queues. |
 | **Riot & TFT v1 Pipeline** | Dedicated `/tft/*` v1 and LoL endpoints with per-API-key PUUID cache isolation, exponential 429 backoff, versioned Data Dragon avatars, and CommunityDragon Set 18 localization. |
 
 ---
@@ -103,7 +103,7 @@ flowchart LR
 - **Persistence & Messaging**: Upstash Redis REST API (custom fetch + Lua `EVAL` client), AES-256-GCM crypto
 - **Media & Graphics**: Lavalink Client (`lavalink-client`), Jimp `^1.7.0`
 - **Frontend**: React `18`, React Router `v7`, TanStack Query `v5`, Vite `v7`, Lucide Icons, TypeScript (`checkJs`)
-- **Testing & Tooling**: Vitest (`43` suites / `499` tests), ESLint (`0` warnings), GitHub Actions CI
+- **Testing & Tooling**: Vitest (`52` suites / `582` tests + coverage thresholds), ESLint (`0` warnings across `src`, `scripts`, `cloudflare-worker`), GitHub Actions CI (`pnpm audit --prod --audit-level=high`)
 
 ---
 
@@ -123,9 +123,9 @@ flowchart LR
 
 ### 1. Prerequisites
 
-- **Node.js** `>= 20.0.0`
+- **Node.js** `>= 20.0.0` (Docker runtime uses `node:22-alpine`)
 - **pnpm** `>= 9.0.0` (`npm install -g pnpm` or `corepack enable`)
-- An **Upstash Redis** database (optional for local single-process file fallback, required for Split Mode)
+- An **Upstash Redis** database (**required** for `ConfigStore`, sessions, and Split-Mode IPC)
 - A **Discord Application** (Bot Token, Client ID, Client Secret, and OAuth2 Redirect URI)
 
 ### 2. Install & Configure
@@ -162,7 +162,9 @@ pnpm check                  # Syntax & environment guard check across all JS/MJS
 pnpm lint                   # ESLint static analysis (--max-warnings=0)
 pnpm -C dashboard typecheck # TypeScript type checking across React SPA
 pnpm build:ui               # Vite production build verification
-pnpm test                   # Vitest unit & integration suite (43 suites, 499 tests)
+pnpm test                   # Vitest unit & integration suite (52 suites, 582 tests)
+pnpm backup:redis           # Non-blocking SCAN Redis snapshot (excludes sess:*/oauth:state:*)
+pnpm restore:redis -- --in backups/<snapshot>.json --dry-run
 ```
 
 ---
@@ -175,7 +177,7 @@ pnpm test                   # Vitest unit & integration suite (43 suites, 499 te
 | [Architecture Decisions (ADR)](./docs/ADR.md) | Technical rationale behind Redis-first storage, Split Mode, IPC & caching |
 | [Deployment Runbook](./docs/DEPLOYMENT.md) | Production deployment on Render / Docker, env matrix & checklists |
 | [Backup & Recovery](./docs/BACKUP.md) | Upstash snapshot procedures & `pnpm backup:redis` CLI usage |
-| [System Debug Guide](./docs/SYSTEM_DEBUG.md) | Health probes (`/health`), Redis key inspection & incident troubleshooting |
+| [System Debug Guide](./docs/SYSTEM_DEBUG.md) | Health/readiness probes (`/health`, `/ready`), Redis key inspection & incident troubleshooting |
 | [Staging Redis Gate](./docs/staging-redis-integration.md) | Fail-closed real Redis integration verification runbook |
 | [Security Policy](./SECURITY.md) | Cryptographic controls, auth defenses & responsible disclosure |
 | [Contributing](./CONTRIBUTING.md) | Development workflow, quality gates & PR checklist |
