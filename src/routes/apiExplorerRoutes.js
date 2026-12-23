@@ -5,7 +5,9 @@
  *   1. Completely disabled when API_CONSOLE_SECRET_PATH is unset or invalid (<3 chars).
  *   2. Zero traces in dashboard/src/ or public-react/ SPA bundles.
  *   3. Constant-time URL segment matching (crypto.timingSafeEqual).
- *   4. Always returns plain 404 Not Found for unauthenticated or non-Bot-Admin callers.
+ *   4. Zero existence oracle: calls next() without modifying any response headers so
+ *      unauthenticated or non-Bot-Admin callers receive the exact same SPA/Express
+ *      response as any non-existent path.
  *   5. No inline <script> tags (CSP script-src 'self' compliant — serves /<slug>/app.js).
  *   6. Server-side /probe accepts ONLY a strict allowlist of read-only probes with
  *      redirect: 'manual', 5s timeout, 16KB cap, CSRF, and zero secret leakage.
@@ -23,11 +25,13 @@ const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
 
 const ALLOWED_PROBES = new Set([
+  'dash_health',
+  'redis_ping',
   'bot_health',
   'bot_ready',
   'cf_health',
   'cf_auth_reject',
-  'redis_ping',
+  'cf_auth_valid',
 ]);
 
 function timingSafeSegmentEqual(a, b) {
@@ -69,18 +73,20 @@ export function buildApiExplorerSpec(env = process.env) {
       cfWorkerHost: cfOrigin ? new URL(cfOrigin).host : null,
     },
     probes: [
+      { id: 'dash_health', label: 'Dashboard /health', service: 'dashboard', description: 'Server-side Dashboard liveness check (immune to browser AdBlock /health filters).' },
       { id: 'redis_ping', label: 'Redis PING', service: 'redis', description: 'Direct Upstash REST PING from Dashboard server.' },
       { id: 'bot_health', label: 'Bot GET /health', service: 'bot', description: 'Server-side probe to BOT_HEALTH_URL/health.' },
       { id: 'bot_ready', label: 'Bot GET /ready', service: 'bot', description: 'Server-side probe to BOT_HEALTH_URL/ready (Discord + Redis + drain).' },
       { id: 'cf_health', label: 'CF Worker GET /health', service: 'cloudflare', description: 'Server-side probe to DISCORD_API_BASE_URL origin /health.' },
-      { id: 'cf_auth_reject', label: 'CF Worker Auth Reject', service: 'cloudflare', description: 'Confirms Worker rejects unauthenticated /api/v10/users/@me with 401 (no secret sent).' },
+      { id: 'cf_auth_reject', label: 'CF Worker Auth Reject', service: 'cloudflare', description: 'Security test (expect 401): intentionally omits x-proxy-secret to verify Worker blocks unauthorized callers.' },
+      { id: 'cf_auth_valid', label: 'CF Worker Auth Valid', service: 'cloudflare', description: 'Sends x-proxy-secret server-side (never exposed) to verify DISCORD_PROXY_SECRET matches Worker PROXY_SECRET.' },
     ],
     groups: [
       {
         name: 'Health & Probes',
         service: 'dashboard',
         endpoints: [
-          { id: 'dash_health', service: 'dashboard', method: 'GET', path: '/health', auth: 'none', csrf: false, summary: 'Liveness check (Dashboard).' },
+          { id: 'dash_health', service: 'dashboard', method: 'GET', path: '/health', auth: 'none', csrf: false, probeId: 'dash_health', summary: 'Liveness check (Dashboard — runs via server probe to avoid browser AdBlock false positives).' },
           { id: 'dash_ready', service: 'dashboard', method: 'GET', path: '/ready', auth: 'none', csrf: false, summary: 'Readiness check (Redis ping + graceful shutdown flag).' },
         ],
       },
@@ -176,6 +182,7 @@ export function buildApiExplorerSpec(env = process.env) {
         endpoints: [
           { id: 'cf_health_ref', service: 'cloudflare', method: 'GET', path: '/health', auth: 'none', csrf: false, probeId: 'cf_health', summary: 'Edge proxy liveness + authConfigured flag.' },
           { id: 'cf_auth_reject_ref', service: 'cloudflare', method: 'GET', path: '/api/v10/users/@me (no secret)', auth: 'none', csrf: false, probeId: 'cf_auth_reject', summary: 'Verify fail-closed 401 when x-proxy-secret is absent.' },
+          { id: 'cf_auth_valid_ref', service: 'cloudflare', method: 'GET', path: '/api/v10/users/@me (with server secret)', auth: 'proxy_secret', csrf: false, probeId: 'cf_auth_valid', summary: 'Verify DISCORD_PROXY_SECRET matches Worker PROXY_SECRET without leaking secret.' },
           { id: 'cf_oauth_token', service: 'cloudflare', method: 'POST', path: '/api/v10/oauth2/token', auth: 'proxy_secret', csrf: false, summary: 'OAuth2 token exchange forwarder (whitelisted).' },
           { id: 'cf_user_me', service: 'cloudflare', method: 'GET', path: '/api/v10/users/@me', auth: 'proxy_secret', csrf: false, summary: 'Current Discord user forwarder.' },
           { id: 'cf_user_guilds', service: 'cloudflare', method: 'GET', path: '/api/v10/users/@me/guilds', auth: 'proxy_secret', csrf: false, summary: 'User guilds list forwarder.' },
@@ -217,8 +224,30 @@ async function readBoundedText(res, maxBytes = MAX_PROBE_BYTES) {
   return text.length > maxBytes ? text.slice(0, maxBytes) : text;
 }
 
+function pickSafeHeaders(res) {
+  const safeHeaders = {};
+  for (const h of ['content-type', 'x-request-id', 'cf-ray', 'server']) {
+    const val = res?.headers?.get?.(h);
+    if (val) safeHeaders[h] = val;
+  }
+  return safeHeaders;
+}
+
 async function runAllowlistedProbe(target, redis, env = process.env) {
   const startedAt = Date.now();
+  if (target === 'dash_health') {
+    const isProd = env.NODE_ENV === 'production';
+    return {
+      target,
+      ok: true,
+      status: 200,
+      durationMs: Date.now() - startedAt,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: isProd
+        ? { status: 'ok', via: 'server_probe' }
+        : { status: 'ok', uptime: process.uptime(), via: 'server_probe' },
+    };
+  }
   if (target === 'redis_ping') {
     if (!redis) {
       return { target, ok: false, status: 503, durationMs: Date.now() - startedAt, headers: {}, body: { error: 'Redis not configured' } };
@@ -228,6 +257,8 @@ async function runAllowlistedProbe(target, redis, env = process.env) {
   }
 
   let url;
+  const fetchHeaders = {};
+  let hasHeaders = false;
   let expectStatus = (s) => s >= 200 && s < 300;
   if (target === 'bot_health' || target === 'bot_ready') {
     const origin = getSafeOrigin(env.BOT_HEALTH_URL);
@@ -235,7 +266,7 @@ async function runAllowlistedProbe(target, redis, env = process.env) {
       return { target, ok: false, status: 0, durationMs: Date.now() - startedAt, headers: {}, body: { error: 'BOT_HEALTH_URL is not configured on Dashboard.' } };
     }
     url = `${origin}${target === 'bot_health' ? '/health' : '/ready'}`;
-  } else if (target === 'cf_health' || target === 'cf_auth_reject') {
+  } else if (target === 'cf_health' || target === 'cf_auth_reject' || target === 'cf_auth_valid') {
     const origin = getSafeOrigin(env.DISCORD_API_BASE_URL);
     if (!origin) {
       return { target, ok: false, status: 0, durationMs: Date.now() - startedAt, headers: {}, body: { error: 'DISCORD_API_BASE_URL is not configured on Dashboard.' } };
@@ -243,16 +274,32 @@ async function runAllowlistedProbe(target, redis, env = process.env) {
     url = `${origin}${target === 'cf_health' ? '/health' : '/api/v10/users/@me'}`;
     if (target === 'cf_auth_reject') {
       expectStatus = (s) => s === 401;
+    } else if (target === 'cf_auth_valid') {
+      const proxySecret = String(env.DISCORD_PROXY_SECRET ?? '').trim();
+      if (!proxySecret) {
+        return {
+          target,
+          ok: false,
+          status: 0,
+          durationMs: Date.now() - startedAt,
+          headers: {},
+          body: { verified: false, error: 'DISCORD_PROXY_SECRET is not configured on Dashboard.' },
+        };
+      }
+      fetchHeaders['x-proxy-secret'] = proxySecret;
+      hasHeaders = true;
     }
   } else {
     throw new Error('UNSUPPORTED_PROBE');
   }
 
-  const res = await fetch(url, {
+  const fetchOpts = {
     method: 'GET',
     redirect: 'manual',
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-  });
+  };
+  if (hasHeaders) fetchOpts.headers = fetchHeaders;
+  const res = await fetch(url, fetchOpts);
   const text = await readBoundedText(res, MAX_PROBE_BYTES);
   let body = text;
   try {
@@ -260,10 +307,43 @@ async function runAllowlistedProbe(target, redis, env = process.env) {
   } catch {
     // keep plain text preview
   }
-  const safeHeaders = {};
-  for (const h of ['content-type', 'x-request-id', 'cf-ray', 'server']) {
-    const val = res.headers?.get?.(h);
-    if (val) safeHeaders[h] = val;
+  const safeHeaders = pickSafeHeaders(res);
+  if (target === 'cf_auth_valid') {
+    const isProxyReject = typeof body === 'object'
+      && body !== null
+      && /proxy secret missing or invalid/i.test(String(body.error || ''));
+    const ok = !isProxyReject && (res.status === 401 || (res.status >= 200 && res.status < 300));
+    return {
+      target,
+      ok,
+      status: res.status,
+      durationMs: Date.now() - startedAt,
+      headers: safeHeaders,
+      body: {
+        verified: ok,
+        note: ok
+          ? 'PASS: Worker accepted x-proxy-secret and forwarded to Discord API (Discord returned 401 only because no user Bearer token was sent).'
+          : 'FAIL: Worker rejected x-proxy-secret — verify DISCORD_PROXY_SECRET matches Worker PROXY_SECRET.',
+        upstreamResponse: body,
+      },
+    };
+  }
+  if (target === 'cf_auth_reject') {
+    const ok = expectStatus(res.status);
+    return {
+      target,
+      ok,
+      status: res.status,
+      durationMs: Date.now() - startedAt,
+      headers: safeHeaders,
+      body: {
+        verified: ok,
+        note: ok
+          ? 'PASS (Expected 401): Worker properly blocked unauthenticated request without x-proxy-secret.'
+          : 'FAIL: Worker did not reject unauthenticated request with HTTP 401.',
+        workerResponse: body,
+      },
+    };
   }
   return {
     target,
@@ -658,8 +738,11 @@ function buildClientJs() {
               statusLine.textContent = 'TIMEOUT (15s)';
               out.textContent = 'Request timed out: ' + ep.method + ' ' + targetUrl;
             } else {
+              const healthHint = targetUrl.includes('/health')
+                ? ' (Hint: browser AdBlock/Privacy filters often block /health — use Server Probe.)'
+                : '';
               statusLine.textContent = 'NETWORK ERROR';
-              out.textContent = 'Failed to fetch ' + ep.method + ' ' + targetUrl + ': ' + String(err?.message || err);
+              out.textContent = 'Failed to fetch ' + ep.method + ' ' + targetUrl + ': ' + String(err?.message || err) + healthHint;
             }
           } finally {
             window.clearTimeout(timer);
@@ -810,15 +893,18 @@ export function registerApiExplorerRoutes(app, { auth, csrf, writeRateLimit, red
   const cachedJs = buildClientJs();
 
   const stealthGuard = async (req, res, next) => {
-    const firstSeg = String(req.path || '').split('/').filter(Boolean)[0] || '';
+    const normalizedPath = String(req.path || '');
+    if (!normalizedPath.startsWith('/') || normalizedPath.startsWith('//')) {
+      return next();
+    }
+    const firstSeg = normalizedPath.slice(1).split('/')[0] || '';
     if (!timingSafeSegmentEqual(firstSeg, rawSlug)) {
       return next();
     }
 
-    setStealthHeaders(res);
     const userId = req.session?.user?.id;
     if (!userId) {
-      return res.status(404).type('text/plain').send('Not Found');
+      return next();
     }
     let isAdmin = false;
     try {
@@ -827,20 +913,24 @@ export function registerApiExplorerRoutes(app, { auth, csrf, writeRateLimit, red
       isAdmin = false;
     }
     if (!isAdmin) {
-      return res.status(404).type('text/plain').send('Not Found');
+      return next();
     }
 
-    const subPath = req.path.slice(`/${rawSlug}`.length) || '/';
+    const subPath = normalizedPath.slice(`/${rawSlug}`.length) || '/';
     if (req.method === 'GET' && (subPath === '/' || subPath === '')) {
+      setStealthHeaders(res);
       return res.type('text/html; charset=utf-8').send(cachedHtml);
     }
     if (req.method === 'GET' && subPath === '/app.js') {
+      setStealthHeaders(res);
       return res.type('application/javascript; charset=utf-8').send(cachedJs);
     }
     if (req.method === 'GET' && subPath === '/spec.json') {
+      setStealthHeaders(res);
       return res.json(buildApiExplorerSpec(process.env));
     }
     if (req.method === 'POST' && subPath === '/probe') {
+      setStealthHeaders(res);
       return writeRateLimit(req, res, () => {
         csrf.validate(req, res, async () => {
           const target = String(req.body?.target ?? '').trim();
@@ -864,7 +954,7 @@ export function registerApiExplorerRoutes(app, { auth, csrf, writeRateLimit, red
       });
     }
 
-    return res.status(404).type('text/plain').send('Not Found');
+    return next();
   };
 
   app.use(stealthGuard);

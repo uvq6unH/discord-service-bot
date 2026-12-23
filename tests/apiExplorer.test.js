@@ -85,7 +85,7 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
     }
   });
 
-  it('supports short memorable slugs (e.g. /short_ops) while still returning stealth 404 to non-admins', async () => {
+  it('supports short memorable slugs (e.g. /short_ops) with zero existence oracle for non-admins', async () => {
     setupEnv({ API_CONSOLE_SECRET_PATH: 'short_ops' });
     const redis = createMemoryRedis();
     seedSession(redis, 'sess_adm_short', '900000000000000001', 'csrf_short_123');
@@ -97,19 +97,27 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
     const server = app.listen(0);
     const { port } = server.address();
     try {
-      const unauth = await fetch(`http://127.0.0.1:${port}/short_ops`);
-      expect(unauth.status).toBe(404);
+      const unauthSecret = await fetch(`http://127.0.0.1:${port}/short_ops`);
+      const unauthRandom = await fetch(`http://127.0.0.1:${port}/nonexistent_random_slug`);
+      expect(unauthSecret.status).toBe(unauthRandom.status);
+      expect(unauthSecret.headers.get('content-type')).toBe(unauthRandom.headers.get('content-type'));
+      expect(unauthSecret.headers.get('x-robots-tag')).toBeNull();
+      expect(unauthSecret.headers.get('x-robots-tag')).toBe(unauthRandom.headers.get('x-robots-tag'));
+      expect(unauthSecret.headers.get('cache-control')).toBe(unauthRandom.headers.get('cache-control'));
+      expect(await unauthSecret.text()).toBe(await unauthRandom.text());
+
       const adm = await fetch(`http://127.0.0.1:${port}/short_ops`, {
         headers: { Cookie: makeSignedCookie('sess_adm_short', secret) },
       });
       expect(adm.status).toBe(200);
+      expect(adm.headers.get('x-robots-tag')).toContain('noindex');
       expect(await adm.text()).toContain('PRIVATE API EXPLORER');
     } finally {
       server.close();
     }
   });
 
-  it('returns plain 404 to unauthenticated & non-admin callers, serves full explorer to Bot Admin, and enforces anti-SSRF + CSRF on /probe', async () => {
+  it('returns byte-for-byte identical response to unknown paths for unauthenticated & non-admin callers, serves full explorer to Bot Admin, and enforces anti-SSRF + CSRF on /probe', async () => {
     setupEnv({ API_CONSOLE_SECRET_PATH: slug });
     const redis = createMemoryRedis();
     seedSession(redis, 'sess_regular', '200000000000000002', 'csrf_reg_123');
@@ -125,23 +133,59 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
 
     const origFetch = global.fetch;
     try {
-      // 1. Unauthenticated -> stealth 404
-      for (const p of [`/${slug}`, `/${slug}/spec.json`, `/${slug}/app.js`]) {
-        const res = await origFetch(`http://127.0.0.1:${port}${p}`);
-        expect(res.status).toBe(404);
-        expect(res.headers.get('x-robots-tag')).toContain('noindex');
+      const fakeSlug = 'random_unknown_slug_xyz';
+      const assertIdenticalGet = async (sub, headers = {}) => {
+        const resSecret = await origFetch(`http://127.0.0.1:${port}/${slug}${sub}`, { headers });
+        const resRandom = await origFetch(`http://127.0.0.1:${port}/${fakeSlug}${sub}`, { headers });
+        expect(resSecret.status).toBe(resRandom.status);
+        expect(resSecret.headers.get('content-type')).toBe(resRandom.headers.get('content-type'));
+        expect(resSecret.headers.get('x-robots-tag')).toBeNull();
+        expect(resSecret.headers.get('x-robots-tag')).toBe(resRandom.headers.get('x-robots-tag'));
+        expect(resSecret.headers.get('cache-control')).toBe(resRandom.headers.get('cache-control'));
+        expect(await resSecret.text()).toBe(await resRandom.text());
+      };
+
+      // 1. Unauthenticated -> byte-for-byte identical to unknown paths (zero existence oracle)
+      for (const sub of ['', '/spec.json', '/app.js']) {
+        await assertIdenticalGet(sub);
       }
       const unauthProbe = await origFetch(`http://127.0.0.1:${port}/${slug}/probe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: 'redis_ping' }),
       });
+      const unauthFakeProbe = await origFetch(`http://127.0.0.1:${port}/${fakeSlug}/probe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'redis_ping' }),
+      });
       expect(unauthProbe.status).toBe(404);
+      expect(unauthProbe.status).toBe(unauthFakeProbe.status);
+      expect(unauthProbe.headers.get('content-type')).toBe(unauthFakeProbe.headers.get('content-type'));
+      expect(unauthProbe.headers.get('x-robots-tag')).toBeNull();
+      expect(unauthProbe.headers.get('cache-control')).toBe(unauthFakeProbe.headers.get('cache-control'));
 
-      // 2. Logged-in non-Bot-Admin -> stealth 404
+      // 2. Logged-in non-Bot-Admin -> byte-for-byte identical to unknown paths (zero existence oracle)
       const regCookie = makeSignedCookie('sess_regular', secret);
-      const regRes = await origFetch(`http://127.0.0.1:${port}/${slug}`, { headers: { Cookie: regCookie } });
-      expect(regRes.status).toBe(404);
+      for (const sub of ['', '/spec.json', '/app.js']) {
+        await assertIdenticalGet(sub, { Cookie: regCookie });
+      }
+      const regProbe = await origFetch(`http://127.0.0.1:${port}/${slug}/probe`, {
+        method: 'POST',
+        headers: { Cookie: regCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'redis_ping' }),
+      });
+      const regFakeProbe = await origFetch(`http://127.0.0.1:${port}/${fakeSlug}/probe`, {
+        method: 'POST',
+        headers: { Cookie: regCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'redis_ping' }),
+      });
+      expect(regProbe.status).toBe(404);
+      expect(regProbe.status).toBe(regFakeProbe.status);
+      expect(regProbe.headers.get('content-type')).toBe(regFakeProbe.headers.get('content-type'));
+      expect(regProbe.headers.get('x-robots-tag')).toBeNull();
+      expect(regProbe.headers.get('cache-control')).toBe(regFakeProbe.headers.get('cache-control'));
+      expect(redis.ping).not.toHaveBeenCalled();
 
       // 3. Bot Admin -> 200 HTML (no inline script), JS, and Spec (no leaked secrets)
       const admCookie = makeSignedCookie('sess_admin', secret);
@@ -191,7 +235,15 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
       });
       expect(badTarget.status).toBe(400);
 
-      // 6. POST /probe redis_ping succeeds
+      // 6. POST /probe dash_health & redis_ping succeed
+      const dashHealthProbe = await origFetch(`http://127.0.0.1:${port}/${slug}/probe`, {
+        method: 'POST',
+        headers: { Cookie: admCookie, 'X-CSRF-Token': 'csrf_adm_123', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'dash_health' }),
+      });
+      expect(dashHealthProbe.status).toBe(200);
+      expect(await dashHealthProbe.json()).toMatchObject({ target: 'dash_health', ok: true, status: 200, body: { status: 'ok', via: 'server_probe' } });
+
       const pingRes = await origFetch(`http://127.0.0.1:${port}/${slug}/probe`, {
         method: 'POST',
         headers: { Cookie: admCookie, 'X-CSRF-Token': 'csrf_adm_123', 'Content-Type': 'application/json' },
@@ -228,7 +280,7 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
         body: JSON.stringify({ target: 'cf_auth_reject' }),
       });
       expect(cfProbe.status).toBe(200);
-      expect(await cfProbe.json()).toMatchObject({ target: 'cf_auth_reject', ok: true, status: 401 });
+      expect(await cfProbe.json()).toMatchObject({ target: 'cf_auth_reject', ok: true, status: 401, body: { verified: true } });
       expect(spyFetch).toHaveBeenCalled();
     } finally {
       server.close();

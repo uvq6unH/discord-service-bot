@@ -236,7 +236,13 @@ describe('Exhaustive Full-API End-to-End Test Suite', () => {
         res.end(JSON.stringify({ status: 'ready', botReady: true, shuttingDown: false, redis: 'ok' }));
         return;
       }
-      if (url === '/api/v10/users/@me' && !req.headers['x-proxy-secret']) {
+      if (url === '/api/v10/users/@me') {
+        const providedSecret = req.headers['x-proxy-secret'];
+        if (providedSecret === 'proxy_secret_never_leak') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: '401: Unauthorized', code: 0 }));
+          return;
+        }
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Unauthorized: proxy secret missing or invalid' }));
         return;
@@ -632,7 +638,7 @@ describe('Exhaustive Full-API End-to-End Test Suite', () => {
       expect((await bpJobRes.json()).status).toBe('pending');
 
       resetWriteLimits();
-      // ── 9. Private API Explorer + ALL 5 Probes ───────────────────────────
+      // ── 9. Private API Explorer + ALL 7 Probes ───────────────────────────
       const exHtml = await (await api('GET', `/${slug}`)).text();
       expect(exHtml).toContain('runSmokeBtn');
       const exJs = await (await api('GET', `/${slug}/app.js`)).text();
@@ -640,19 +646,31 @@ describe('Exhaustive Full-API End-to-End Test Suite', () => {
 
       const exSpec = await (await api('GET', `/${slug}/spec.json`)).json();
       expect(exSpec.probes.map((p) => p.id)).toEqual([
+        'dash_health',
         'redis_ping',
         'bot_health',
         'bot_ready',
         'cf_health',
         'cf_auth_reject',
+        'cf_auth_valid',
       ]);
 
-      for (const probeId of ['redis_ping', 'bot_health', 'bot_ready', 'cf_health', 'cf_auth_reject']) {
+      for (const probeId of ['dash_health', 'redis_ping', 'bot_health', 'bot_ready', 'cf_health', 'cf_auth_reject', 'cf_auth_valid']) {
         const pRes = await api('POST', `/${slug}/probe`, { body: { target: probeId } });
         expect(pRes.status).toBe(200);
-        const pJson = await pRes.json();
+        const pText = await pRes.text();
+        expect(pText).not.toContain('proxy_secret_never_leak');
+        const pJson = JSON.parse(pText);
         expect(pJson.ok).toBe(true);
       }
+      // Verify cf_auth_valid fails cleanly when DISCORD_PROXY_SECRET does not match Worker
+      const savedProxySecret = process.env.DISCORD_PROXY_SECRET;
+      process.env.DISCORD_PROXY_SECRET = 'wrong_secret_value';
+      const badSecretProbe = await api('POST', `/${slug}/probe`, { body: { target: 'cf_auth_valid' } });
+      process.env.DISCORD_PROXY_SECRET = savedProxySecret;
+      expect(badSecretProbe.status).toBe(200);
+      expect(await badSecretProbe.json()).toMatchObject({ target: 'cf_auth_valid', ok: false, status: 401, body: { verified: false } });
+
       expect((await api('POST', `/${slug}/probe`, { body: { target: 'evil_ssrf' } })).status).toBe(400);
     } finally {
       app.locals.stopBackgroundTasks?.();

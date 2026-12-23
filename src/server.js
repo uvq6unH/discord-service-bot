@@ -357,7 +357,7 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
   // React build — serve static assets (JS, CSS, icons)
   app.use(express.static(publicDir, { index: false }));
 
-  // Stealth private API explorer (disabled unless API_CONSOLE_SECRET_PATH is set; returns 404 to non-admins)
+  // Stealth private API explorer (disabled unless API_CONSOLE_SECRET_PATH is set; falls through identically to unknown paths for non-admins)
   registerApiExplorerRoutes(app, { auth, csrf, readRateLimit, writeRateLimit, redis });
 
   // SPA catch-all: React Router xử lý /login, /overview, /members, …
