@@ -264,6 +264,8 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const pollTimerRef = useRef(null);
+  const activeGuildIdRef = useRef(guildId);
+  activeGuildIdRef.current = guildId;
 
   // Form state
   const [type, setType] = useState('members');
@@ -279,7 +281,8 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
     }
   };
 
-  const syncState = (list, configVersion) => {
+  const syncState = (list, configVersion, forGuildId = guildId) => {
+    if (activeGuildIdRef.current !== forGuildId) return;
     setCounters(list);
     if (onSyncConfig) {
       onSyncConfig({
@@ -296,13 +299,18 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
     stopPolling();
     if (!guildId) return;
     let attempts = 0;
+    const targetGuildId = guildId;
     pollTimerRef.current = setInterval(async () => {
       attempts += 1;
       try {
-        const res = await apiFetch(`/api/guilds/${guildId}/counters`);
+        const res = await apiFetch(`/api/guilds/${targetGuildId}/counters`);
         const data = await res.json();
+        if (activeGuildIdRef.current !== targetGuildId) {
+          stopPolling();
+          return;
+        }
         const list = data.counters || [];
-        syncState(list, data.configVersion);
+        syncState(list, data.configVersion, targetGuildId);
         const stillPending = evaluatePending(list);
         const errored = list.find((c) => c && c.enabled !== false && !c.channelExists && c.lastSyncError);
         if (!stillPending || attempts >= 6) {
@@ -320,21 +328,26 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
   };
 
   const loadCounters = async ({ allowAutoPoll = false } = {}) => {
-    if (!guildId) return;
+    const targetGuildId = guildId;
+    if (!targetGuildId) return;
     setLoading(true);
     try {
-      const res = await apiFetch(`/api/guilds/${guildId}/counters`);
+      const res = await apiFetch(`/api/guilds/${targetGuildId}/counters`);
       const data = await res.json();
+      if (activeGuildIdRef.current !== targetGuildId) return;
       const list = data.counters || [];
-      syncState(list, data.configVersion);
+      syncState(list, data.configVersion, targetGuildId);
       if (allowAutoPoll && evaluatePending(list)) {
         startSyncPolling();
       }
     } catch (err) {
+      if (activeGuildIdRef.current !== targetGuildId) return;
       console.error('Failed to load counters:', err);
       notify.error(err?.message || t('Failed to load counter list.'), { id: 'counters-sync' });
     } finally {
-      setLoading(false);
+      if (activeGuildIdRef.current === targetGuildId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -743,9 +756,11 @@ function CountersManager({ guildId, roles = [], onSyncConfig }) {
   );
 }
 
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
+
 export default function UtilityServicesPage() {
   const { config, loading, updateConfig } = useCommands();
-  const { guildData, selectedGuild, syncServerConfig } = useGuild();
+  const { guildData, selectedGuild, syncServerConfig, userRole, userRoleLoading } = useGuild();
   const location = useLocation();
   const highlight = location.state?.highlight;
   const { t } = useLanguage();
@@ -791,6 +806,7 @@ export default function UtilityServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       <HeaderZone
         title={serverName ? `${serverName} // UTILITY SERVICES` : 'UTILITY SERVICES'}
@@ -1075,5 +1091,6 @@ export default function UtilityServicesPage() {
         </div>
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

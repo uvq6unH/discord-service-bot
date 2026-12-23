@@ -6,10 +6,11 @@ import { useRiot } from '../hooks/useRiot.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 
 export default function RiotServicesPage() {
   const { config, loading, updateConfig, handleApiKeyChange } = useRiot();
-  const { guildData, selectedGuild } = useGuild();
+  const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const channels = guildData?.channels ?? [];
   const roles = guildData?.roles ?? [];
   const { t } = useLanguage();
@@ -42,6 +43,7 @@ export default function RiotServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       {/* 1. Header Zone */}
       <HeaderZone
@@ -91,6 +93,7 @@ export default function RiotServicesPage() {
                   )}
                 </label>
                 <input
+                  key={`${selectedGuild?.id || 'none'}-riot`}
                   type="password"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)' }}
@@ -110,6 +113,7 @@ export default function RiotServicesPage() {
                   )}
                 </label>
                 <input
+                  key={`${selectedGuild?.id || 'none'}-tft`}
                   type="password"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)' }}
@@ -287,5 +291,6 @@ export default function RiotServicesPage() {
 
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

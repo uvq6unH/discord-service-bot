@@ -8,26 +8,33 @@ import { DEFAULT_APP_ROUTE } from './routeUtils.js';
  * Safe Lazy Import with automatic retry & reload on deployment chunk hash mismatch (404)
  */
 function safeLazy(importFn) {
-  return lazy(() => 
-    importFn().catch((err) => {
-      const isChunkError = err && (
-        err.name === 'ChunkLoadError' ||
-        err.message?.includes('Failed to fetch dynamically imported module') ||
-        err.message?.includes('Importing a module script failed')
-      );
+  return lazy(() => {
+    const hasReloadedKey = 'chunk_reload_' + window.location.pathname;
+    return importFn()
+      .then((mod) => {
+        try { sessionStorage.removeItem(hasReloadedKey); } catch {}
+        return mod;
+      })
+      .catch((err) => {
+        const isChunkError = err && (
+          err.name === 'ChunkLoadError' ||
+          err.message?.includes('Failed to fetch dynamically imported module') ||
+          err.message?.includes('Importing a module script failed')
+        );
 
-      const hasReloadedKey = 'chunk_reload_' + window.location.pathname;
-      const alreadyReloaded = sessionStorage.getItem(hasReloadedKey);
+        let alreadyReloaded = false;
+        try {
+          alreadyReloaded = Boolean(sessionStorage.getItem(hasReloadedKey));
+          if (isChunkError && !alreadyReloaded) {
+            sessionStorage.setItem(hasReloadedKey, 'true');
+            window.location.reload();
+            return new Promise(() => {}); // Pause execution while page reloads
+          }
+        } catch {}
 
-      if (isChunkError && !alreadyReloaded) {
-        sessionStorage.setItem(hasReloadedKey, 'true');
-        window.location.reload();
-        return new Promise(() => {}); // Pause execution while page reloads
-      }
-
-      throw err;
-    })
-  );
+        throw err;
+      });
+  });
 }
 
 // Core operations
@@ -52,8 +59,6 @@ const VoiceServicesPage = safeLazy(() => import('../../domains/music/pages/Voice
 const UtilityServicesPage = safeLazy(() => import('../../domains/utility/pages/UtilityServices.jsx'));
 const ReminderServicesPage = safeLazy(() => import('../../domains/utility/pages/ReminderServices.jsx'));
 
-// AI
-const AiServicesPage = safeLazy(() => import('../../domains/ai/pages/AiServices.jsx'));
 
 export default function AppRoutes() {
   return (
@@ -77,7 +82,6 @@ export default function AppRoutes() {
         <Route path="/music"           element={<MusicServicesPage />} />
         <Route path="/voice"           element={<VoiceServicesPage />} />
         <Route path="/reminders"       element={<ReminderServicesPage />} />
-        <Route path="/ai"              element={<AiServicesPage />} />
       </Route>
 
       {/* Fallback redirect */}

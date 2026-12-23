@@ -1031,7 +1031,13 @@ export const translations = {
     "SERVER BIO": "SERVER BIO",
     "Supports Discord Markdown, emojis, spoilers ||text||, and links [Title](https://...)...": "Supports Discord Markdown, emojis, spoilers ||text||, and links [Title](https://...)...",
     "APPLYING TO DISCORD...": "APPLYING TO DISCORD...",
-    "APPLY PROFILE TO DISCORD": "APPLY PROFILE TO DISCORD"
+    "APPLY PROFILE TO DISCORD": "APPLY PROFILE TO DISCORD",
+    "AUDIT LOGS": "AUDIT LOGS",
+    "REMINDERS & ALERTS": "REMINDERS & ALERTS",
+    "AUDIO & VOICE SERVICES": "AUDIO & VOICE SERVICES",
+    "VOICEMASTER VC ENGINE": "VOICEMASTER VC ENGINE",
+    "KEY_NOMINAL": "KEY_NOMINAL",
+    "NO_KEY_PROVIDED": "NO_KEY_PROVIDED"
   },
   vi: {
     // Navigation & AppShell
@@ -2065,6 +2071,12 @@ export const translations = {
     "SERVER BIO": "TIỂU SỬ TRONG SERVER",
     "Supports Discord Markdown, emojis, spoilers ||text||, and links [Title](https://...)...": "Hỗ trợ Discord Markdown, emoji, spoiler ||ẩn chữ|| và liên kết [Tiêu đề](https://...)...",
     "APPLYING TO DISCORD...": "ĐANG CẬP NHẬT LÊN DISCORD...",
-    "APPLY PROFILE TO DISCORD": "ÁP DỤNG HỒ SƠ LÊN DISCORD"
+    "APPLY PROFILE TO DISCORD": "ÁP DỤNG HỒ SƠ LÊN DISCORD",
+    "AUDIT LOGS": "NHẬT KÝ KIỂM TOÁN",
+    "REMINDERS & ALERTS": "LỜI NHẮC & CẢNH BÁO",
+    "AUDIO & VOICE SERVICES": "DỊCH VỤ ÂM THANH & VOICE",
+    "VOICEMASTER VC ENGINE": "HỆ THỐNG VOICEMASTER VC",
+    "KEY_NOMINAL": "KHÓA HỢP LỆ",
+    "NO_KEY_PROVIDED": "CHƯA CUNG CẤP KHÓA"
   }
 };

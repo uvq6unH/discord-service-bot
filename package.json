@@ -38,12 +38,9 @@
     "build": "pnpm build:ui",
     "test": "vitest run",
     "check": "node scripts/check-syntax.mjs",
-    "lint": "eslint src scripts --max-warnings=0",
+    "lint": "eslint src scripts cloudflare-worker --max-warnings=0",
     "backup:redis": "node scripts/backup-redis.mjs",
-    "grapuco": "grapuco",
-    "grapuco:init": "grapuco init",
-    "grapuco:ingest": "grapuco ingest",
-    "grapuco:setup": "grapuco setup"
+    "restore:redis": "node scripts/restore-redis.mjs"
   },
   "dependencies": {
     "discord.js": "^14.28.1",
@@ -56,7 +53,6 @@
     "libsodium-wrappers": "^0.8.4"
   },
   "devDependencies": {
-    "@bitsness/grapuco-cli": "^1.12.3",
     "@eslint/js": "^10.0.1",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.17.0",

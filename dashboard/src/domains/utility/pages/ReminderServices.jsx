@@ -9,6 +9,7 @@ import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { REMINDER_IMAGE_PRESETS } from '../services/reminder.service.js';
 import { api } from '../../../app/services/api/index.js';
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 
 const MAX_CLIENT_IMAGE_BYTES = 280 * 1024;
 
@@ -596,7 +597,7 @@ function ReminderItemRow({ reminder, channels, members, roles, guildId, uploaded
 }
 
 export default function ReminderServicesPage() {
-  const { selectedGuild } = useGuild();
+  const { selectedGuild, userRole, userRoleLoading } = useGuild();
   const {
     config,
     loading,
@@ -662,6 +663,7 @@ export default function ReminderServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       {/* 1. Header Zone */}
       <HeaderZone
@@ -749,5 +751,6 @@ export default function ReminderServicesPage() {
         </div>
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

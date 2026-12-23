@@ -8,6 +8,7 @@ import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { apiFetch } from '../../../api.js';
 import { Trophy, Tv, BellRing, ShieldCheck, Send } from 'lucide-react';
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 
 const LEAGUES = [
   { key: 'lck', name: 'LCK Korea', icon: '🇰🇷' },
@@ -29,7 +30,7 @@ const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => {
 
 export default function EsportsServicesPage() {
   const { config, loading, updateConfig } = useRiot();
-  const { guildData, selectedGuild } = useGuild();
+  const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const { t } = useLanguage();
   const notify = useNotify();
 
@@ -96,6 +97,7 @@ export default function EsportsServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       <HeaderZone
         title={serverName ? `${serverName} // ESPORTS TOURNAMENTS` : 'ESPORTS TOURNAMENTS'}
@@ -468,5 +470,6 @@ export default function EsportsServicesPage() {
         </div>
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

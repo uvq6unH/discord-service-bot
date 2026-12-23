@@ -3,6 +3,7 @@ import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layo
 import Panel from '../../../shared/primitives/Panel.jsx';
 import DataSlab from '../../../shared/primitives/DataSlab.jsx';
 import CommandConfigRow from '../../../shared/components/CommandConfigRow.jsx';
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 import { useMusic } from '../hooks/useMusic.js';
 import { useGuild } from '../../../shared/hooks/useGuild.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
@@ -15,7 +16,7 @@ export default function MusicServicesPage() {
     handleVolumeChange, 
     handlePrefixChange 
   } = useMusic();
-  const { guildData, selectedGuild } = useGuild();
+  const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
   const { t } = useLanguage();
 
   if (loading || !config) {
@@ -34,6 +35,7 @@ export default function MusicServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       {/* 1. Header Zone */}
       <HeaderZone
@@ -172,5 +174,6 @@ export default function MusicServicesPage() {
 
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

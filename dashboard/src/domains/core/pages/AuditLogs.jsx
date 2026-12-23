@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import MasonryGrid from '../../../shared/primitives/MasonryGrid.jsx';
@@ -223,25 +223,32 @@ export default function AuditLogsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
 
+  const fetchReqIdRef = useRef(0);
   const textChannels = (guildData?.channels || []).filter(c => c.type === 0);
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   const fetchLogs = async () => {
-    if (!selectedGuild?.id) return;
+    const reqGuildId = selectedGuild?.id;
+    if (!reqGuildId) return;
+    const reqId = ++fetchReqIdRef.current;
     setLoading(true);
     setLogsError(null);
     try {
-      const res = await apiFetch(`/api/guilds/${selectedGuild.id}/audit-logs`);
+      const res = await apiFetch(`/api/guilds/${reqGuildId}/audit-logs`);
       const data = await res.json();
+      if (reqId !== fetchReqIdRef.current) return;
       setLogs(data.logs || []);
     } catch (err) {
+      if (reqId !== fetchReqIdRef.current) return;
       console.error('[audit-logs] Failed to fetch:', err);
       const errMsg = err?.message || 'Failed to load audit logs';
       setLogs([]);
       setLogsError(errMsg);
       notify.error(errMsg, { id: 'audit-logs-error' });
     } finally {
-      setLoading(false);
+      if (reqId === fetchReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -366,8 +373,8 @@ export default function AuditLogsPage() {
                 {t("LOADING AUDIT LOGS BUFFER...")}
               </div>
             ) : logsError ? (
-              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
-                {t("[ NO AUDIT RECORDS FOUND ]")}
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--red, var(--text-1))' }}>
+                {logsError}
               </div>
             ) : filteredLogs.length === 0 ? (
               <div style={{ padding: 'var(--space-6)', textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>

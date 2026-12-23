@@ -10,13 +10,14 @@ import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useNotify } from '../../../shared/context/NotificationContext.jsx';
 import { Mic, Radio, Volume2, ShieldCheck, Wand2 } from 'lucide-react';
 import { apiFetch } from '../../../api.js';
+import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 
 const VOICE_TYPES = ['voice', 'setup'];
 
 export default function VoiceServicesPage() {
   const { config, loading, updateConfig } = useMusic();
   const queryClient = useQueryClient();
-  const { guildData, selectedGuild, syncServerConfig } = useGuild();
+  const { guildData, selectedGuild, syncServerConfig, userRole, userRoleLoading } = useGuild();
   const { t } = useLanguage();
   const notify = useNotify();
   const [settingUp, setSettingUp] = useState(false);
@@ -115,6 +116,7 @@ export default function VoiceServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin']}>
     <Workspace>
       <HeaderZone
         title={serverName ? `${serverName} // VOICEMASTER VC ENGINE` : 'VOICEMASTER VC ENGINE'}
@@ -258,5 +260,6 @@ export default function VoiceServicesPage() {
         </div>
       </div>
     </Workspace>
+    </PermissionGuard>
   );
 }

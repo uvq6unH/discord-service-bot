@@ -8,6 +8,14 @@ export function useMembers(guildId) {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const debounceTimer = useRef(null);
 
+  // Reset pagination & search filter when switching guilds
+  useEffect(() => {
+    clearTimeout(debounceTimer.current);
+    setPage(1);
+    setSearch('');
+    setDebouncedSearch('');
+  }, [guildId]);
+
   const handleSearch = (value) => {
     setSearch(value);
     clearTimeout(debounceTimer.current);

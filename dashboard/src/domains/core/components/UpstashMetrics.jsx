@@ -109,30 +109,34 @@ export default function UpstashMetrics({ upstash, redisConnected, commandsToday 
           </div>
         </div>
 
-        {/* RESOURCE ALLOCATION & CAPACITY BUDGET BREAKDOWN */}
+        {/* LIVE TELEMETRY UTILIZATION SUMMARY */}
         <div className="col-span-12" style={{ marginTop: 'var(--space-2)', paddingTop: 'var(--space-3)', borderTop: '1px dashed var(--border)' }}>
           <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
-            📊 {t("RESOURCE ALLOCATION & MONTHLY CAPACITY BUDGET (500K CMDS / 256MB FREE TIER)")}
+            LIVE UTILIZATION SUMMARY
           </div>
           <div className="grid-12" style={{ gap: 'var(--space-2)' }}>
             <div className="col-span-3" style={{ background: 'var(--surface-0)', padding: 'var(--space-2)', border: '1px solid var(--border)' }}>
-              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("DAILY COMMAND BUDGET")}</div>
+              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>DISCORD COMMANDS TODAY</div>
               <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--accent)', marginTop: '2px' }}>
-                {commandsToday} / 16,666 ({((commandsToday / 16666) * 100).toFixed(1)}%)
+                {Number(commandsToday || 0).toLocaleString(numLocale)}
               </div>
             </div>
             <div className="col-span-3" style={{ background: 'var(--surface-0)', padding: 'var(--space-2)', border: '1px solid var(--border)' }}>
-              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("HEARTBEAT CONSUMPTION")}</div>
-              <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--text-1)', marginTop: '2px' }}>~2,880 cmds/day (17.2%)</div>
+              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>REDIS CMD UTILIZATION</div>
+              <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--text-1)', marginTop: '2px' }}>
+                {commands?.percent != null ? `${Number(commands.percent).toFixed(1)}%` : 'N/A'}
+              </div>
             </div>
             <div className="col-span-3" style={{ background: 'var(--surface-0)', padding: 'var(--space-2)', border: '1px solid var(--border)' }}>
-              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("BOT COMMAND & GAMING BUDGET")}</div>
-              <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--accent)', marginTop: '2px' }}>~13,786 cmds/day (82.8%)</div>
+              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>STORAGE UTILIZATION</div>
+              <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--text-1)', marginTop: '2px' }}>
+                {storage?.percent != null ? `${Number(storage.percent).toFixed(1)}%` : 'N/A'}
+              </div>
             </div>
             <div className="col-span-3" style={{ background: 'var(--surface-0)', padding: 'var(--space-2)', border: '1px solid var(--border)' }}>
-              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("STORAGE CAPACITY POOL")}</div>
+              <div style={{ fontSize: '10px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{t("Active DB Keys")}</div>
               <div style={{ fontSize: '13px', fontWeight: 'bold', fontFamily: 'var(--font-mono)', color: 'var(--accent)', marginTop: '2px' }}>
-                {keys ?? 0} {t("active")} / 50,000 {t("keys")}
+                {Number(keys ?? 0).toLocaleString(numLocale)}
               </div>
             </div>
           </div>

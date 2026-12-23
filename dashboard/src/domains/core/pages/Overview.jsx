@@ -8,10 +8,11 @@ import { useGuild } from '../hooks/useGuild.js';
 import { useSystem } from '../hooks/useSystem.js';
 import { useLanguage } from '../../../shared/context/LanguageContext.jsx';
 import { useAuth } from '../../../app/providers/AuthProvider.jsx';
+import PermissionGuard from '../components/PermissionGuard.jsx';
 
 export default function OverviewPage() {
   const navigate = useNavigate();
-  const { config, selectedGuild, updateConfig } = useGuild();
+  const { config, selectedGuild, updateConfig, userRole, userRoleLoading } = useGuild();
   const { status } = useSystem();
   const { t } = useLanguage();
   const { isBotAdmin } = useAuth() ?? {};
@@ -34,6 +35,7 @@ export default function OverviewPage() {
   const customsCount = (config?.core?.commands || []).filter(c => c.type === 'custom').length;
 
   return (
+    <PermissionGuard role={userRole} loading={userRoleLoading} allowed={['owner', 'admin', 'moderator']}>
     <Workspace>
       {/* 1. Header Zone with Master Switch Action */}
       <HeaderZone
@@ -283,5 +285,6 @@ export default function OverviewPage() {
         </Panel>
       </MasonryGrid>
     </Workspace>
+    </PermissionGuard>
   );
 }

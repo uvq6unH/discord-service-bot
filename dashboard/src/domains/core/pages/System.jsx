@@ -32,6 +32,14 @@ export default function SystemPage() {
   const [presenceType, setPresenceType] = React.useState('PLAYING');
   const [presenceStreamUrl, setPresenceStreamUrl] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const presenceDirtyRef = React.useRef(false);
+  const presenceInitializedRef = React.useRef(false);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => { isMountedRef.current = false; };
+  }, []);
 
   // Bot Profile Studio state
   const [profilePresets, setProfilePresets] = React.useState([]);
@@ -48,10 +56,11 @@ export default function SystemPage() {
   const [applyingProfile, setApplyingProfile] = React.useState(false);
 
   React.useEffect(() => {
-    if (status?.presence) {
+    if (status?.presence && (!presenceInitializedRef.current || !presenceDirtyRef.current)) {
       setPresenceText(status.presence.text || '');
       setPresenceType(status.presence.type || 'PLAYING');
       setPresenceStreamUrl(status.presence.streamUrl || '');
+      presenceInitializedRef.current = true;
     }
   }, [status]);
 
@@ -159,7 +168,9 @@ export default function SystemPage() {
       let finalResult = null;
       for (let attempt = 0; attempt < 15; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 800));
+        if (!isMountedRef.current) return;
         const jobRes = await systemService.fetchBotProfileJob(queuedRes.jobId).catch(() => null);
+        if (!isMountedRef.current) return;
         if (jobRes && jobRes.status && jobRes.status !== 'pending') {
           finalResult = jobRes;
           break;
@@ -190,6 +201,7 @@ export default function SystemPage() {
         streamUrl: presenceStreamUrl
       });
       if (res.success) {
+        presenceDirtyRef.current = false;
         notify.success(t('Presence updated successfully!'), { id: 'system-presence' });
         refetch();
       } else {
@@ -309,9 +321,9 @@ export default function SystemPage() {
         title={serverName ? `${serverName} // SYSTEM RUNTIME MONITOR` : 'SYSTEM RUNTIME MONITOR'}
         subtitle={t("Real-time process load, microservices heartbeats, socket latencies, and transaction queues.")}
         actions={
-          <button 
-            className="btn btn--secondary" 
-            onClick={() => refetch()} 
+          <button
+            className="btn btn--secondary"
+            onClick={() => refetch()}
             style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}
           >
             <RefreshCw size={12} /> {t("SYNC")}
@@ -321,24 +333,24 @@ export default function SystemPage() {
 
       {/* 2. Status Zone */}
       <StatusZone>
-        <KpiTile 
-          label={t("Process Load (CPU)")} 
-          value={bot?.cpu != null ? `${bot.cpu.toFixed(1)}%` : '0.0%'} 
+        <KpiTile
+          label={t("Process Load (CPU)")}
+          value={bot?.cpu != null ? `${bot.cpu.toFixed(1)}%` : '0.0%'}
           sub="ENGINE_LOAD"
         />
-        <KpiTile 
-          label={t("Resident Memory")} 
-          value={bot?.memory ? getMemString(bot.memory) : '—'} 
+        <KpiTile
+          label={t("Resident Memory")}
+          value={bot?.memory ? getMemString(bot.memory) : '—'}
           sub="RSS_MEM_USAGE"
         />
-        <KpiTile 
-          label={t("Gateway latency")} 
-          value={bot?.ping ? `${bot.ping}ms` : '—'} 
+        <KpiTile
+          label={t("Gateway latency")}
+          value={bot?.ping ? `${bot.ping}ms` : '—'}
           sub="SHARD_WS_LATENCY"
         />
-        <KpiTile 
-          label={t("Redis DB Status")} 
-          value={status.redisConnected ? t('CONNECTED') : t('OFFLINE')} 
+        <KpiTile
+          label={t("Redis DB Status")}
+          value={status.redisConnected ? t('CONNECTED') : t('OFFLINE')}
           sub="CACHE_PERSIST_LINK"
         />
       </StatusZone>
@@ -347,50 +359,50 @@ export default function SystemPage() {
       <MasonryGrid cols={2} gap={20}>
         {/* Discord Bot Engine telemetry */}
         <Panel title={t("DISCORD PROCESS BLUEPRINT [BOT_SERVICE]")} accent={botOnline} className={highlight === 'runtime' ? 'flash-target' : ''}>
-          <DataSlab 
-            label={t("Bot Session Status")} 
-            value={botOnline ? t('ACTIVE // RUNNING') : t('OFFLINE // TERMINATED')} 
+          <DataSlab
+            label={t("Bot Session Status")}
+            value={botOnline ? t('ACTIVE // RUNNING') : t('OFFLINE // TERMINATED')}
             sub="STATUS_CODE"
             highlight={botOnline}
           />
-          <DataSlab 
-            label={t("Process Uptime")} 
-            value={bot?.uptime ? fmtUptime(bot.uptime) : '—'} 
+          <DataSlab
+            label={t("Process Uptime")}
+            value={bot?.uptime ? fmtUptime(bot.uptime) : '—'}
             sub="ACTIVE_PROCESS_UPTIME"
           />
-          <DataSlab 
-            label={t("Command Load (Today)")} 
-            value={`${stats?.commandsToday ?? 0} EXEC`} 
+          <DataSlab
+            label={t("Command Load (Today)")}
+            value={`${stats?.commandsToday ?? 0} EXEC`}
             sub="DISPATCHED_SIGNALS"
           />
-          <DataSlab 
-            label={t("Task Scheduler Queue")} 
-            value={`${stats?.slashQueueLength ?? 0} JOBS`} 
+          <DataSlab
+            label={t("Task Scheduler Queue")}
+            value={`${stats?.slashQueueLength ?? 0} JOBS`}
             sub="REMAINING_BUFFER_JOBS"
           />
         </Panel>
 
         {/* Dashboard node server details */}
         <Panel title={t("WEB INTERFACE PROCESS [DASH_SERVICE]")} accent>
-          <DataSlab 
-            label={t("Node Server Uptime")} 
-            value={dash?.uptime ? fmtUptime(dash.uptime) : '—'} 
+          <DataSlab
+            label={t("Node Server Uptime")}
+            value={dash?.uptime ? fmtUptime(dash.uptime) : '—'}
             sub="SERVER_UPTIME_COUNTER"
             highlight
           />
-          <DataSlab 
-            label={t("Node Memory (RSS)")} 
-            value={dash?.memory ? getMemString(dash.memory) : '—'} 
+          <DataSlab
+            label={t("Node Memory (RSS)")}
+            value={dash?.memory ? getMemString(dash.memory) : '—'}
             sub="MEM_RAM_ALLOCATION"
           />
-          <DataSlab 
-            label={t("Node CPU load")} 
-            value={dash?.cpu != null ? `${dash.cpu.toFixed(1)}%` : '0.0%'} 
+          <DataSlab
+            label={t("Node CPU load")}
+            value={dash?.cpu != null ? `${dash.cpu.toFixed(1)}%` : '0.0%'}
             sub="CPU_PROCESS_LOAD"
           />
-          <DataSlab 
-            label={t("Redis Cache Link")} 
-            value={status.redisConnected ? t('NOMINAL') : t('LINK_FAILURE')} 
+          <DataSlab
+            label={t("Redis Cache Link")}
+            value={status.redisConnected ? t('NOMINAL') : t('LINK_FAILURE')}
             sub="REDIS_UPSTASH_STATUS"
           />
         </Panel>
@@ -463,10 +475,13 @@ export default function SystemPage() {
                   <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
                     {t("STATUS TEXT")}
                   </label>
-                  <IMEInput 
+                  <IMEInput
                     type="text"
                     value={presenceText}
-                    onChange={(e) => setPresenceText(e.target.value)}
+                    onChange={(e) => {
+                      presenceDirtyRef.current = true;
+                      setPresenceText(e.target.value);
+                    }}
                     placeholder={presenceType === 'CUSTOM' ? '✨ Drowning in Her Eyes.' : '/help | {guilds} servers'}
                     required
                     maxLength={128}
@@ -486,9 +501,12 @@ export default function SystemPage() {
                   <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
                     {t("ACTIVITY TYPE")}
                   </label>
-                  <select 
+                  <select
                     value={presenceType}
-                    onChange={(e) => setPresenceType(e.target.value)}
+                    onChange={(e) => {
+                      presenceDirtyRef.current = true;
+                      setPresenceType(e.target.value);
+                    }}
                     style={{ width: '100%', padding: 'var(--space-3)', background: 'var(--surface-1)', border: '1px solid var(--border)', color: 'var(--text-1)', outline: 'none', fontFamily: 'var(--font-mono)', borderRadius: 'var(--r2)' }}
                   >
                     <option value="PLAYING">{t("PLAYING")}</option>
@@ -504,10 +522,13 @@ export default function SystemPage() {
                   <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold', marginBottom: 'var(--space-2)' }}>
                     {t("STREAM URL (TWITCH/YT)")}
                   </label>
-                  <input 
+                  <input
                     type="text"
                     value={presenceStreamUrl}
-                    onChange={(e) => setPresenceStreamUrl(e.target.value)}
+                    onChange={(e) => {
+                      presenceDirtyRef.current = true;
+                      setPresenceStreamUrl(e.target.value);
+                    }}
                     placeholder="https://www.twitch.tv/discord"
                     disabled={presenceType !== 'STREAMING'}
                     style={{ width: '100%', padding: 'var(--space-3)', background: presenceType === 'STREAMING' ? 'var(--surface-1)' : 'var(--surface-0)', border: '1px solid var(--border)', color: presenceType === 'STREAMING' ? 'var(--text-1)' : 'var(--text-3)', outline: 'none', fontFamily: 'var(--font-mono)', borderRadius: 'var(--r2)', opacity: presenceType === 'STREAMING' ? 1 : 0.6 }}
@@ -516,7 +537,7 @@ export default function SystemPage() {
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <button 
+                <button
                   type="submit"
                   className="btn btn--primary"
                   disabled={saving}

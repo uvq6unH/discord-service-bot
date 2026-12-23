@@ -24,10 +24,10 @@ export default function UptimeRobotStatus({ uptimeRobot, botOnline }) {
                 {t("BOT SERVICE HTTP MONITOR [INDEX.BOT.JS]")}
               </div>
               <div style={{ fontSize: '14px', fontWeight: 'bold', color: botOnline ? 'var(--accent)' : 'var(--text-3)', marginTop: '4px' }}>
-                {botOnline ? t('>>> HTTPS 200 OK — 24/7 ALIVE') : t('>>> MONITOR ALERT — STANDBY / RESTARTING')}
+                {botOnline ? '>>> BOT HEARTBEAT ONLINE' : '>>> BOT HEARTBEAT STANDBY'}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                {t("Ping target")}: https://discord-bot-sn8v.onrender.com/health
+                Source: Redis heartbeat (external probe not configured)
               </div>
             </div>
             <CheckCircle size={24} style={{ color: botOnline ? 'var(--accent)' : 'var(--text-3)' }} />
@@ -38,14 +38,14 @@ export default function UptimeRobotStatus({ uptimeRobot, botOnline }) {
               <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', fontWeight: 'bold' }}>
                 {t("DASHBOARD SERVICE HTTP MONITOR [INDEX.SERVER.JS]")}
               </div>
-              <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--accent)', marginTop: '4px' }}>
-                {t(">>> HTTPS 200 OK — 24/7 ALIVE")}
+              <div style={{ fontSize: '14px', fontWeight: 'bold', color: 'var(--text-3)', marginTop: '4px' }}>
+                &gt;&gt;&gt; NOT CONFIGURED
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                {t("Ping target")}: {t("Primary Web Application URL")}
+                Set UPTIMEROBOT_API_KEY to enable live HTTP monitoring
               </div>
             </div>
-            <CheckCircle size={24} style={{ color: 'var(--accent)' }} />
+            <CheckCircle size={24} style={{ color: 'var(--text-3)' }} />
           </div>
         </div>
       </Panel>

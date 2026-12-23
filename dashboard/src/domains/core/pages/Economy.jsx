@@ -181,6 +181,10 @@ export default function EconomyPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
   useEffect(() => {
+    setLocalLevelsEnabled(null);
+  }, [selectedGuild?.id]);
+
+  useEffect(() => {
     if (config && localLevelsEnabled === null) {
       setLocalLevelsEnabled(config.levelsEnabled ?? config.levels?.enabled ?? false);
     }
