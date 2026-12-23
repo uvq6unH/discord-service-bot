@@ -158,6 +158,11 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
       expect(jsRes.headers.get('content-type')).toContain('application/javascript');
       const jsText = await jsRes.text();
       expect(() => new Function(jsText)).not.toThrow();
+      expect(jsText).toContain('formatQueryParams');
+      expect(jsText).toContain('%7BguildId%7D');
+      expect(jsText).toContain('text/event-stream');
+      expect(jsText).toContain('arrayBuffer');
+      expect(jsText).toContain('runSafeSmokeTest');
 
       const specRes = await origFetch(`http://127.0.0.1:${port}/${slug}/spec.json`, { headers: { Cookie: admCookie } });
       expect(specRes.status).toBe(200);

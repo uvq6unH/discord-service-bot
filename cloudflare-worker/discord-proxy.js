@@ -67,7 +67,11 @@ export default {
 
     let decodedPathname = pathname;
     try {
-      decodedPathname = decodeURIComponent(pathname);
+      for (let i = 0; i < 3; i += 1) {
+        const next = decodeURIComponent(decodedPathname);
+        if (next === decodedPathname) break;
+        decodedPathname = next;
+      }
     } catch {
       // malformed percent-encoding falls through to strict regex/allowlist rejection
     }

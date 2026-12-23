@@ -89,7 +89,7 @@ export function buildApiExplorerSpec(env = process.env) {
         service: 'dashboard',
         endpoints: [
           { id: 'auth_me', service: 'dashboard', method: 'GET', path: '/auth/me', auth: 'none', csrf: false, summary: 'Current session user + isBotAdmin flag.' },
-          { id: 'auth_diag', service: 'dashboard', method: 'GET', path: '/auth/diag', auth: 'bot_admin', csrf: false, summary: 'Redacted OAuth diagnostics (disabled in production unless ENABLE_AUTH_DIAG=true).' },
+          { id: 'auth_diag', service: 'dashboard', method: 'GET', path: '/auth/diag', auth: 'bot_admin', csrf: false, summary: 'Redacted OAuth diagnostics (returns 404 in production unless ENABLE_AUTH_DIAG=true).' },
           { id: 'csrf_token', service: 'dashboard', method: 'GET', path: '/api/csrf-token', auth: 'session', csrf: false, summary: 'Issue/fetch session CSRF token.' },
           { id: 'invite_url', service: 'dashboard', method: 'GET', path: '/api/invite-url', auth: 'session', csrf: false, queryParams: { guildId: '{guildId}' }, summary: 'Generate Discord bot invite URL.' },
           { id: 'auth_logout', service: 'dashboard', method: 'POST', path: '/auth/logout', auth: 'session', csrf: true, destructive: true, summary: 'Destroy session and clear OAuth guild cache.' },
@@ -121,7 +121,7 @@ export function buildApiExplorerSpec(env = process.env) {
           { id: 'rem_patch', service: 'dashboard', method: 'PATCH', path: '/api/guilds/:guildId/reminders/:reminderId', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}', reminderId: 'rem_id' }, sampleBody: { expectedVersion: 1, enabled: false }, summary: 'Update a reminder with OCC version.' },
           { id: 'rem_delete', service: 'dashboard', method: 'DELETE', path: '/api/guilds/:guildId/reminders/:reminderId', auth: 'guild_admin', csrf: true, destructive: true, pathParams: { guildId: '{guildId}', reminderId: 'rem_id' }, queryParams: { expectedVersion: '1' }, summary: 'Delete a reminder with OCC version.' },
           { id: 'rem_img_list', service: 'dashboard', method: 'GET', path: '/api/guilds/:guildId/reminder-images', auth: 'guild_access', csrf: false, pathParams: { guildId: '{guildId}' }, summary: 'List guild reminder images.' },
-          { id: 'rem_img_upload', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/reminder-images', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: { name: 'sample.png', dataUrl: 'data:image/png;base64,' }, summary: 'Upload reminder image (3MB JSON body limit, header-dimension checked).' },
+          { id: 'rem_img_upload', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/reminder-images', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: { name: 'sample.png', dataUri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=' }, summary: 'Upload reminder image (3MB JSON body limit, header-dimension checked).' },
           { id: 'rem_img_get', service: 'dashboard', method: 'GET', path: '/api/guilds/:guildId/reminder-images/:imgId', auth: 'guild_access', csrf: false, pathParams: { guildId: '{guildId}', imgId: 'img_id' }, summary: 'Fetch reminder image binary.' },
           { id: 'rem_img_del', service: 'dashboard', method: 'DELETE', path: '/api/guilds/:guildId/reminder-images/:imgId', auth: 'guild_admin', csrf: true, destructive: true, pathParams: { guildId: '{guildId}', imgId: 'img_id' }, summary: 'Delete reminder image.' },
         ],
@@ -131,13 +131,13 @@ export function buildApiExplorerSpec(env = process.env) {
         service: 'dashboard',
         endpoints: [
           { id: 'counters_list', service: 'dashboard', method: 'GET', path: '/api/guilds/:guildId/counters', auth: 'guild_access', csrf: false, pathParams: { guildId: '{guildId}' }, summary: 'List stat counter channels.' },
-          { id: 'counters_save', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/counters', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: { type: 'members', template: 'Members: {count}' }, summary: 'Create/update stat counter (channelId protected).' },
+          { id: 'counters_save', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/counters', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: { countersEnabled: true, counter: { type: 'members', template: 'Members: {count}' } }, summary: 'Create/update stat counter (channelId protected).' },
           { id: 'counters_del', service: 'dashboard', method: 'DELETE', path: '/api/guilds/:guildId/counters/:counterId', auth: 'guild_admin', csrf: true, destructive: true, pathParams: { guildId: '{guildId}', counterId: 'counter_id' }, summary: 'Delete stat counter (bot-owned channels only).' },
           { id: 'counters_sync', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/counters/sync', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: {}, summary: 'Enqueue sync_counters job.' },
           { id: 'vc_setup', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/temp-vc-setup', auth: 'guild_admin', csrf: true, pathParams: { guildId: '{guildId}' }, sampleBody: {}, summary: 'Enqueue setup_temp_vc job.' },
           { id: 'vc_reset', service: 'dashboard', method: 'POST', path: '/api/guilds/:guildId/temp-vc-reset', auth: 'guild_admin', csrf: true, destructive: true, pathParams: { guildId: '{guildId}' }, sampleBody: {}, summary: 'Enqueue reset_temp_vc job (bot-owned channels only).' },
           { id: 'selfrole_post', service: 'dashboard', method: 'POST', path: '/api/config/post-selfrole-panel', auth: 'guild_admin', csrf: true, queryParams: { guildId: '{guildId}' }, sampleBody: { panelId: 'panel_id' }, summary: 'Post reaction self-role panel to Discord.' },
-          { id: 'esports_test', service: 'dashboard', method: 'POST', path: '/api/esports/test-notify', auth: 'guild_admin', csrf: true, queryParams: { guildId: '{guildId}' }, sampleBody: { channelId: '123456789012345678' }, summary: 'Send sample Esports alert embed.' },
+          { id: 'esports_test', service: 'dashboard', method: 'POST', path: '/api/esports/test-notify', auth: 'guild_admin', csrf: true, queryParams: { guildId: '{guildId}' }, sampleBody: {}, summary: 'Send sample Esports alert embed (uses esportsChannelId configured in guild config).' },
         ],
       },
       {
@@ -155,11 +155,11 @@ export function buildApiExplorerSpec(env = process.env) {
           { id: 'sys_status', service: 'dashboard', method: 'GET', path: '/api/status', auth: 'session', csrf: false, summary: 'Bot heartbeat, Upstash metrics & UptimeRobot (extra fields for Bot Admin).' },
           { id: 'sys_keepalive', service: 'dashboard', method: 'GET', path: '/api/keepalive-status', auth: 'session', csrf: false, summary: 'Keepalive channel status.' },
           { id: 'sys_logs', service: 'dashboard', method: 'GET', path: '/api/system/logs', auth: 'bot_admin', csrf: false, summary: 'Fetch recent bot/dashboard logs.' },
-          { id: 'sys_logs_stream', service: 'dashboard', method: 'GET', path: '/api/system/logs/stream', auth: 'bot_admin', csrf: false, summary: 'SSE live console stream (text/event-stream).' },
+          { id: 'sys_logs_stream', service: 'dashboard', method: 'GET', path: '/api/system/logs/stream', auth: 'bot_admin', csrf: false, sse: true, summary: 'SSE live console stream (text/event-stream, captures first chunk safely).' },
           { id: 'sys_presence', service: 'dashboard', method: 'POST', path: '/api/system/presence', auth: 'bot_admin', csrf: true, sampleBody: { text: '/help | {guilds} servers', type: 'WATCHING' }, summary: 'Update global bot presence.' },
           { id: 'sys_profile_presets', service: 'dashboard', method: 'GET', path: '/api/system/bot-profile/presets', auth: 'bot_admin', csrf: false, summary: 'List built-in Bot Profile presets.' },
           { id: 'sys_profile_apply', service: 'dashboard', method: 'POST', path: '/api/system/bot-profile', auth: 'bot_admin', csrf: true, sampleBody: { scope: 'global', bio: '' }, summary: 'Enqueue bot profile update job (2MB limit).' },
-          { id: 'sys_profile_job', service: 'dashboard', method: 'GET', path: '/api/system/bot-profile/jobs/:jobId', auth: 'bot_admin', csrf: false, pathParams: { jobId: 'job_id' }, summary: 'Poll bot profile update job status.' },
+          { id: 'sys_profile_job', service: 'dashboard', method: 'GET', path: '/api/system/bot-profile/jobs/:jobId', auth: 'bot_admin', csrf: false, pathParams: { jobId: '00000000-0000-4000-8000-000000000000' }, summary: 'Poll bot profile update job status (UUID jobId).' },
         ],
       },
       {
@@ -324,6 +324,7 @@ function buildHtml(slug) {
     </div>
     <div class="row">
       <span class="badge" id="csrfBadge">CSRF: pending</span>
+      <button type="button" class="primary" id="runSmokeBtn">RUN SAFE GET SMOKE</button>
       <button type="button" class="primary" id="runAllProbesBtn">RUN ALL PROBES</button>
     </div>
   </header>
@@ -347,6 +348,10 @@ function buildHtml(slug) {
     <input id="searchInput" placeholder="Search path or summary..." size="28" />
   </div>
   <main>
+    <section id="smokeSection" class="hidden">
+      <h2 style="font-size:12px;color:var(--t2);margin-bottom:8px;letter-spacing:.08em;">SAFE READ-ONLY API SMOKE TEST RESULTS</h2>
+      <pre id="smokeOut">—</pre>
+    </section>
     <section>
       <h2 style="font-size:12px;color:var(--t2);margin-bottom:8px;letter-spacing:.08em;">SERVER-SIDE INFRASTRUCTURE PROBES (NO SECRETS EXPOSED)</h2>
       <div class="probe-grid" id="probeGrid"></div>
@@ -381,9 +386,17 @@ function buildClientJs() {
       || '';
   }
 
+  function formatQueryParams(params) {
+    if (!params) return '';
+    return Object.entries(params).map(([k, v]) => {
+      const str = String(v);
+      return encodeURIComponent(k) + '=' + (str === '{guildId}' ? '{guildId}' : encodeURIComponent(str));
+    }).join('&');
+  }
+
   function substituteGuild(str) {
     const gid = activeGuildId();
-    return gid ? String(str).replace(/\\{guildId\\}/g, gid) : String(str);
+    return gid ? String(str).replace(/\\{guildId\\}|%7BguildId%7D/gi, gid) : String(str);
   }
 
   async function refreshCsrf() {
@@ -495,7 +508,7 @@ function buildClientJs() {
         const pathInput = el('input', { value: ep.path, size: '44' });
         const queryInput = el('input', {
           placeholder: 'Query string e.g. guildId=...',
-          value: ep.queryParams ? new URLSearchParams(ep.queryParams).toString() : '',
+          value: formatQueryParams(ep.queryParams),
           size: '34',
         });
         const bodyInput = el('textarea', {});
@@ -546,20 +559,90 @@ function buildClientJs() {
             return;
           }
           const targetUrl = buildTargetUrl();
-          const headers = {};
-          const opts = { method: ep.method, credentials: 'same-origin', headers };
-          if (ep.csrf || ['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method)) {
-            if (!state.csrfToken) await refreshCsrf();
-            if (state.csrfToken) headers['X-CSRF-Token'] = state.csrfToken;
+          const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method);
+          const buildOpts = () => {
+            const headers = {};
+            const opts = { method: ep.method, credentials: 'same-origin', headers };
+            if ((ep.csrf || isMutating) && state.csrfToken) {
+              headers['X-CSRF-Token'] = state.csrfToken;
+            }
+            if (['POST', 'PUT', 'PATCH'].includes(ep.method) && bodyInput.value.trim()) {
+              headers['Content-Type'] = 'application/json';
+              opts.body = substituteGuild(bodyInput.value.trim());
+            }
+            return opts;
+          };
+
+          if ((ep.csrf || isMutating) && !state.csrfToken) {
+            await refreshCsrf();
           }
-          if (['POST', 'PUT', 'PATCH'].includes(ep.method) && bodyInput.value.trim()) {
-            headers['Content-Type'] = 'application/json';
-            opts.body = substituteGuild(bodyInput.value.trim());
-          }
+
           const t0 = performance.now();
+          const controller = new AbortController();
+          const timeoutMs = ep.sse ? 2500 : 15000;
+          let sseIntentionalAbort = false;
+          const timer = window.setTimeout(() => {
+            if (ep.sse) sseIntentionalAbort = true;
+            controller.abort();
+          }, timeoutMs);
+
           try {
-            const res = await fetch(targetUrl, opts);
+            let opts = buildOpts();
+            opts.signal = controller.signal;
+            let res = await fetch(targetUrl, opts);
+            let contentType = String(res.headers.get('content-type') || '').toLowerCase();
+
+            // Retry once with refreshed CSRF token if a mutating request hit stale CSRF 403
+            if (isMutating && res.status === 403 && !contentType.startsWith('image/')) {
+              const probeTxt = await res.clone().text().catch(() => '');
+              if (/csrf/i.test(probeTxt)) {
+                await refreshCsrf();
+                opts = buildOpts();
+                opts.signal = controller.signal;
+                res = await fetch(targetUrl, opts);
+                contentType = String(res.headers.get('content-type') || '').toLowerCase();
+              }
+            }
+
             const ms = Math.round(performance.now() - t0);
+            if (ep.id === 'auth_logout' && res.status === 200) {
+              state.csrfToken = '';
+              document.getElementById('csrfBadge').textContent = 'CSRF: logged out';
+            }
+
+            if (ep.sse || contentType.includes('text/event-stream')) {
+              let captured = '';
+              if (res.body && typeof res.body.getReader === 'function') {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                const deadline = Date.now() + 2000;
+                try {
+                  while (Date.now() < deadline && captured.length < 4096) {
+                    const chunk = await reader.read();
+                    if (chunk.done) break;
+                    captured += decoder.decode(chunk.value, { stream: true });
+                    if (captured.includes(String.fromCharCode(10, 10)) || captured.trim().length > 0) break;
+                  }
+                } catch (streamErr) {
+                  if (streamErr?.name !== 'AbortError') throw streamErr;
+                } finally {
+                  sseIntentionalAbort = true;
+                  controller.abort();
+                  await reader.cancel().catch(() => null);
+                }
+              }
+              statusLine.textContent = 'HTTP ' + res.status + ' (' + ms + 'ms - SSE sample)';
+              out.textContent = captured.trim() || '(SSE stream opened cleanly; no event emitted within 2s)';
+              return;
+            }
+
+            if (contentType.startsWith('image/')) {
+              const buf = await res.arrayBuffer();
+              statusLine.textContent = 'HTTP ' + res.status + ' (' + ms + 'ms)';
+              out.textContent = '[Binary image: ' + contentType + ', ' + buf.byteLength + ' bytes]';
+              return;
+            }
+
             const txt = await res.text();
             statusLine.textContent = 'HTTP ' + res.status + ' (' + ms + 'ms)';
             try {
@@ -568,8 +651,18 @@ function buildClientJs() {
               out.textContent = txt.slice(0, 16000);
             }
           } catch (err) {
-            statusLine.textContent = 'NETWORK ERROR';
-            out.textContent = String(err?.message || err);
+            if (err?.name === 'AbortError' && sseIntentionalAbort) {
+              statusLine.textContent = 'SSE SAMPLE CLOSED';
+              out.textContent = '(SSE stream aborted after sample window)';
+            } else if (err?.name === 'AbortError') {
+              statusLine.textContent = 'TIMEOUT (15s)';
+              out.textContent = 'Request timed out: ' + ep.method + ' ' + targetUrl;
+            } else {
+              statusLine.textContent = 'NETWORK ERROR';
+              out.textContent = 'Failed to fetch ' + ep.method + ' ' + targetUrl + ': ' + String(err?.message || err);
+            }
+          } finally {
+            window.clearTimeout(timer);
           }
         });
 
@@ -596,6 +689,95 @@ function buildClientJs() {
     }
   }
 
+  async function runSafeSmokeTest() {
+    const sec = document.getElementById('smokeSection');
+    const out = document.getElementById('smokeOut');
+    sec.classList.remove('hidden');
+    out.textContent = 'Running safe read-only probes & GET checks...';
+    if (!state.csrfToken) await refreshCsrf();
+
+    const lines = [];
+    let passed = 0;
+    let warned = 0;
+    let failed = 0;
+
+    for (const p of state.spec.probes || []) {
+      const t0 = performance.now();
+      try {
+        const res = await fetch(basePath + '/probe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': state.csrfToken },
+          body: JSON.stringify({ target: p.id }),
+        });
+        const data = await res.json();
+        const ms = Math.round(performance.now() - t0);
+        if (data.ok) {
+          passed += 1;
+          lines.push('[PASS] PROBE ' + p.id + ' -> HTTP ' + data.status + ' (' + ms + 'ms)');
+        } else {
+          failed += 1;
+          lines.push('[FAIL] PROBE ' + p.id + ' -> HTTP ' + data.status + ' (' + ms + 'ms)');
+        }
+      } catch (err) {
+        failed += 1;
+        lines.push('[FAIL] PROBE ' + p.id + ' -> ' + String(err?.message || err));
+      }
+    }
+
+    const gid = activeGuildId();
+    for (const group of state.spec.groups || []) {
+      for (const ep of group.endpoints || []) {
+        if (ep.service !== 'dashboard' || ep.method !== 'GET' || ep.sse || ep.probeId) continue;
+        if (ep.path.includes(':imgId')) {
+          lines.push('[SKIP] GET ' + ep.path + ' (requires uploaded imgId)');
+          continue;
+        }
+        const needsGuild = ep.path.includes(':guildId') || (ep.queryParams && Object.values(ep.queryParams).some((v) => String(v) === '{guildId}'));
+        if (needsGuild && !gid) {
+          lines.push('[SKIP] GET ' + ep.path + ' (select a guild first)');
+          continue;
+        }
+        let target = substituteGuild(ep.path);
+        if (ep.pathParams) {
+          for (const [k, v] of Object.entries(ep.pathParams)) {
+            target = target.replace(':' + k, encodeURIComponent(substituteGuild(v)));
+          }
+        }
+        const qs = substituteGuild(formatQueryParams(ep.queryParams));
+        const url = qs ? target + '?' + qs : target;
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 10000);
+        const t0 = performance.now();
+        try {
+          const res = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+          const ms = Math.round(performance.now() - t0);
+          if (res.ok) {
+            passed += 1;
+            lines.push('[PASS] GET ' + url + ' -> HTTP ' + res.status + ' (' + ms + 'ms)');
+          } else if (ep.id === 'auth_diag' && res.status === 404) {
+            passed += 1;
+            lines.push('[PASS] GET ' + url + ' -> HTTP 404 (prod disabled, expected) (' + ms + 'ms)');
+          } else if (ep.id === 'guild_data' && res.status === 503) {
+            warned += 1;
+            lines.push('[WARN] GET ' + url + ' -> HTTP 503 (bot guild_cache cold) (' + ms + 'ms)');
+          } else {
+            failed += 1;
+            lines.push('[FAIL] GET ' + url + ' -> HTTP ' + res.status + ' (' + ms + 'ms)');
+          }
+        } catch (err) {
+          failed += 1;
+          lines.push('[FAIL] GET ' + url + ' -> ' + String(err?.message || err));
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+    }
+
+    lines.unshift('SUMMARY: ' + passed + ' PASS | ' + warned + ' WARN | ' + failed + ' FAIL', '');
+    out.textContent = lines.join(String.fromCharCode(10));
+  }
+
   async function init() {
     await Promise.all([refreshCsrf(), loadGuilds()]);
     const specRes = await fetch(basePath + '/spec.json', { credentials: 'same-origin' });
@@ -606,6 +788,7 @@ function buildClientJs() {
       ' | CF Worker: ' + (m.cfWorkerConfigured ? m.cfWorkerHost : 'unset (set DISCORD_API_BASE_URL)');
     renderProbes();
     renderGroups();
+    document.getElementById('runSmokeBtn').addEventListener('click', runSafeSmokeTest);
     document.getElementById('serviceFilter').addEventListener('change', renderGroups);
     document.getElementById('methodFilter').addEventListener('change', renderGroups);
     document.getElementById('searchInput').addEventListener('input', renderGroups);
