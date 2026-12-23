@@ -525,9 +525,11 @@ function buildClientJs() {
           const lines = ['curl -i -X ' + ep.method + ' "' + url + '"'];
           if (ep.csrf) lines.push('  -H "X-CSRF-Token: <csrf>"');
           if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(ep.method) && bodyInput.value.trim()) {
-            lines.push('  -H "Content-Type: application/json" -d \'' + bodyInput.value.trim().replace(/'/g, "'\\\\''") + '\'');
+            const sq = String.fromCharCode(39);
+            const escaped = bodyInput.value.trim().split(sq).join(sq + String.fromCharCode(92) + sq + sq);
+            lines.push('  -H "Content-Type: application/json" -d ' + sq + escaped + sq);
           }
-          await navigator.clipboard?.writeText(lines.join(' \\\\\\n')).catch(() => null);
+          await navigator.clipboard?.writeText(lines.join(' ' + String.fromCharCode(92, 10))).catch(() => null);
           statusLine.textContent = 'cURL copied';
         });
 

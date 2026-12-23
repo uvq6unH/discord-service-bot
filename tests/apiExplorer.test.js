@@ -156,6 +156,8 @@ describe('Stealth Private API Explorer (apiExplorerRoutes.js)', () => {
       const jsRes = await origFetch(`http://127.0.0.1:${port}/${slug}/app.js`, { headers: { Cookie: admCookie } });
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get('content-type')).toContain('application/javascript');
+      const jsText = await jsRes.text();
+      expect(() => new Function(jsText)).not.toThrow();
 
       const specRes = await origFetch(`http://127.0.0.1:${port}/${slug}/spec.json`, { headers: { Cookie: admCookie } });
       expect(specRes.status).toBe(200);
