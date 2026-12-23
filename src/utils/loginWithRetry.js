@@ -34,9 +34,10 @@ export async function loginWithRetry(client, token, { maxRetries = 10, baseDelay
       return;
     } catch (err) {
       const isTransient =
-        TRANSIENT_CODES.has(err.code) ||
-        err.status >= 500 ||
-        err.status === 429;
+        TRANSIENT_CODES.has(err?.code) ||
+        TRANSIENT_CODES.has(err?.cause?.code) ||
+        err?.status >= 500 ||
+        err?.status === 429;
 
       if (!isTransient || attempt === maxRetries) {
         console.error(`[${logPrefix}:login] Fatal on attempt ${attempt}:`, err.message);

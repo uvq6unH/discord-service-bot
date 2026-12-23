@@ -7,7 +7,90 @@ export const REDIS_IMG_PREFIX = 'redis-img:';
 export const MAX_REMINDER_IMAGE_BYTES = 300 * 1024; // 300 KB raw binary max
 export const MAX_REMINDER_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB raw input max
 export const MAX_GUILD_REMINDER_IMAGES = 20;
+export const MAX_IMAGE_DIMENSION = 4096;
+export const MAX_IMAGE_PIXELS = 16_000_000;
 export const IMG_ID_PATTERN = /^[a-z0-9_-]{8,40}$/;
+
+/**
+ * Parse PNG/JPEG/GIF/WebP pixel dimensions from binary header bytes BEFORE decoding
+ * in Jimp, preventing decompression-bomb OOM attacks on 512 MB containers.
+ */
+export function parseImageHeaderDimensions(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) return null;
+
+  if (mimeType === 'image/png' && buffer.length >= 24) {
+    return {
+      width: buffer.readUInt32BE(16),
+      height: buffer.readUInt32BE(20),
+    };
+  }
+
+  if (mimeType === 'image/gif' && buffer.length >= 10) {
+    return {
+      width: buffer.readUInt16LE(6),
+      height: buffer.readUInt16LE(8),
+    };
+  }
+
+  if (mimeType === 'image/jpeg') {
+    let offset = 2;
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xFF) {
+        offset += 1;
+        continue;
+      }
+      const marker = buffer[offset + 1];
+      if (marker === 0xD8 || marker === 0xD9 || (marker >= 0xD0 && marker <= 0xD7)) {
+        offset += 2;
+        continue;
+      }
+      const segmentLen = buffer.readUInt16BE(offset + 2);
+      if (segmentLen < 2) break;
+      // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+      if (
+        (marker >= 0xC0 && marker <= 0xC3) ||
+        (marker >= 0xC5 && marker <= 0xC7) ||
+        (marker >= 0xC9 && marker <= 0xCB) ||
+        (marker >= 0xCD && marker <= 0xCF)
+      ) {
+        return {
+          height: buffer.readUInt16BE(offset + 5),
+          width: buffer.readUInt16BE(offset + 7),
+        };
+      }
+      offset += 2 + segmentLen;
+    }
+    return null;
+  }
+
+  if (mimeType === 'image/webp' && buffer.length >= 30) {
+    const chunk = buffer.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X') {
+      return {
+        width: 1 + buffer.readUIntLE(24, 3),
+        height: 1 + buffer.readUIntLE(27, 3),
+      };
+    }
+    if (chunk === 'VP8L' && buffer.length >= 25) {
+      const b0 = buffer[21];
+      const b1 = buffer[22];
+      const b2 = buffer[23];
+      const b3 = buffer[24];
+      return {
+        width: 1 + (((b1 & 0x3F) << 8) | b0),
+        height: 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6)),
+      };
+    }
+    if (chunk === 'VP8 ' && buffer.length >= 30) {
+      return {
+        width: buffer.readUInt16LE(26) & 0x3FFF,
+        height: buffer.readUInt16LE(28) & 0x3FFF,
+      };
+    }
+  }
+
+  return null;
+}
 
 const GUILD_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -166,6 +249,18 @@ export async function compressBufferForReminder(
   if (!detectedMime) {
     const err = new Error('File không phải ảnh hợp lệ (chỉ hỗ trợ PNG, JPEG, WebP, GIF).');
     err.code = 'INVALID_IMAGE_FORMAT';
+    throw err;
+  }
+
+  const dims = parseImageHeaderDimensions(rawBuffer, detectedMime);
+  if (
+    dims &&
+    (dims.width > MAX_IMAGE_DIMENSION ||
+      dims.height > MAX_IMAGE_DIMENSION ||
+      dims.width * dims.height > MAX_IMAGE_PIXELS)
+  ) {
+    const err = new Error(`Kích thước ảnh vượt giới hạn an toàn (${MAX_IMAGE_DIMENSION}×${MAX_IMAGE_DIMENSION} / 16 MP).`);
+    err.code = 'IMAGE_DIMENSIONS_TOO_LARGE';
     throw err;
   }
 

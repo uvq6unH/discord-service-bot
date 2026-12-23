@@ -37,12 +37,16 @@ function safeReturnTo(value) {
     return fallback;
   }
 
-  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
+  // Reject ASCII control chars (tabs/CR/LF) which WHATWG URL strips to create "//evil.com"
+  if (/[\x00-\x1f\x7f]/.test(value) || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
     return fallback;
   }
 
   try {
     const parsed = new URL(value, 'http://localhost');
+    if (parsed.origin !== 'http://localhost' || parsed.pathname.startsWith('//')) {
+      return fallback;
+    }
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return fallback;
@@ -753,7 +757,11 @@ function timingSafeEqualStr(a, b) {
   });
 
   // POST /auth/logout (CSRF-protected)
-  router.post('/auth/logout', csrfValidate, (req, res) => {
+  router.post('/auth/logout', csrfValidate, async (req, res) => {
+    const userId = req.session?.user?.id;
+    if (userId && guildService?.invalidateUserGuildsCache) {
+      await guildService.invalidateUserGuildsCache(userId).catch(() => null);
+    }
     if (!req.session) {
       return res.json({ success: true, redirectTo: '/login' });
     }
@@ -867,15 +875,31 @@ function timingSafeEqualStr(a, b) {
       const expiresAt = req.session.user.expiresAt ?? 0;
       if (Date.now() > expiresAt - 60_000) {
         const newToken = await refreshAccessToken(req);
-        if (newToken) accessToken = newToken;
+        if (!newToken) {
+          await guildService?.invalidateUserGuildsCache?.(userId);
+          return res.status(401).json({ error: 'Phiên đăng nhập hết hạn, vui lòng đăng nhập lại.', loginUrl: '/auth/login' });
+        }
+        accessToken = newToken;
       }
 
       if (!guildService) {
         return res.status(500).json({ error: 'Guild service is not initialized.' });
       }
 
-      // Authoritative unified pipeline call
-      const resState = await guildService.fetchAndCacheUserGuilds(userId, accessToken);
+      // Authoritative unified pipeline call; mutating routes synchronously revalidate soft-expired perms
+      const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+      const resState = await guildService.fetchAndCacheUserGuilds(userId, accessToken, {
+        syncRevalidate: isMutating,
+      });
+
+      if (resState.status === 'unauthorized') {
+        await guildService?.invalidateUserGuildsCache?.(userId);
+        return res.status(401).json({ error: 'Phiên Discord đã bị thu hồi hoặc hết hạn, vui lòng đăng nhập lại.', loginUrl: '/auth/login' });
+      }
+
+      if (resState.status === 'rate-limited') {
+        return res.status(429).json({ error: 'Discord đang giới hạn tốc độ. Vui lòng thử lại sau ít giây.' });
+      }
 
       if (resState.status === 'syncing') {
         return res.status(202).json({ status: 'syncing', retryAfter: resState.retryAfter ?? 2 });

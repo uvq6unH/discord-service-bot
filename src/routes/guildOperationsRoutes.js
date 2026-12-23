@@ -256,6 +256,11 @@ export function registerGuildOperationsRoutes(app, deps) {
         action: enabled ? 'ENABLE_COMMAND' : 'DISABLE_COMMAND',
         details: { commandName: normalizedCmd }
       });
+      await pushEventQueue(redis, {
+        type: 'invalidate_config',
+        guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
 
     res.json({ success: true, disabledCommands });
@@ -419,6 +424,11 @@ export function registerGuildOperationsRoutes(app, deps) {
           action: 'RESET_CONFIG',
           details: { guildId: req.guildId }
         });
+        await pushEventQueue(redis, {
+          type: 'invalidate_config',
+          guildId: req.guildId,
+          requestedAt: new Date().toISOString(),
+        }).catch(() => null);
       }
 
       return res.json({
@@ -500,6 +510,13 @@ export function registerGuildOperationsRoutes(app, deps) {
 
       let latestConfig;
       if (typeof configStore.upsertCounter === 'function') {
+        if (counterObj) {
+          const currentForOwnership = await configStore.getGuildConfig(req.guildId, { fresh: true }).catch(() => null);
+          const existingMatch = counterObj.id
+            ? (currentForOwnership?.counters || []).find((c) => c.id === counterObj.id)
+            : null;
+          counterObj = { ...counterObj, channelId: existingMatch?.channelId ?? null };
+        }
         const upserted = await configStore.upsertCounter(req.guildId, {
           mode: mode ?? null,
           counter: counterObj,
@@ -512,8 +529,12 @@ export function registerGuildOperationsRoutes(app, deps) {
         if (counterObj) {
           if (!counterObj.id) counterObj.id = `counter_${counterObj.type}_${Date.now()}`;
           const idx = updatedCounters.findIndex(c => c.id === counterObj.id);
-          if (idx >= 0) updatedCounters[idx] = { ...updatedCounters[idx], ...counterObj };
-          else updatedCounters.push(counterObj);
+          const safeCounter = {
+            ...counterObj,
+            channelId: idx >= 0 ? (updatedCounters[idx].channelId ?? null) : null,
+          };
+          if (idx >= 0) updatedCounters[idx] = { ...updatedCounters[idx], ...safeCounter };
+          else updatedCounters.push(safeCounter);
         }
         const nextEnabled = typeof countersEnabled === 'boolean'
           ? countersEnabled

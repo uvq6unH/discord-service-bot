@@ -42,7 +42,7 @@ export function validateBotEnvironment(env = process.env) {
   if (isBlank(env.UPSTASH_REDIS_REST_TOKEN)) missing.push('UPSTASH_REDIS_REST_TOKEN');
 
   if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {
-    weak.push('CONFIG_ENCRYPTION_KEY (missing in production — falling back to UPSTASH_REDIS_REST_TOKEN; Bot and Dashboard must share the same value)');
+    missing.push('CONFIG_ENCRYPTION_KEY');
   }
 
   checkWeak(env, ['DISCORD_TOKEN', 'RIOT_API_KEY', 'TFT_API_KEY', 'CONFIG_ENCRYPTION_KEY'], weak);
@@ -51,6 +51,12 @@ export function validateBotEnvironment(env = process.env) {
     throw new Error(`[bot] Missing required env: ${[...new Set(missing)].join(', ')}`);
   }
   if (weak.length) {
+    if (isProd) {
+      const prodFatal = weak.filter((k) => k === 'DISCORD_TOKEN' || k === 'CONFIG_ENCRYPTION_KEY');
+      if (prodFatal.length) {
+        throw new Error(`[bot] Placeholder/weak required env in production: ${[...new Set(prodFatal)].join(', ')}`);
+      }
+    }
     console.warn(`[bot:env] Placeholder/weak values detected: ${[...new Set(weak)].join(', ')}`);
   }
 }
@@ -76,7 +82,7 @@ export function validateServerEnvironment(env = process.env) {
   }
 
   if (isProd && isBlank(env.CONFIG_ENCRYPTION_KEY)) {
-    weak.push('CONFIG_ENCRYPTION_KEY (missing in production — falling back to UPSTASH_REDIS_REST_TOKEN; Bot and Dashboard must share the same value)');
+    missing.push('CONFIG_ENCRYPTION_KEY');
   }
 
   if (!isBlank(env.SESSION_SECRET) && String(env.SESSION_SECRET).trim().length < 32) {
@@ -89,6 +95,17 @@ export function validateServerEnvironment(env = process.env) {
     throw new Error(`[server] Missing required env: ${[...new Set(missing)].join(', ')}`);
   }
   if (weak.length) {
-    console.warn(`[server:env] Placeholder/weak values: ${[...new Set(weak)].join(', ')}`);
+    if (isProd) {
+      const prodFatal = weak.filter((k) =>
+        k.startsWith('SESSION_SECRET') ||
+        k === 'CONFIG_ENCRYPTION_KEY' ||
+        k === 'DISCORD_CLIENT_SECRET' ||
+        k === 'DISCORD_CLIENT_ID'
+      );
+      if (prodFatal.length) {
+        throw new Error(`[server] Placeholder/weak required env in production: ${[...new Set(prodFatal)].join(', ')}`);
+      }
+    }
+    console.warn(`[server:env] Placeholder/weak values detected: ${[...new Set(weak)].join(', ')}`);
   }
 }

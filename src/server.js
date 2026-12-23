@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createAuthRouter } from './auth.js';
 import { createCsrfProtection } from './csrf.js';
 import { createGuildService } from './guildService.js';
-import { getGuildLifecycle } from './guildLifecycle.js';
+import { GUILD_LIFECYCLE_KEY, getGuildLifecycle } from './guildLifecycle.js';
 import { safeJsonParse } from './safeJson.js';
 import { createLogger } from './logger.js';
 import { registerAnalyticsRoutes } from './routes/analyticsRoutes.js';
 import { registerGuildOperationsRoutes } from './routes/guildOperationsRoutes.js';
 import { registerSystemRoutes } from './routes/systemRoutes.js';
 import { registerConfigRoutes } from './routes/configRoutes.js';
+import { registerApiExplorerRoutes } from './routes/apiExplorerRoutes.js';
 const snowflakePattern = /^\d{17,20}$/;
 const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{4,128}$/;
 // React build output (pnpm build:ui → public-react/)
@@ -158,10 +159,14 @@ function requireGuildId(req, res, next) {
   next();
 }
 
-export function createServer({ configStore, stateStore, redis = null }) {
+export function createServer({ configStore, stateStore, redis = null, isShuttingDown = null }) {
   const app = express();
   const serverLogger = createLogger('server');
   app.locals.logger = serverLogger;
+  let shuttingDown = false;
+  app.locals.markShuttingDown = () => {
+    shuttingDown = true;
+  };
 
   const auditLogMetrics = {
     deliverySemantics: 'best-effort',
@@ -265,7 +270,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
     },
   }));
 
-  app.use('/api/guilds/:guildId/reminder-images', express.json({ limit: '512kb' }));
+  app.use('/api/guilds/:guildId/reminder-images', express.json({ limit: '3mb' }));
   app.use('/api/system/bot-profile', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '128kb' }));
   const writeRateLimit = createRateLimiter({
@@ -280,17 +285,25 @@ export function createServer({ configStore, stateStore, redis = null }) {
     keyPrefix: 'api-read',
     redis
   });
+  const preAuthApiRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    max: 240,
+    keyPrefix: 'api-preauth-ip',
+    redis,
+  });
+  const preAuthRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    max: 120,
+    keyPrefix: 'auth-ip',
+    redis,
+  });
 
   // Redis guild_cache TTL — phải khớp với GUILD_CACHE_TTL_S trong bot.js (2700s)
   const GUILD_CACHE_TTL_S = 2700;
 
   const guildService = createGuildService(redis);
 
-  const getCachedGuilds = async (uid) => {
-    const cache = await guildService.getCachedGuilds(uid);
-    return cache ? cache.guilds : null;
-  };
-
+  app.use('/auth', preAuthRateLimit);
   const auth = createAuthRouter(redis, guildService, { writeRateLimit, csrfValidate: csrf.validate });
   if (auth.attachTo) auth.attachTo(app);
 
@@ -320,12 +333,36 @@ export function createServer({ configStore, stateStore, redis = null }) {
     res.json({ status: 'ok', uptime: process.uptime() });
   });
 
+  app.get('/ready', async (_req, res) => {
+    if (shuttingDown || (typeof isShuttingDown === 'function' && isShuttingDown())) {
+      res.status(503).json({ status: 'not_ready', reason: 'shutting_down', redis: redis ? 'unknown' : 'disabled' });
+      return;
+    }
+    if (!redis) {
+      res.json({ status: 'ready', redis: 'disabled' });
+      return;
+    }
+    try {
+      if (typeof redis.ping === 'function') {
+        await redis.ping();
+      } else {
+        await redis.get('heartbeat:bot');
+      }
+      res.json({ status: 'ready', redis: 'ok' });
+    } catch {
+      res.status(503).json({ status: 'not_ready', redis: 'error' });
+    }
+  });
+
   // React build — serve static assets (JS, CSS, icons)
   app.use(express.static(publicDir, { index: false }));
 
+  // Stealth private API explorer (disabled unless API_CONSOLE_SECRET_PATH is set; returns 404 to non-admins)
+  registerApiExplorerRoutes(app, { auth, csrf, readRateLimit, writeRateLimit, redis });
+
   // SPA catch-all: React Router xử lý /login, /overview, /members, …
-  // Tất cả routes không phải /api hoặc /auth đều trả về index.html
-  app.get(/^\/(?!api|auth|health).*$/, (_req, res) => {
+  // Tất cả routes không phải /api, /auth, /health hoặc /ready đều trả về index.html
+  app.get(/^\/(?!api|auth|health|ready).*$/, (_req, res) => {
     const indexFile = path.join(publicDir, 'index.html');
     if (existsSync(indexFile)) {
       res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -335,7 +372,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
     }
   });
 
-  app.use('/api', csrf.validate);
+  app.use('/api', preAuthApiRateLimit, csrf.validate);
 
   app.get('/api/csrf-token', auth.requireAuth, (req, res) => csrf.issueToken(req, res));
 
@@ -372,8 +409,10 @@ export function createServer({ configStore, stateStore, redis = null }) {
   app.get('/api/state', auth.requireAuth, readRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
     try {
       // Đọc thẳng từ stateStore (được inject vào createServer) qua Redis
-      const [leaderboard, ticketRaw] = await Promise.all([
-        stateStore.getLeaderboard(req.guildId, 10000),
+      const [rankedUsers, ticketRaw] = await Promise.all([
+        typeof stateStore.getRankedUserCount === 'function'
+          ? stateStore.getRankedUserCount(req.guildId)
+          : stateStore.getLeaderboard(req.guildId, 10000).then((lb) => lb.length),
         stateStore._useRedis
           ? stateStore._rGet(stateStore._k.ticketCounter(req.guildId))
           : Promise.resolve(null),
@@ -383,7 +422,7 @@ export function createServer({ configStore, stateStore, redis = null }) {
       // Dashboard chỉ dùng để hiển thị số tổng — acceptable
       res.json({
         warnings: 0,
-        rankedUsers: leaderboard.length,
+        rankedUsers: Number(rankedUsers) || 0,
         nextTicketNumber: ticketRaw ? Number(ticketRaw) : 1,
       });
     } catch (err) {
@@ -410,6 +449,56 @@ export function createServer({ configStore, stateStore, redis = null }) {
     }
 
     const clientId = process.env.DISCORD_CLIENT_ID;
+    const configuredSet = new Set(configuredGuildIds);
+    const manageableIds = Array.from(userManageableMap.keys());
+    const guildCacheMap = new Map();
+    const lifecycleMap = new Map();
+    let batchMetaOk = false;
+
+    if (redis && manageableIds.length > 0 && typeof redis.mget === 'function') {
+      try {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < manageableIds.length; i += CHUNK_SIZE) {
+          const slice = manageableIds.slice(i, i + CHUNK_SIZE);
+          const raws = await redis.mget(...slice.map((id) => `guild_cache:${id}`));
+          if (Array.isArray(raws)) {
+            for (let j = 0; j < slice.length; j += 1) {
+              if (raws[j] != null) guildCacheMap.set(slice[j], safeJsonParse(raws[j], null));
+            }
+          }
+        }
+        const missingLifecycleIds = manageableIds.filter((id) => !guildCacheMap.get(id));
+        for (let i = 0; i < missingLifecycleIds.length; i += CHUNK_SIZE) {
+          const slice = missingLifecycleIds.slice(i, i + CHUNK_SIZE);
+          const raws = await redis.mget(...slice.map((id) => GUILD_LIFECYCLE_KEY(id)));
+          if (Array.isArray(raws)) {
+            for (let j = 0; j < slice.length; j += 1) {
+              if (raws[j] != null) {
+                const parsed = typeof raws[j] === 'string' ? safeJsonParse(raws[j], null) : raws[j];
+                if (parsed) lifecycleMap.set(slice[j], parsed);
+              }
+            }
+          }
+        }
+        batchMetaOk = true;
+      } catch {
+        batchMetaOk = false;
+      }
+    }
+
+    const archivedMap = new Map();
+    const configuredManageableIds = manageableIds.filter((id) => configuredSet.has(id));
+    for (let i = 0; i < configuredManageableIds.length; i += 20) {
+      const slice = configuredManageableIds.slice(i, i + 20);
+      await Promise.all(slice.map(async (id) => {
+        try {
+          const config = await configStore.getGuildConfig(id, { includeSecrets: false });
+          archivedMap.set(id, Boolean(config?.archived));
+        } catch {
+          archivedMap.set(id, false);
+        }
+      }));
+    }
 
     // Determine bot presence for each manageable guild
     for (const [id, oauthMeta] of userManageableMap.entries()) {
@@ -425,8 +514,9 @@ export function createServer({ configStore, stateStore, redis = null }) {
       // 1. Check Redis gateway cache
       if (redis) {
         try {
-          const raw = await redis.get(`guild_cache:${id}`);
-          const meta = safeJsonParse(raw, null);
+          const meta = batchMetaOk
+            ? guildCacheMap.get(id) ?? null
+            : safeJsonParse(await redis.get(`guild_cache:${id}`), null);
           if (meta) {
             isBotPresent = true;
             presence = 'present';
@@ -439,7 +529,9 @@ export function createServer({ configStore, stateStore, redis = null }) {
       // 2. Check distributed lifecycle record in Redis
       if (!isBotPresent) {
         try {
-          const lifecycle = await getGuildLifecycle(redis, id);
+          const lifecycle = batchMetaOk
+            ? lifecycleMap.get(id) ?? null
+            : await getGuildLifecycle(redis, id);
           if (lifecycle) {
             if (lifecycle.botPresent) {
               isBotPresent = true;
@@ -458,14 +550,8 @@ export function createServer({ configStore, stateStore, redis = null }) {
 
       // IMPORTANT: Never infer `botPresent = true` solely from configuredGuildIds!
       // Bot presence and saved configuration are independent concepts.
-      const isConfigured = configuredGuildIds.includes(id);
-      let isArchived = false;
-      if (isConfigured) {
-        try {
-          const config = await configStore.getGuildConfig(id);
-          isArchived = Boolean(config?.archived);
-        } catch { /* ignore */ }
-      }
+      const isConfigured = configuredSet.has(id);
+      const isArchived = isConfigured ? Boolean(archivedMap.get(id)) : false;
 
       const inviteUrl = !isBotPresent && clientId
         ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&integration_type=0&scope=bot%20applications.commands&guild_id=${id}`
@@ -591,8 +677,20 @@ export function createServer({ configStore, stateStore, redis = null }) {
     const guildId = req.guildId;
 
     try {
-      // 1. Check via OAuth guilds cache (đã có sẵn từ /api/guilds, không tốn request mới)
-      const userGuilds = await getCachedGuilds(userId);
+      // 1. Check via OAuth guilds cache with TTL freshness verification
+      let userGuilds = null;
+      const cachedEntry = await guildService.getCachedGuilds(userId);
+      if (cachedEntry && (Date.now() - Number(cachedEntry.fetchedAt ?? 0)) < 300_000) {
+        userGuilds = cachedEntry.guilds;
+      } else if (!req.session?.user?.dev && req.session?.user?.accessToken) {
+        const refreshed = await guildService.fetchAndCacheUserGuilds(userId, req.session.user.accessToken);
+        if (refreshed.status === 'unauthorized') {
+          return res.status(401).json({ error: 'Unauthorized', loginUrl: '/auth/login' });
+        }
+        if (refreshed.status === 'ready') {
+          userGuilds = refreshed.guilds;
+        }
+      }
       if (userGuilds) {
         const g = userGuilds.find(g => g.id === guildId);
         if (g) {

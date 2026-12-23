@@ -14,8 +14,8 @@ function getDiscordApiBaseUrl() {
 }
 const DISCORD_API = getDiscordApiBaseUrl();
 const DISCORD_USER_AGENT = 'DiscordBot (https://github.com/uvq6unH/discord-service-bot, 1.0.0)';
-const SOFT_TTL_MS = 30 * 1000;          // 30 seconds (Quick refresh for newly created servers)
-const HARD_TTL_SEC = 7 * 24 * 60 * 60;   // 7 days in Redis
+export const SOFT_TTL_MS = 30 * 1000;          // 30 seconds (Quick refresh for newly created servers)
+export const HARD_TTL_SEC = 5 * 60;            // 5 minutes max cache lifetime for OAuth permissions
 const REVALIDATE_LEASE_SEC = 60;         // 60 seconds
 const MUTEX_LEASE_SEC = 30;              // 30 seconds
 const FETCH_TIMEOUT_MS = 10000;          // 10 seconds
@@ -239,6 +239,9 @@ export function createGuildService(redis) {
           console.log(`[guildService] Background revalidation completed for user ${userId}`);
         }
       } catch (err) {
+        if (err?.unauthorized) {
+          await invalidateUserGuildsCache(userId);
+        }
         console.warn(`[guildService] Background revalidation error: ${err.message}`);
       } finally {
         await releaseLock(revalKey, token);
@@ -279,6 +282,14 @@ export function createGuildService(redis) {
           throw new Error(`Discord Rate Limit (429), retry after ${retryAfter}s`);
         }
 
+        if (res.status === 401 || res.status === 403) {
+          await invalidateUserGuildsCache(userId);
+          const authErr = new Error(`Discord HTTP ${res.status} ${res.statusText}`);
+          authErr.status = res.status;
+          authErr.unauthorized = true;
+          throw authErr;
+        }
+
         if (!res.ok) {
           throw new Error(`Discord HTTP ${res.status} ${res.statusText}`);
         }
@@ -300,10 +311,11 @@ export function createGuildService(redis) {
 
   // --- Authoritative Entry Point ---
 
-  async function fetchAndCacheUserGuilds(userId, accessToken) {
+  async function fetchAndCacheUserGuilds(userId, accessToken, options = {}) {
     if (!userId) {
       return { status: 'error', guilds: [], error: 'UserId missing' };
     }
+    const syncRevalidate = Boolean(options?.syncRevalidate);
 
     // 1. Read Cache
     const cached = await getCachedGuilds(userId);
@@ -312,12 +324,15 @@ export function createGuildService(redis) {
       if (age < SOFT_TTL_MS) {
         return { status: 'ready', guilds: cached.guilds };
       }
-      // Soft-expired: trigger background revalidation (non-blocking) and return stale immediately
-      triggerBackgroundRevalidation(userId, accessToken, cached.version);
-      return { status: 'ready', guilds: cached.guilds };
+      if (!syncRevalidate) {
+        // Soft-expired read path: trigger background revalidation (non-blocking) and return stale immediately
+        triggerBackgroundRevalidation(userId, accessToken, cached.version);
+        return { status: 'ready', guilds: cached.guilds };
+      }
+      // Mutating/authorization gate: fall through to synchronous revalidation
     }
 
-    // 2. Hard Miss (No Cache)
+    // 2. Hard Miss or Synchronous Revalidation
     // Check Rate limit key before lock
     if (await isRateLimited(userId)) {
       return { status: 'rate-limited', guilds: [] };
@@ -339,6 +354,9 @@ export function createGuildService(redis) {
       await setCachedGuilds(userId, guilds, nextVersion);
       return { status: 'ready', guilds };
     } catch (err) {
+      if (err?.unauthorized) {
+        return { status: 'unauthorized', guilds: [], error: err.message };
+      }
       console.warn(`[guildService] Fetch failed under lock for ${userId}: ${err.message}`);
       return { status: 'error', guilds: [], error: err.message };
     } finally {

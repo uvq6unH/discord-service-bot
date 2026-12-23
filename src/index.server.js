@@ -65,6 +65,7 @@ let isShuttingDown = false;
 async function shutdown(signal) {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  app.locals?.markShuttingDown?.();
   log.info('shutdown_started', { signal });
   const forceExitTimer = setTimeout(() => {
     log.warn('shutdown_force_timeout');
@@ -79,11 +80,19 @@ async function shutdown(signal) {
   }
 
   try {
+    httpServer.closeIdleConnections?.();
     await new Promise((resolve) => httpServer.close(() => resolve()));
     log.info('shutdown_http_closed');
   } catch (err) {
     log.error('shutdown_http_error', { error: err });
   }
+
+  try {
+    await Promise.allSettled([
+      configStore?._saveQueue,
+      stateStore?._saveQueue,
+    ]);
+  } catch { /* non-fatal */ }
 
   clearTimeout(forceExitTimer);
   process.exit(0);

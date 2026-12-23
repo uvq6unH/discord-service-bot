@@ -44,6 +44,7 @@ import {
   TRANSFER_LUA,
   SET_LUA,
   CLAIM_DAILY_LUA,
+  RECONCILE_NEW_KEY_LUA,
 } from './storage/economyLuaScripts.js';
 import {
   ECONOMY_SCHEMA_VERSION,
@@ -132,6 +133,7 @@ export class StateStore {
     };
 
     this._redis = redis ?? createUpstashFromEnv();
+    this._xpCooldownCache = new Map();
 
     if (this._redis) {
       this._useRedis = true;
@@ -156,6 +158,8 @@ export class StateStore {
     economyMembers:    (gId)                       => `{guild:${gId}}:economy:_members`,
     levels:            (gId, uId)                  => `{guild:${gId}}:levels:${uId}`,
     levelsMembers:     (gId)                       => `{guild:${gId}}:levels:_members`,
+    levelsZset:        (gId)                       => `{guild:${gId}}:levels:_zset`,
+    levelsZsetReady:   (gId)                       => `{guild:${gId}}:levels:_zset_ready`,
     warnings:          (gId, uId)                  => `{guild:${gId}}:warnings:${uId}`,
     ticketCounter:     (gId)                       => `{guild:${gId}}:tickets:nextNumber`,
     game:              (gId, type, msgId)           => `{guild:${gId}}:game:${type}:${msgId}`,
@@ -194,6 +198,73 @@ export class StateStore {
     return (await this._redis.smembers(this._k.guildIndex())) ?? [];
   }
 
+  async _scanKeys(pattern, { count = 200, maxIterations = 5000 } = {}) {
+    if (!this._redis) return [];
+    if (typeof this._redis.scanKeys === 'function') {
+      return (await this._redis.scanKeys(pattern, { count, maxIterations })) ?? [];
+    }
+    if (typeof this._redis.scan === 'function') {
+      const found = new Set();
+      let cursor = '0';
+      let iterations = 0;
+      do {
+        const res = await this._redis.scan(cursor, { match: pattern, count });
+        iterations += 1;
+        const nextCursor = Array.isArray(res) ? String(res[0] ?? '0') : '0';
+        const batch = Array.isArray(res) && Array.isArray(res[1]) ? res[1] : [];
+        for (const k of batch) {
+          if (k != null) found.add(String(k));
+        }
+        cursor = nextCursor;
+      } while (cursor !== '0' && iterations < maxIterations);
+      return Array.from(found);
+    }
+    if (typeof this._redis.keys === 'function') {
+      return (await this._redis.keys(pattern)) ?? [];
+    }
+    return [];
+  }
+
+  async _mgetChunked(keys, chunkSize = 100) {
+    if (!Array.isArray(keys) || keys.length === 0) return [];
+    if (!this._redis) return keys.map(() => null);
+    if (typeof this._redis.mget === 'function') {
+      const out = [];
+      for (let i = 0; i < keys.length; i += chunkSize) {
+        const slice = keys.slice(i, i + chunkSize);
+        const res = await this._redis.mget(...slice);
+        if (Array.isArray(res)) {
+          for (let j = 0; j < slice.length; j += 1) {
+            out.push(res[j] ?? null);
+          }
+        } else {
+          for (let j = 0; j < slice.length; j += 1) out.push(null);
+        }
+      }
+      return out;
+    }
+    // Fallback for mocks without mget: bounded concurrency (10)
+    const out = new Array(keys.length).fill(null);
+    const concurrency = 10;
+    for (let i = 0; i < keys.length; i += concurrency) {
+      const slice = keys.slice(i, i + concurrency);
+      const res = await Promise.all(slice.map((k) => this._redis.get(k).catch(() => null)));
+      for (let j = 0; j < slice.length; j += 1) {
+        out[i + j] = res[j] ?? null;
+      }
+    }
+    return out;
+  }
+
+  _setXpCooldownEntry(cacheKey, entry) {
+    if (!this._xpCooldownCache) this._xpCooldownCache = new Map();
+    if (this._xpCooldownCache.size >= 20_000 && !this._xpCooldownCache.has(cacheKey)) {
+      const oldestKey = this._xpCooldownCache.keys().next().value;
+      if (oldestKey !== undefined) this._xpCooldownCache.delete(oldestKey);
+    }
+    this._xpCooldownCache.set(cacheKey, entry);
+  }
+
   // ── Migration, Game Sessions & Economy GC composed via prototype ──────────
 
   // ════════════════════════════════════════════════════════════════════════════
@@ -210,7 +281,13 @@ export class StateStore {
       this.cache.telemetryGlobal ??= {};
     } catch (error) {
       if (error.code !== 'ENOENT') {
-        console.warn(`[StateStore] Could not read state file. Starting fresh. ${error.message}`);
+        if (/exceeds maximum size/i.test(String(error.message || ''))) {
+          // Never silently wipe an oversized state file!
+          throw error;
+        }
+        const backupPath = `${this.filePath}.corrupt.${Date.now()}.bak`;
+        await rename(this.filePath, backupPath).catch(() => null);
+        console.warn(`[StateStore] Could not read state file (backed up to ${backupPath}). Starting fresh. ${error.message}`);
       }
       this.cache = { guilds: {}, quizDaily: {}, telemetryGlobal: {} };
       await this._writeToDisk();
@@ -340,27 +417,46 @@ export class StateStore {
 
   static ADJUST_LUA = ADJUST_LUA;
 
-  async adjustBalance(guildId, userId, currency, amount) {
+  static RECONCILE_NEW_KEY_LUA = RECONCILE_NEW_KEY_LUA;
+
+  async adjustBalance(guildId, userId, currency, amount, options = {}) {
     await this._assertEconomyWriteAllowed();
     if (this._useRedis) {
       await this._registerGuild(guildId);
       await this._ensureEconUserKeyMigrated(guildId, userId);
       const memberIndexKey = this._k.economyMembers(guildId);
       const userKey = this._k.economy(guildId, userId);
-      try {
-        const rawRes = await this._redis.eval(
-          StateStore.ADJUST_LUA,
-          2,
-          userKey,
-          memberIndexKey,
-          currency,
-          String(amount),
-          userId
-        );
-        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
-        if (parsed) return StateStore._sanitizePublicBalance(parsed);
-      } catch (luaErr) {
-        console.warn(`[stateStore] adjustBalance Lua fallback: ${luaErr.message}`);
+      const opId = options?.opId ? String(options.opId) : crypto.randomUUID();
+      if (typeof this._redis.eval === 'function') {
+        let rawRes;
+        try {
+          rawRes = await this._redis.eval(
+            StateStore.ADJUST_LUA,
+            2,
+            userKey,
+            memberIndexKey,
+            currency,
+            String(amount),
+            userId,
+            opId,
+            String(Date.now())
+          );
+        } catch (luaErr) {
+          const msg = String(luaErr?.message ?? '');
+          const isDeterministicUnsupported = /\b(?:NOSCRIPT|unknown command)\b/i.test(msg);
+          if (!isDeterministicUnsupported) {
+            throw luaErr;
+          }
+          rawRes = undefined;
+        }
+        if (rawRes !== undefined) {
+          const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+          if (parsed?.error === 'INVALID_AMOUNT') {
+            throw new Error(`Invalid adjustBalance amount: ${amount}`);
+          }
+          if (parsed) return StateStore._sanitizePublicBalance(parsed);
+          throw new Error('Invalid response from ADJUST_LUA');
+        }
       }
     }
 
@@ -385,7 +481,7 @@ export class StateStore {
     });
   }
 
-  async tryDebitBalance(guildId, userId, currency, amount) {
+  async tryDebitBalance(guildId, userId, currency, amount, options = {}) {
     const debit = Math.floor(amount);
     if (!Number.isFinite(debit) || debit <= 0) {
       return { ok: false, balance: await this.getBalance(guildId, userId) };
@@ -397,22 +493,36 @@ export class StateStore {
       await this._ensureEconUserKeyMigrated(guildId, userId);
       const memberIndexKey = this._k.economyMembers(guildId);
       const userKey = this._k.economy(guildId, userId);
-      try {
-        const rawRes = await this._redis.eval(
-          StateStore.DEBIT_LUA,
-          2,
-          userKey,
-          memberIndexKey,
-          currency,
-          String(debit),
-          userId
-        );
-        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
-        if (parsed && typeof parsed.ok === 'boolean') {
-          return { ok: parsed.ok, balance: StateStore._sanitizePublicBalance(parsed.user) };
+      const opId = options?.opId ? String(options.opId) : crypto.randomUUID();
+      if (typeof this._redis.eval === 'function') {
+        let rawRes;
+        try {
+          rawRes = await this._redis.eval(
+            StateStore.DEBIT_LUA,
+            2,
+            userKey,
+            memberIndexKey,
+            currency,
+            String(debit),
+            userId,
+            opId,
+            String(Date.now())
+          );
+        } catch (luaErr) {
+          const msg = String(luaErr?.message ?? '');
+          const isDeterministicUnsupported = /\b(?:NOSCRIPT|unknown command)\b/i.test(msg);
+          if (!isDeterministicUnsupported) {
+            throw luaErr;
+          }
+          rawRes = undefined;
         }
-      } catch (luaErr) {
-        console.warn(`[stateStore] tryDebitBalance Lua fallback: ${luaErr.message}`);
+        if (rawRes !== undefined) {
+          const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+          if (parsed && typeof parsed.ok === 'boolean') {
+            return { ok: parsed.ok, balance: StateStore._sanitizePublicBalance(parsed.user) };
+          }
+          throw new Error('Invalid response from DEBIT_LUA');
+        }
       }
     }
 
@@ -613,20 +723,31 @@ export class StateStore {
       await this._ensureEconUserKeyMigrated(guildId, userId);
       const memberIndexKey = this._k.economyMembers(guildId);
       const userKey = this._k.economy(guildId, userId);
-      try {
-        const rawRes = await this._redis.eval(
-          StateStore.SET_LUA,
-          2,
-          userKey,
-          memberIndexKey,
-          currency,
-          String(val),
-          userId
-        );
-        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
-        if (parsed) return StateStore._sanitizePublicBalance(parsed);
-      } catch (luaErr) {
-        console.warn(`[stateStore] setBalance Lua fallback: ${luaErr.message}`);
+      if (typeof this._redis.eval === 'function') {
+        let rawRes;
+        try {
+          rawRes = await this._redis.eval(
+            StateStore.SET_LUA,
+            2,
+            userKey,
+            memberIndexKey,
+            currency,
+            String(val),
+            userId
+          );
+        } catch (luaErr) {
+          const msg = String(luaErr?.message ?? '');
+          const isDeterministicUnsupported = /\b(?:NOSCRIPT|unknown command)\b/i.test(msg);
+          if (!isDeterministicUnsupported) {
+            throw luaErr;
+          }
+          rawRes = undefined;
+        }
+        if (rawRes !== undefined) {
+          const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+          if (parsed) return StateStore._sanitizePublicBalance(parsed);
+          throw new Error('Invalid response from SET_LUA');
+        }
       }
     }
 
@@ -664,25 +785,36 @@ export class StateStore {
       await this._ensureEconUserKeyMigrated(guildId, userId);
       const memberIndexKey = this._k.economyMembers(guildId);
       const userKey = this._k.economy(guildId, userId);
-      try {
-        const rawRes = await this._redis.eval(
-          StateStore.CLAIM_DAILY_LUA,
-          2,
-          userKey,
-          memberIndexKey,
-          String(todayKey),
-          String(now),
-          String(rewards.silver ?? 0),
-          String(rewards.gold ?? 0),
-          String(rewards.diamond ?? 0),
-          userId
-        );
-        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
-        if (parsed && typeof parsed.claimed === 'boolean') {
-          return { claimed: parsed.claimed, nextAt, balance: StateStore._sanitizePublicBalance(parsed.user) };
+      if (typeof this._redis.eval === 'function') {
+        let rawRes;
+        try {
+          rawRes = await this._redis.eval(
+            StateStore.CLAIM_DAILY_LUA,
+            2,
+            userKey,
+            memberIndexKey,
+            String(todayKey),
+            String(now),
+            String(rewards.silver ?? 0),
+            String(rewards.gold ?? 0),
+            String(rewards.diamond ?? 0),
+            userId
+          );
+        } catch (luaErr) {
+          const msg = String(luaErr?.message ?? '');
+          const isDeterministicUnsupported = /\b(?:NOSCRIPT|unknown command)\b/i.test(msg);
+          if (!isDeterministicUnsupported) {
+            throw luaErr;
+          }
+          rawRes = undefined;
         }
-      } catch (luaErr) {
-        console.warn(`[stateStore] claimDaily Lua fallback: ${luaErr.message}`);
+        if (rawRes !== undefined) {
+          const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+          if (parsed && typeof parsed.claimed === 'boolean') {
+            return { claimed: parsed.claimed, nextAt, balance: StateStore._sanitizePublicBalance(parsed.user) };
+          }
+          throw new Error('Invalid response from CLAIM_DAILY_LUA');
+        }
       }
     }
 
@@ -737,8 +869,7 @@ export class StateStore {
       await this._migrateGuildBlob(guildId);
     }
 
-    // Redis: Upstash không support SCAN — leaderboard cần guild member index
-    // Workaround: lưu danh sách userId đã từng có economy trong guild
+    // Redis: dùng guild member index + chunked MGET
     const memberIndexKey = this._k.economyMembers(guildId);
     let memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
     const legacyMemberKey = `guild:${guildId}:economy:_members`;
@@ -749,8 +880,18 @@ export class StateStore {
       memberIds = Array.from(new Set([...memberIds, ...legacyMemberIds]));
     }
 
+    const raws = await this._mgetChunked(memberIds.map((userId) => this._k.economy(guildId, userId)));
     const entries = await Promise.all(
-      memberIds.map(async (userId) => {
+      memberIds.map(async (userId, idx) => {
+        const raw = raws[idx];
+        if (raw != null) {
+          try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (parsed && typeof parsed === 'object') {
+              return { userId, amount: Number(parsed[currency] ?? 0) || 0 };
+            }
+          } catch { /* fall through to migration reader */ }
+        }
         const user = await this._redisGetEconUser(guildId, userId);
         return { userId, amount: user[currency] ?? 0 };
       })
@@ -829,19 +970,33 @@ export class StateStore {
   // ════════════════════════════════════════════════════════════════════════════
 
   async addXp(guildId, userId, amount, xpBase = 100, xpExponent = 2.0) {
-    return this._withEconomyLock(guildId, userId, async () => {
-      const now = Date.now();
-      const base = xpBase > 0 ? xpBase : 100;
-      const exponent = xpExponent > 0 ? xpExponent : 2.0;
+    const now = Date.now();
+    const base = xpBase > 0 ? xpBase : 100;
+    const exponent = xpExponent > 0 ? xpExponent : 2.0;
+    const cooldownKey = `${guildId}:${userId}`;
+    const cached = this._xpCooldownCache?.get(cooldownKey);
+    if (cached && now >= cached.lastMessageAt && (now - cached.lastMessageAt) < 60_000) {
+      const level = Math.max(cached.level, Math.floor(Math.pow(cached.xp / base, 1 / exponent)));
+      return { xp: cached.xp, level, lastMessageAt: cached.lastMessageAt, changed: false, leveledUp: false };
+    }
+
+    return this._withUserLock('levels', guildId, userId, async () => {
+      const lockNow = Date.now();
 
       if (this._useRedis) {
         const memberIndexKey = this._k.levelsMembers(guildId);
+        const zsetKey = this._k.levelsZset(guildId);
         const key  = this._k.levels(guildId, userId);
         let current = (await this._rGet(key)) ?? DEFAULT_LEVELS_USER();
-        if (now - current.lastMessageAt < 60_000) {
+        if (lockNow - current.lastMessageAt < 60_000) {
+          this._setXpCooldownEntry(cooldownKey, {
+            lastMessageAt: current.lastMessageAt,
+            xp: current.xp,
+            level: current.level,
+          });
           return { ...current, changed: false, leveledUp: false };
         }
-        current.lastMessageAt = now;
+        current.lastMessageAt = lockNow;
         current.xp += amount;
         const nextLevel = Math.floor(Math.pow(current.xp / base, 1 / exponent));
         const leveledUp = nextLevel > current.level;
@@ -849,25 +1004,54 @@ export class StateStore {
         await this._redis.pipeline([
           ['SADD', 'guild:index', guildId],
           ['SADD', memberIndexKey, userId],
+          ['ZADD', zsetKey, String(current.xp), userId],
           ['SET', key, JSON.stringify(current)],
         ]);
+        this._setXpCooldownEntry(cooldownKey, {
+          lastMessageAt: current.lastMessageAt,
+          xp: current.xp,
+          level: current.level,
+        });
         return { ...current, changed: true, leveledUp };
       }
 
       const guild = await this._fileGetGuild(guildId);
       guild.levels[userId] ??= DEFAULT_LEVELS_USER();
       const current = guild.levels[userId];
-      if (now - current.lastMessageAt < 60_000) {
+      if (lockNow - current.lastMessageAt < 60_000) {
+        this._setXpCooldownEntry(cooldownKey, {
+          lastMessageAt: current.lastMessageAt,
+          xp: current.xp,
+          level: current.level,
+        });
         return { ...current, changed: false, leveledUp: false };
       }
-      current.lastMessageAt = now;
+      current.lastMessageAt = lockNow;
       current.xp += amount;
       const nextLevel = Math.floor(Math.pow(current.xp / base, 1 / exponent));
       const leveledUp = nextLevel > current.level;
       current.level = Math.max(current.level, nextLevel);
       await this._save();
+      this._setXpCooldownEntry(cooldownKey, {
+        lastMessageAt: current.lastMessageAt,
+        xp: current.xp,
+        level: current.level,
+      });
       return { ...current, changed: true, leveledUp };
     });
+  }
+
+  async getRankedUserCount(guildId) {
+    if (!this._useRedis) {
+      const guild = await this._fileGetGuild(guildId);
+      return Object.keys(guild.levels ?? {}).length;
+    }
+    const memberIndexKey = this._k.levelsMembers(guildId);
+    if (typeof this._redis.scard === 'function') {
+      return Number(await this._redis.scard(memberIndexKey)) || 0;
+    }
+    const memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
+    return memberIds.length;
   }
 
   async getRank(guildId, userId, xpBase = 100, xpExponent = 2.0) {
@@ -885,31 +1069,117 @@ export class StateStore {
   }
 
   async getLeaderboard(guildId, limit = 10, xpBase = 100, xpExponent = 2.0) {
+    const base = xpBase > 0 ? xpBase : 100;
+    const exponent = xpExponent > 0 ? xpExponent : 2.0;
+    const safeLimit = Math.max(0, Number(limit) || 0);
+    if (safeLimit === 0) return [];
+
     let entries = [];
     if (!this._useRedis) {
       const guild = await this._fileGetGuild(guildId);
       entries = Object.entries(guild.levels)
         .map(([userId, data]) => ({ userId, ...data }));
     } else {
-      // Tương tự economy — dùng member index
+      const zsetKey = this._k.levelsZset(guildId);
+      const readyKey = this._k.levelsZsetReady(guildId);
+      let isZsetReady = false;
+      let rawTop = [];
+
+      if (typeof this._redis.zrevrange === 'function') {
+        if (typeof this._redis.pipeline === 'function') {
+          const pipeRes = await this._redis.pipeline([
+            ['GET', readyKey],
+            ['ZREVRANGE', zsetKey, '0', String(safeLimit - 1), 'WITHSCORES'],
+          ]).catch(() => null);
+          if (Array.isArray(pipeRes) && pipeRes.length >= 2) {
+            const unwrap = (entry) => (entry && typeof entry === 'object' && !Array.isArray(entry) && 'result' in entry ? entry.result : entry);
+            isZsetReady = String(unwrap(pipeRes[0]) ?? '') === '1';
+            const topVal = unwrap(pipeRes[1]);
+            rawTop = Array.isArray(topVal) ? topVal : [];
+          }
+        } else {
+          const [readyRaw, topVal] = await Promise.all([
+            this._redis.get(readyKey).catch(() => null),
+            this._redis.zrevrange(zsetKey, 0, safeLimit - 1, true).catch(() => []),
+          ]);
+          isZsetReady = String(readyRaw ?? '') === '1';
+          rawTop = Array.isArray(topVal) ? topVal : [];
+        }
+      }
+
+      if (isZsetReady) {
+        let zsetTop = [];
+        if (rawTop.length > 0) {
+          if (typeof rawTop[0] === 'object' && rawTop[0] !== null && 'member' in rawTop[0]) {
+            zsetTop = rawTop.map((item) => ({ userId: String(item.member), score: Number(item.score ?? 0) || 0 }));
+          } else {
+            for (let i = 0; i + 1 < rawTop.length; i += 2) {
+              zsetTop.push({ userId: String(rawTop[i]), score: Number(rawTop[i + 1] ?? 0) || 0 });
+            }
+          }
+        }
+        if (zsetTop.length === 0) return [];
+
+        const raws = await this._mgetChunked(zsetTop.map((item) => this._k.levels(guildId, item.userId)));
+        entries = zsetTop.map((item, idx) => {
+          const raw = raws[idx];
+          let parsed = null;
+          if (raw != null) {
+            try {
+              parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            } catch { parsed = null; }
+          }
+          const data = parsed && typeof parsed === 'object' ? parsed : { ...DEFAULT_LEVELS_USER(), xp: item.score };
+          return { userId: item.userId, ...data, xp: Number(data.xp ?? item.score) || 0 };
+        });
+        for (const entry of entries) {
+          entry.level = Math.floor(Math.pow(entry.xp / base, 1 / exponent));
+        }
+        return entries;
+      }
+
+      // Lazy backfill for guilds without completed levels:_zset (avoids partial-ZSET shadowing)
       const memberIndexKey = this._k.levelsMembers(guildId);
       const memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
-
-      entries = await Promise.all(
-        memberIds.map(async (userId) => {
-          const data = (await this._rGet(this._k.levels(guildId, userId))) ?? DEFAULT_LEVELS_USER();
-          return { userId, ...data };
-        })
-      );
+      const raws = await this._mgetChunked(memberIds.map((userId) => this._k.levels(guildId, userId)));
+      entries = memberIds.map((userId, idx) => {
+        const raw = raws[idx];
+        let parsed = null;
+        if (raw != null) {
+          try {
+            parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          } catch { parsed = null; }
+        }
+        const data = parsed && typeof parsed === 'object' ? parsed : DEFAULT_LEVELS_USER();
+        return { userId, ...data };
+      });
+      if (typeof this._redis.zrevrange === 'function') {
+        let backfillOk = true;
+        if (memberIds.length > 0) {
+          if (typeof this._redis.pipeline === 'function') {
+            const backfillCmds = entries.map((e) => ['ZADD', zsetKey, String(Number(e.xp) || 0), e.userId]);
+            for (let i = 0; i < backfillCmds.length; i += 200) {
+              try {
+                await this._redis.pipeline(backfillCmds.slice(i, i + 200));
+              } catch {
+                backfillOk = false;
+              }
+            }
+          } else {
+            backfillOk = false;
+          }
+        }
+        if (backfillOk) {
+          await this._redis.set(readyKey, '1').catch(() => null);
+        }
+      }
     }
 
-    const base = xpBase > 0 ? xpBase : 100;
-    const exponent = xpExponent > 0 ? xpExponent : 2.0;
     for (const entry of entries) {
       entry.level = Math.floor(Math.pow(entry.xp / base, 1 / exponent));
     }
 
-    return entries.sort((a, b) => b.xp - a.xp).slice(0, limit);
+    return entries.sort((a, b) => b.xp - a.xp).slice(0, safeLimit);
   }
 
   // ════════════════════════════════════════════════════════════════════════════
@@ -1085,17 +1355,16 @@ export class StateStore {
 
     const memberIndexKey = `guild:${guildId}:quiz:_members`;
     const memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
-    const entries = await Promise.all(
-      memberIds.map(async (userId) => {
-        const points = await this.getQuizPoints(guildId, userId);
-        return { userId, points };
-      })
-    );
+    const raws = await this._mgetChunked(memberIds.map((userId) => `quiz:points:${guildId}:${userId}`));
+    const entries = memberIds.map((userId, idx) => ({
+      userId,
+      points: parseInt(raws[idx] ?? '0', 10) || 0,
+    }));
     return entries.sort((a, b) => b.points - a.points).slice(0, limit);
   }
 
   // ── Duolingo Language Learning stats ─────────────────────────────────────────
-  async getDuolingoStats(guildId, userId, utcOffsetMinutes = 0) {
+  async getDuolingoStats(guildId, userId, utcOffsetMinutes = 0, options = {}) {
     const key = `duolingo:stats:${guildId}:${userId}`;
     let stats;
     if (this._useRedis) {
@@ -1112,9 +1381,12 @@ export class StateStore {
       const today = getDayKey(utcOffsetMinutes);
       const yesterday = getPreviousDayKey(utcOffsetMinutes);
       if (stats.lastActiveDate !== today && stats.lastActiveDate !== yesterday) {
+        const hadPositiveStreak = (Number(stats.streak) || 0) > 0;
         stats.streak = 0;
-        // Save the reset streak back to the DB to avoid repeatedly evaluating it
-        await this.saveDuolingoStats(guildId, userId, stats);
+        // Persist reset only when streak actually drops from > 0 and caller permits writes
+        if (hadPositiveStreak && options.persistReset !== false) {
+          await this.saveDuolingoStats(guildId, userId, stats);
+        }
       }
     } else {
       stats.streak = 0;
@@ -1155,12 +1427,23 @@ export class StateStore {
 
     const memberIndexKey = `guild:${guildId}:duolingo:_members`;
     const memberIds = (await this._redis.smembers(memberIndexKey)) ?? [];
-    const entries = await Promise.all(
-      memberIds.map(async (userId) => {
-        const stats = await this.getDuolingoStats(guildId, userId, utcOffsetMinutes);
-        return { userId, xp: stats.xp, streak: stats.streak };
-      })
-    );
+    const raws = await this._mgetChunked(memberIds.map((userId) => `duolingo:stats:${guildId}:${userId}`));
+    const today = getDayKey(utcOffsetMinutes);
+    const yesterday = getPreviousDayKey(utcOffsetMinutes);
+    const entries = memberIds.map((userId, idx) => {
+      const val = raws[idx];
+      let stats;
+      try {
+        stats = val ? (typeof val === 'string' ? JSON.parse(val) : val) : { xp: 0, streak: 0, lastActiveDate: null };
+      } catch {
+        stats = { xp: 0, streak: 0, lastActiveDate: null };
+      }
+      // Read-only normalization: never write back during leaderboard reads
+      const streak = (stats.lastActiveDate && (stats.lastActiveDate === today || stats.lastActiveDate === yesterday))
+        ? (Number(stats.streak) || 0)
+        : 0;
+      return { userId, xp: Number(stats.xp) || 0, streak };
+    });
     return entries.sort((a, b) => b.xp - a.xp).slice(0, limit);
   }
 

@@ -29,10 +29,16 @@ export function registerSystemRoutes(app, deps) {
     activeSseResponses,
   } = deps;
 
+  let uptimeCache = { keyHash: null, monitors: null, fetchedAt: 0 };
+
   async function getUptimeRobotMonitors(apiKey) {
     try {
+      const keyHash = crypto.createHash('sha256').update(String(apiKey || '')).digest('hex');
+      if (uptimeCache.keyHash === keyHash && uptimeCache.monitors && Date.now() - uptimeCache.fetchedAt < 60_000) {
+        return uptimeCache.monitors;
+      }
       const keys = apiKey.split(',');
-      const fetchPromises = keys.map(async (key) => {
+      const fetchPromises = keys.map(async (key, idx) => {
         try {
           const trimmedKey = key.trim();
           if (!trimmedKey) return [];
@@ -45,6 +51,7 @@ export function registerSystemRoutes(app, deps) {
               api_key: trimmedKey,
               format: 'json',
             }),
+            signal: AbortSignal.timeout(5_000),
           });
           if (!res.ok) return [];
           const data = await res.json();
@@ -53,12 +60,14 @@ export function registerSystemRoutes(app, deps) {
           }
           return [];
         } catch (err) {
-          console.error(`Failed to fetch UptimeRobot monitor for key ${key}:`, err);
+          console.error(`Failed to fetch UptimeRobot monitor for key #${idx + 1}:`, err?.message || err);
           return [];
         }
       });
       const results = await Promise.all(fetchPromises);
-      return results.flat();
+      const flattened = results.flat();
+      uptimeCache = { keyHash, monitors: flattened, fetchedAt: Date.now() };
+      return flattened;
     } catch (err) {
       console.error('Failed to resolve UptimeRobot monitors:', err);
       return null;

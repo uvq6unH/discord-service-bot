@@ -493,6 +493,7 @@ const COMMAND_TO_MODULE = {
   voice: 'core',
   setup: 'core',
   counters: 'core',
+  remind: 'core',
   esports: 'riot',
   
   // moderation
@@ -513,6 +514,8 @@ const COMMAND_TO_MODULE = {
   // economy
   balance: 'economy',
   daily: 'economy',
+  pay: 'economy',
+  shop: 'economy',
   economyleaderboard: 'economy',
   blackjack: 'economy',
   poker: 'economy',
@@ -608,7 +611,10 @@ function mergeModuleCommands(storedCommands, defaultModuleCommands, moduleName) 
   return merged;
 }
 
-function resolveSecretPatch(patchValue, currentValue) {
+function resolveSecretPatch(patchValue, currentValue, clearFlag = false) {
+  if (clearFlag === true || patchValue === null) {
+    return '';
+  }
   if (typeof patchValue !== 'string') {
     return currentValue ?? '';
   }
@@ -617,13 +623,21 @@ function resolveSecretPatch(patchValue, currentValue) {
   return nextValue ? nextValue.slice(0, 100) : (currentValue ?? '');
 }
 
+function redactServerConfigSecrets(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  const copy = { ...cfg };
+  delete copy.riotApiKey;
+  delete copy.tftApiKey;
+  return copy;
+}
+
 function readStoredApiSecrets(stored) {
   const riotApiKey = String(stored?.riotApiKey ?? '').trim();
   const tftApiKey = String(stored?.tftApiKey ?? '').trim();
-  return {
-    riotApiKey: riotApiKey || undefined,
-    tftApiKey: tftApiKey || undefined
-  };
+  const out = {};
+  if (riotApiKey) out.riotApiKey = riotApiKey;
+  if (tftApiKey) out.tftApiKey = tftApiKey;
+  return out;
 }
 
 function deriveEncryptionKey(rawSecret) {
@@ -631,8 +645,9 @@ function deriveEncryptionKey(rawSecret) {
 }
 
 function getSecretEncryptionKeys() {
+  const isProd = process.env.NODE_ENV === 'production';
   const configuredPrimary = process.env.CONFIG_ENCRYPTION_KEY?.trim() || '';
-  const redisFallback = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '';
+  const redisFallback = isProd ? '' : (process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '');
   const primaryRaw = configuredPrimary || redisFallback;
   if (!primaryRaw) {
     return { primaryKey: null, fallbackKeys: [] };
@@ -662,35 +677,41 @@ function getSecretEncryptionKeys() {
   };
 }
 
-function decryptGuildSecretsWithFallback(payload, keys) {
+function decryptGuildSecretsWithFallback(payload, keys, guildId = '') {
   if (!keys?.primaryKey) return null;
-  const primaryMatch = decryptGuildSecrets(payload, keys.primaryKey);
+  const isLegacyV1 = typeof payload === 'string' && payload.startsWith('v1:');
+  const primaryMatch = decryptGuildSecrets(payload, keys.primaryKey, guildId);
   if (primaryMatch) {
-    return { secrets: primaryMatch, usedFallback: false };
+    return { secrets: primaryMatch, usedFallback: isLegacyV1 };
   }
   for (const fallbackKey of keys.fallbackKeys ?? []) {
-    const fallbackMatch = decryptGuildSecrets(payload, fallbackKey);
+    const fallbackMatch = decryptGuildSecrets(payload, fallbackKey, guildId);
     if (fallbackMatch) {
       return { secrets: fallbackMatch, usedFallback: true };
     }
   }
+  console.warn(`[ConfigStore] Failed to decrypt guild secrets${guildId ? ` for guild ${guildId}` : ''} (auth-tag or key mismatch).`);
   return null;
 }
 
-function encryptGuildSecrets(secrets, keyBuf) {
+export function encryptGuildSecrets(secrets, keyBuf, guildId = '') {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+  cipher.setAAD(Buffer.from(String(guildId ?? ''), 'utf8'));
   const plaintext = JSON.stringify({
     riotApiKey: secrets?.riotApiKey || undefined,
     tftApiKey: secrets?.tftApiKey || undefined,
   });
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+  return `v2:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
-function decryptGuildSecrets(payload, keyBuf) {
-  if (typeof payload !== 'string' || !payload.startsWith('v1:') || !keyBuf) return null;
+export function decryptGuildSecrets(payload, keyBuf, guildId = '') {
+  if (typeof payload !== 'string' || !keyBuf) return null;
+  const isV2 = payload.startsWith('v2:');
+  const isV1 = payload.startsWith('v1:');
+  if (!isV2 && !isV1) return null;
   const parts = payload.split(':');
   if (parts.length !== 4) return null;
   try {
@@ -698,6 +719,9 @@ function decryptGuildSecrets(payload, keyBuf) {
     const tag = Buffer.from(parts[2], 'hex');
     const data = Buffer.from(parts[3], 'hex');
     const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
+    if (isV2) {
+      decipher.setAAD(Buffer.from(String(guildId ?? ''), 'utf8'));
+    }
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
     const parsed = JSON.parse(decrypted);
@@ -706,6 +730,32 @@ function decryptGuildSecrets(payload, keyBuf) {
     return null;
   }
 }
+
+export const REGISTER_CONFIG_INDEX_LUA = `
+local raw = redis.call('GET', KEYS[1])
+local ids = {}
+if raw and raw ~= '' then
+  local ok, decoded = pcall(cjson.decode, raw)
+  if ok and type(decoded) == 'table' then
+    ids = decoded
+  else
+    return redis.error_reply('ERR_CORRUPT_CONFIG_INDEX')
+  end
+end
+local target = ARGV[1]
+local found = false
+for i = 1, #ids do
+  if tostring(ids[i]) == target then
+    found = true
+    break
+  end
+end
+if not found then
+  table.insert(ids, target)
+  redis.call('SET', KEYS[1], cjson.encode(ids))
+end
+return cjson.encode(ids)
+`;
 
 export class ConfigStore {
   constructor(_filePath, redisClient = null) {
@@ -831,16 +881,48 @@ export class ConfigStore {
         return;
       }
 
-      // Fetch each guild config with retry (sequential to avoid overwhelming cold Upstash)
       const entries = [];
-      for (const guildId of guildIds) {
-        const entry = await this._fetchGuildWithRetry(guildId);
-        if (entry) entries.push(entry);
+      if (typeof this._redis.mget === 'function') {
+        const CHUNK_SIZE = 50;
+        for (let i = 0; i < guildIds.length; i += CHUNK_SIZE) {
+          const chunk = guildIds.slice(i, i + CHUNK_SIZE);
+          try {
+            const raws = await this._redis.mget(...chunk.map((id) => this._keyFor(id)));
+            for (let j = 0; j < chunk.length; j += 1) {
+              const gId = chunk[j];
+              const val = Array.isArray(raws) ? raws[j] : null;
+              if (!val) continue;
+              try {
+                const parsed = typeof val === 'string' ? JSON.parse(val) : val;
+                entries.push([gId, parsed]);
+              } catch {
+                const retryEntry = await this._fetchGuildWithRetry(gId);
+                if (retryEntry) entries.push(retryEntry);
+              }
+            }
+          } catch {
+            // Per-chunk fallback keeps retry semantics on transient mget failures
+            for (const gId of chunk) {
+              const entry = await this._fetchGuildWithRetry(gId);
+              if (entry) entries.push(entry);
+            }
+          }
+        }
+      } else {
+        // Fallback for Redis mocks without mget
+        for (const guildId of guildIds) {
+          const entry = await this._fetchGuildWithRetry(guildId);
+          if (entry) entries.push(entry);
+        }
       }
 
       this.cache = Object.fromEntries(entries);
+      const loadedAt = Date.now();
+      for (const [gId] of entries) {
+        this._cacheTimestamps.set(gId, loadedAt);
+      }
       this._knownIndexIds = new Set(guildIds);
-      this._indexFetchedAt = Date.now();
+      this._indexFetchedAt = loadedAt;
       if (this._migrateSecretsOffDisk()) {
         await this._flushAll();
       }
@@ -869,38 +951,41 @@ export class ConfigStore {
     this._cacheTimestamps.set(guildId, Date.now());
     if (this._knownIndexIds.has(guildId)) return;
 
-    // Atomically register new guildId into config:_index under distributed lock
-    let indexErr = null;
-    try {
-      await withRedisLock(this._redis, 'lock:config:_index', 5, async () => {
-        const raw = await this._redis.get(this._KEY_INDEX);
-        const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
-        if (Array.isArray(ids)) {
-          for (const id of ids) this._knownIndexIds.add(id);
+    // Atomically register new guildId into config:_index via Lua CAS (fallback to distributed lock)
+    if (typeof this._redis.eval === 'function') {
+      try {
+        const res = await this._redis.eval(REGISTER_CONFIG_INDEX_LUA, 1, this._KEY_INDEX, String(guildId));
+        if (typeof res === 'string') {
+          const ids = JSON.parse(res);
+          if (Array.isArray(ids) && ids.map(String).includes(String(guildId))) {
+            for (const id of ids) this._knownIndexIds.add(id);
+            this._indexFetchedAt = Date.now();
+            return;
+          }
         }
-        if (!Array.isArray(ids) || !ids.includes(guildId)) {
-          const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
-          await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
+      } catch (luaErr) {
+        if (!/NOSCRIPT|unknown command/i.test(String(luaErr?.message ?? ''))) {
+          // If the index itself is corrupt or Redis failed non-trivially, let the caller see or lock fallback handle carefully
+          if (/ERR_CORRUPT_CONFIG_INDEX/i.test(String(luaErr?.message ?? ''))) {
+            throw luaErr;
+          }
         }
-        this._knownIndexIds.add(guildId);
-        this._indexFetchedAt = Date.now();
-      }, { waitMs: 3000 });
-    } catch (lockErr) {
-      indexErr = lockErr;
-      // Fallback only if lock contention/unavailability occurred; still fail if Redis SET itself fails
+      }
+    }
+
+    await withRedisLock(this._redis, 'lock:config:_index', 15, async () => {
       const raw = await this._redis.get(this._KEY_INDEX);
       const ids = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+      if (Array.isArray(ids)) {
+        for (const id of ids) this._knownIndexIds.add(id);
+      }
       if (!Array.isArray(ids) || !ids.includes(guildId)) {
         const merged = Array.from(new Set([...(Array.isArray(ids) ? ids : []), guildId]));
         await this._redis.set(this._KEY_INDEX, JSON.stringify(merged));
       }
       this._knownIndexIds.add(guildId);
       this._indexFetchedAt = Date.now();
-      indexErr = null;
-    }
-    if (indexErr) {
-      throw indexErr;
-    }
+    }, { waitMs: 5000 });
   }
 
   save(guildId) {
@@ -959,29 +1044,58 @@ export class ConfigStore {
   async getGuildConfig(guildId, options = {}) {
     await this.ready;
     const now = Date.now();
+    const cacheTtlMs = Math.max(5_000, Number(process.env.CONFIG_CACHE_TTL_MS) || 60_000);
     const lastCached = this._cacheTimestamps.get(guildId) || 0;
-    const isCacheStale = (now - lastCached) > 5000; // 5s TTL for distributed consistency
+    const isCacheStale = (now - lastCached) > cacheTtlMs;
 
     let stored = (options?.fresh || (this._redis && isCacheStale)) ? null : this.cache[guildId];
     if (!stored && this._redis) {
-      try {
-        const val = await this._redis.get(this._keyFor(guildId));
-        if (val) {
-          stored = typeof val === 'string' ? JSON.parse(val) : val;
-          this.cache[guildId] = stored;
-          this._cacheTimestamps.set(guildId, now);
-        }
-      } catch (err) {
-        console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
-        stored = this.cache[guildId] ?? {};
-      }
       const includeSecrets = options?.includeSecrets !== false;
       const encKeys = includeSecrets ? getSecretEncryptionKeys() : null;
-      if (encKeys?.primaryKey) {
+      const shouldFetchSecrets = Boolean(encKeys?.primaryKey);
+      let rawSecrets = undefined;
+      let secretFetchFailed = false;
+
+      if (shouldFetchSecrets && typeof this._redis.mget === 'function') {
         try {
-          const rawSecrets = await this._redis.get(this._secretsKeyFor(guildId));
+          const pair = await this._redis.mget(this._keyFor(guildId), this._secretsKeyFor(guildId));
+          const val = Array.isArray(pair) ? pair[0] : null;
+          rawSecrets = Array.isArray(pair) ? pair[1] : null;
+          if (val) {
+            stored = typeof val === 'string' ? JSON.parse(val) : val;
+            this.cache[guildId] = stored;
+            this._cacheTimestamps.set(guildId, now);
+          }
+        } catch (err) {
+          console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
+          stored = this.cache[guildId] ?? {};
+          secretFetchFailed = true;
+        }
+      } else {
+        try {
+          const val = await this._redis.get(this._keyFor(guildId));
+          if (val) {
+            stored = typeof val === 'string' ? JSON.parse(val) : val;
+            this.cache[guildId] = stored;
+            this._cacheTimestamps.set(guildId, now);
+          }
+        } catch (err) {
+          console.warn(`[ConfigStore] Failed to fetch fresh config for guild ${guildId}: ${err.message}`);
+          stored = this.cache[guildId] ?? {};
+        }
+        if (shouldFetchSecrets) {
+          try {
+            rawSecrets = await this._redis.get(this._secretsKeyFor(guildId));
+          } catch {
+            secretFetchFailed = true;
+          }
+        }
+      }
+
+      if (shouldFetchSecrets && !secretFetchFailed) {
+        try {
           if (rawSecrets) {
-            const decrypted = decryptGuildSecretsWithFallback(rawSecrets, encKeys);
+            const decrypted = decryptGuildSecretsWithFallback(rawSecrets, encKeys, guildId);
             if (decrypted?.secrets && (decrypted.secrets.riotApiKey || decrypted.secrets.tftApiKey)) {
               this._runtimeSecrets.set(guildId, decrypted.secrets);
               if (decrypted.usedFallback) {
@@ -990,6 +1104,9 @@ export class ConfigStore {
                 this._legacyEncryptedGuilds.delete(guildId);
               }
             }
+          } else {
+            this._runtimeSecrets.delete(guildId);
+            this._legacyEncryptedGuilds.delete(guildId);
           }
         } catch { /* non-fatal */ }
       }
@@ -1211,7 +1328,7 @@ export class ConfigStore {
           conflictErr.code = 'CONFIG_VERSION_CONFLICT';
           conflictErr.status = 409;
           conflictErr.currentVersion = currentVersion;
-          conflictErr.serverConfig = current;
+          conflictErr.serverConfig = redactServerConfigSecrets(current);
           throw conflictErr;
         }
       }
@@ -1249,42 +1366,31 @@ export class ConfigStore {
             remConflictErr.status = 409;
             remConflictErr.reminderId = incoming.id;
             remConflictErr.currentVersion = existingVer;
-            remConflictErr.serverConfig = current;
+            remConflictErr.serverConfig = redactServerConfigSecrets(current);
             throw remConflictErr;
           }
         }
       }
       const runtimeCurrent = this._runtimeSecrets.get(guildId) ?? {};
-      const nextRiotKey = resolveSecretPatch(patch.riotApiKey, runtimeCurrent.riotApiKey ?? '');
-      const nextTftKey = resolveSecretPatch(patch.tftApiKey, runtimeCurrent.tftApiKey ?? '');
+      const riotPatchSpecified = patch.riotApiKey !== undefined || patch.clearRiotApiKey === true;
+      const tftPatchSpecified = patch.tftApiKey !== undefined || patch.clearTftApiKey === true;
+      const nextRiotKey = resolveSecretPatch(patch.riotApiKey, runtimeCurrent.riotApiKey ?? '', patch.clearRiotApiKey === true);
+      const nextTftKey = resolveSecretPatch(patch.tftApiKey, runtimeCurrent.tftApiKey ?? '', patch.clearTftApiKey === true);
       const runtimeNext = { ...runtimeCurrent };
-      if (typeof patch.riotApiKey === 'string') {
+      if (riotPatchSpecified) {
         if (nextRiotKey) runtimeNext.riotApiKey = nextRiotKey;
         else delete runtimeNext.riotApiKey;
       }
-      if (typeof patch.tftApiKey === 'string') {
+      if (tftPatchSpecified) {
         if (nextTftKey) runtimeNext.tftApiKey = nextTftKey;
         else delete runtimeNext.tftApiKey;
-      }
-      if (Object.keys(runtimeNext).length) {
-        this._runtimeSecrets.set(guildId, runtimeNext);
-      } else {
-        this._runtimeSecrets.delete(guildId);
       }
       const { primaryKey: encKey } = getSecretEncryptionKeys();
       const shouldPersistSecrets = Boolean(
         encKey &&
         this._redis &&
-        (typeof patch.riotApiKey === 'string' || typeof patch.tftApiKey === 'string' || this._legacyEncryptedGuilds.has(guildId))
+        (riotPatchSpecified || tftPatchSpecified || this._legacyEncryptedGuilds.has(guildId))
       );
-      if (shouldPersistSecrets) {
-        if (Object.keys(runtimeNext).length) {
-          await this._redis.set(this._secretsKeyFor(guildId), encryptGuildSecrets(runtimeNext, encKey)).catch(() => null);
-        } else {
-          await this._redis.del(this._secretsKeyFor(guildId)).catch(() => null);
-        }
-        this._legacyEncryptedGuilds.delete(guildId);
-      }
 
       const patchCommands = patch.commands;
       let nextCoreCmds = patch.core?.commands;
@@ -1523,7 +1629,34 @@ export class ConfigStore {
         configVersion: currentVersion + 1
       };
 
-      await this._commitGuildState(guildId, next);
+      const prevRuntimeHad = this._runtimeSecrets.has(guildId);
+      const prevRuntimeVal = this._runtimeSecrets.get(guildId);
+      const hasAnyRuntimeSecret = Boolean(runtimeNext.riotApiKey || runtimeNext.tftApiKey);
+      if (hasAnyRuntimeSecret) {
+        const cleanRuntime = {};
+        if (runtimeNext.riotApiKey) cleanRuntime.riotApiKey = runtimeNext.riotApiKey;
+        if (runtimeNext.tftApiKey) cleanRuntime.tftApiKey = runtimeNext.tftApiKey;
+        this._runtimeSecrets.set(guildId, cleanRuntime);
+      } else {
+        this._runtimeSecrets.delete(guildId);
+      }
+      try {
+        await this._commitGuildState(guildId, next);
+
+        // Persist secrets strictly after config commit succeeds; never swallow write errors
+        if (shouldPersistSecrets) {
+          if (hasAnyRuntimeSecret) {
+            await this._redis.set(this._secretsKeyFor(guildId), encryptGuildSecrets(runtimeNext, encKey, guildId));
+          } else {
+            await this._redis.del(this._secretsKeyFor(guildId));
+          }
+          this._legacyEncryptedGuilds.delete(guildId);
+        }
+      } catch (persistErr) {
+        if (prevRuntimeHad) this._runtimeSecrets.set(guildId, prevRuntimeVal);
+        else this._runtimeSecrets.delete(guildId);
+        throw persistErr;
+      }
       return this.getGuildConfig(guildId);
     }); // end _withLock
   }

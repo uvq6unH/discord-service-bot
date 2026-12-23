@@ -25,12 +25,14 @@ export function createCsrfProtection() {
       next();
       return;
     }
-    if (req.path.startsWith('/auth/') && req.path !== '/auth/logout') {
+    if (!req.baseUrl && req.path.startsWith('/auth/') && req.path !== '/auth/logout') {
       next();
       return;
     }
 
-    const expected = ensureToken(req);
+    // Passive read only — never call ensureToken() here or unauthenticated POSTs
+    // will allocate 7-day sess:* keys in Redis on every 403 response.
+    const expected = req.session?.csrfToken;
     const provided = req.get('x-csrf-token') ?? req.body?.csrfToken;
     if (!expected || typeof provided !== 'string') {
       res.status(403).json({ error: 'Invalid or missing CSRF token.' });

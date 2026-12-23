@@ -25,40 +25,52 @@ const SAFE_FLAG_KEYS = new Set([
 /**
  * Recursively redact sensitive fields and serialize Error objects safely for structured logs.
  */
-export function redactLogValue(value, depth = 0) {
-  if (value === null || value === undefined || depth > 6) return value;
+export function redactLogValue(value, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
 
-  if (value instanceof Error) {
-    return {
-      name: value.name || 'Error',
-      message: redactLogValue(value.message || String(value), depth + 1),
-      ...(value.code !== undefined ? { code: value.code } : {}),
-      ...(value.status !== undefined ? { status: value.status } : {}),
-    };
+  if (typeof value === 'string') {
+    return value
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+      .replace(/(Bot\s+)[A-Za-z0-9._~+/=-]{10,}/gi, '$1[REDACTED]')
+      .replace(/(Basic\s+)[A-Za-z0-9+/=]{8,}/gi, '$1[REDACTED]')
+      .replace(/RGAPI-[A-Za-z0-9-]+/gi, 'RGAPI-[REDACTED]');
   }
 
-  if (Array.isArray(value)) {
-    return value.slice(0, 50).map((item) => redactLogValue(item, depth + 1));
-  }
+  if (typeof value !== 'object') return value;
+  if (depth > 6) return '[MaxDepth]';
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
 
-  if (typeof value === 'object') {
+  try {
+    if (value instanceof Error) {
+      return {
+        name: value.name || 'Error',
+        message: redactLogValue(value.message || String(value), depth + 1, seen),
+        ...(value.code !== undefined ? { code: value.code } : {}),
+        ...(value.status !== undefined ? { status: value.status } : {}),
+        ...(typeof value.stack === 'string'
+          ? { stack: redactLogValue(value.stack.slice(0, 1500), depth + 1, seen) }
+          : {}),
+      };
+    }
+
+    if (Array.isArray(value)) {
+      return value.slice(0, 50).map((item) => redactLogValue(item, depth + 1, seen));
+    }
+
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       const lower = k.toLowerCase();
       if (!SAFE_FLAG_KEYS.has(lower) && SENSITIVE_KEY_PATTERN.test(k)) {
         out[k] = '[REDACTED]';
       } else {
-        out[k] = redactLogValue(v, depth + 1);
+        out[k] = redactLogValue(v, depth + 1, seen);
       }
     }
     return out;
+  } finally {
+    seen.delete(value);
   }
-
-  if (typeof value === 'string') {
-    return value.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
-  }
-
-  return value;
 }
 
 function resolveLogLevel(explicitLevel) {

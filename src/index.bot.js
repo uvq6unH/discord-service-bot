@@ -66,7 +66,7 @@ const token      = process.env.DISCORD_TOKEN;
 const botPort    = Number(process.env.PORT ?? 10000);
 
 const sharedRedis = createUpstashFromEnv();
-const configStore = new ConfigStore(configPath);
+const configStore = new ConfigStore(configPath, sharedRedis);
 const stateStore  = new StateStore(statePath, { redis: sharedRedis });
 const botClient   = createBot(configStore, stateStore, sharedRedis);
 
@@ -76,9 +76,44 @@ const botClient   = createBot(configStore, stateStore, sharedRedis);
 //
 // /health trả về bot status thực sau khi login xong.
 // Trước khi login: bot: null, guilds: 0 — vẫn trả 200 để Render pass health check.
-const healthServer = http.createServer((req, res) => {
+let isShuttingDown = false;
+
+const healthServer = http.createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405).end();
+    return;
+  }
+  const reqPath = String(req.url || '/');
+  const isHealth = reqPath.startsWith('/health');
+  const isReady = reqPath.startsWith('/ready');
+  if (process.env.NODE_ENV === 'production' && !isHealth && !isReady) {
+    res.writeHead(404).end();
+    return;
+  }
+  if (isReady) {
+    const botReady = Boolean(botClient?.isReady?.() || botClient?.user);
+    let redisStatus = 'disabled';
+    let redisOk = true;
+    if (sharedRedis) {
+      try {
+        if (typeof sharedRedis.ping === 'function') {
+          await sharedRedis.ping();
+        } else {
+          await sharedRedis.get('heartbeat:bot');
+        }
+        redisStatus = 'ok';
+      } catch {
+        redisOk = false;
+        redisStatus = 'error';
+      }
+    }
+    const ready = !isShuttingDown && botReady && redisOk;
+    res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(JSON.stringify({ status: ready ? 'ready' : 'not_ready', botReady, shuttingDown: isShuttingDown, redis: redisStatus }));
     return;
   }
   if (req.method === 'HEAD') {
@@ -97,8 +132,6 @@ const healthServer = http.createServer((req, res) => {
 });
 
 // ── Graceful shutdown ─────────────────────────────────────────────────────────
-let isShuttingDown = false;
-
 async function shutdown(signal) {
   if (isShuttingDown) return;
   isShuttingDown = true;
@@ -124,11 +157,17 @@ async function shutdown(signal) {
   }
 
   try {
-    botClient?.destroy();
+    await botClient?.destroy();
     log.info('shutdown_discord_destroyed');
   } catch (err) {
     log.error('shutdown_discord_error', { error: err });
   }
+  try {
+    await Promise.allSettled([
+      configStore?._saveQueue,
+      stateStore?._saveQueue,
+    ]);
+  } catch { /* non-fatal */ }
   clearTimeout(forceExitTimer);
   process.exit(0);
 }

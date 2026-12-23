@@ -14,8 +14,24 @@
  *    DISCORD_API_BASE_URL = https://<worker-name>.<subdomain>.workers.dev/api/v10
  */
 
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const encoder = new TextEncoder();
+  const ab = encoder.encode(a);
+  const bb = encoder.encode(b);
+  if (ab.byteLength !== bb.byteLength) return false;
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.timingSafeEqual === 'function') {
+    return crypto.subtle.timingSafeEqual(ab, bb);
+  }
+  let diff = 0;
+  for (let i = 0; i < ab.byteLength; i += 1) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env, _ctx) {
     const url = new URL(request.url);
 
     // 1. Health / Diag probe (không proxy, chỉ báo trạng thái worker)
@@ -34,7 +50,7 @@ export default {
     // Bắt buộc PROXY_SECRET phải được cấu hình trong env VÀ request header x-proxy-secret phải khớp.
     const expectedSecret = env?.PROXY_SECRET;
     const providedSecret = request.headers.get('x-proxy-secret');
-    if (!expectedSecret || !providedSecret || providedSecret !== expectedSecret) {
+    if (!expectedSecret || !providedSecret || !timingSafeEqualStr(providedSecret, expectedSecret)) {
       return new Response(JSON.stringify({ error: 'Unauthorized: proxy secret missing or invalid' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
@@ -119,7 +135,7 @@ export default {
       method: request.method,
       headers: newHeaders,
       body: (method === 'GET' || method === 'HEAD') ? undefined : request.body,
-      redirect: 'follow',
+      redirect: 'manual',
     });
 
     return response;

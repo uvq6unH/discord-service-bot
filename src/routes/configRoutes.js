@@ -12,6 +12,7 @@ import {
   parseImageDataUriOrBase64,
   IMG_ID_PATTERN,
 } from '../reminderImageStore.js';
+import { hasDangerousRolePermissions, getDangerousPermissionNames } from '../roleSafety.js';
 
 const ALLOWED_REMINDER_REPEATS = new Set(['none', 'hourly', 'daily', 'weekly', 'monthly']);
 
@@ -318,8 +319,86 @@ export function registerConfigRoutes(app, deps) {
 
     const oldConfig = await configStore.getGuildConfig(req.guildId, { fresh: true }).catch(() => ({}));
 
+    // Privilege escalation guard: reject @everyone, managed, or dangerous-permission roles
+    const referencedRoleIds = new Set();
+    if (typeof body.autoRoleId === 'string' && body.autoRoleId.trim()) {
+      referencedRoleIds.add(body.autoRoleId.trim());
+    }
+    for (const r of Array.isArray(body.selfRoles) ? body.selfRoles : []) {
+      const rid = String(r?.roleId ?? '').trim();
+      if (rid) referencedRoleIds.add(rid);
+    }
+    for (const panel of Array.isArray(body.selfRolePanels) ? body.selfRolePanels : []) {
+      for (const r of Array.isArray(panel?.roles) ? panel.roles : []) {
+        const rid = String(r?.roleId ?? '').trim();
+        if (rid) referencedRoleIds.add(rid);
+      }
+    }
+    for (const r of Array.isArray(body.levelRoleRewards) ? body.levelRoleRewards : []) {
+      const rid = String(r?.roleId ?? '').trim();
+      if (rid) referencedRoleIds.add(rid);
+    }
+    for (const item of Array.isArray(body.shopItems) ? body.shopItems : []) {
+      const rid = String(item?.roleId ?? '').trim();
+      if (rid) referencedRoleIds.add(rid);
+    }
+    if (referencedRoleIds.size > 0) {
+      if (referencedRoleIds.has(req.guildId)) {
+        return res.status(400).json({ error: 'Không thể gán role @everyone cho tính năng tự động cấp role.' });
+      }
+      if (redis) {
+        try {
+          const rawMeta = await redis.get(`guild_cache:${req.guildId}`);
+          const meta = safeJsonParse(rawMeta, null);
+          const rolesById = new Map(
+            (Array.isArray(meta?.roles) ? meta.roles : []).map((role) => [String(role.id), role])
+          );
+          for (const rid of referencedRoleIds) {
+            const cachedRole = rolesById.get(rid);
+            if (!cachedRole) continue;
+            if (cachedRole.managed) {
+              return res.status(400).json({
+                error: `Role "${cachedRole.name || rid}" là role hệ thống/bot (managed) và không thể tự động cấp.`,
+              });
+            }
+            if (cachedRole.permissions !== undefined && hasDangerousRolePermissions(cachedRole.permissions)) {
+              const names = getDangerousPermissionNames(cachedRole.permissions).join(', ');
+              return res.status(400).json({
+                error: `Role "${cachedRole.name || rid}" chứa quyền nguy hiểm (${names}) và không thể dùng cho tự động cấp role.`,
+              });
+            }
+          }
+        } catch { /* non-fatal: runtime bot guards still enforce fail-closed */ }
+      }
+    }
+
     const updateBody = { ...body };
     delete updateBody.expectedConfigVersion;
+    // Prevent clients from injecting arbitrary channelIds into counters or temp-vc fields
+    if (Array.isArray(updateBody.counters)) {
+      const existingChannelByCounterId = new Map(
+        (Array.isArray(oldConfig.counters) ? oldConfig.counters : [])
+          .filter((c) => c && c.id && c.channelId)
+          .map((c) => [c.id, c.channelId])
+      );
+      updateBody.counters = updateBody.counters.map((c) => {
+        if (!c || typeof c !== 'object') return c;
+        const serverChannelId = c.id ? existingChannelByCounterId.get(c.id) : undefined;
+        return { ...c, channelId: serverChannelId ?? null };
+      });
+    }
+    if (updateBody.tempVcMasterChannelId !== undefined) {
+      const trimmed = String(updateBody.tempVcMasterChannelId ?? '').trim();
+      if (trimmed && trimmed !== String(oldConfig.tempVcMasterChannelId ?? '').trim()) {
+        delete updateBody.tempVcMasterChannelId;
+      }
+    }
+    if (updateBody.tempVcControlChannelId !== undefined) {
+      const trimmed = String(updateBody.tempVcControlChannelId ?? '').trim();
+      if (trimmed && trimmed !== String(oldConfig.tempVcControlChannelId ?? '').trim()) {
+        delete updateBody.tempVcControlChannelId;
+      }
+    }
     if (Array.isArray(updateBody.reminders) && Array.isArray(oldConfig.reminders)) {
       const dbTimeMap = new Map(oldConfig.reminders.map((r) => [r.id, r.time]));
       updateBody.reminders = updateBody.reminders.map((r) => {
@@ -374,6 +453,11 @@ export function registerConfigRoutes(app, deps) {
           ...(typeof updateBody.tftApiKey === 'string' && updateBody.tftApiKey ? { tftApiKeyUpdated: true } : {}),
         },
       });
+      await pushEventQueue(redis, {
+        type: 'invalidate_config',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
 
     if (Array.isArray(updateBody.counters) || updateBody.countersEnabled !== undefined) {
@@ -444,6 +528,11 @@ export function registerConfigRoutes(app, deps) {
         action: 'CREATE_REMINDER',
         details: { reminderId: result.reminder.id, channelId: result.reminder.channelId, repeat: result.reminder.repeat },
       });
+      await pushEventQueue(redis, {
+        type: 'invalidate_config',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
     return res.status(201).json({
       reminder: result.reminder,
@@ -511,6 +600,11 @@ export function registerConfigRoutes(app, deps) {
         action: 'UPDATE_REMINDER',
         details: { reminderId, fields: Object.keys(patch), version: result.reminder?.version },
       });
+      await pushEventQueue(redis, {
+        type: 'invalidate_config',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
     return res.json({
       reminder: result.reminder,
@@ -560,6 +654,11 @@ export function registerConfigRoutes(app, deps) {
         action: 'DELETE_REMINDER',
         details: { reminderId },
       });
+      await pushEventQueue(redis, {
+        type: 'invalidate_config',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
     return res.json({
       success: true,

@@ -15,8 +15,13 @@ export const GUILD_LIFECYCLE_KEY = (guildId) => `guild:lifecycle:${guildId}`;
 // Lua Script: Authoritative Redis TIME combined with monotonic sequence counter & client timestamp fencing
 export const SET_GUILD_LIFECYCLE_LUA = `
 -- SCRIPT: SET_GUILD_LIFECYCLE
+if redis.replicate_commands then pcall(redis.replicate_commands) end
 local raw = redis.call('GET', KEYS[1])
-local current = raw and cjson.decode(raw) or nil
+local current = nil
+if raw and raw ~= '' then
+  local ok, parsed = pcall(cjson.decode, raw)
+  if ok and type(parsed) == 'table' then current = parsed end
+end
 local clientTs = tonumber(ARGV[2] or 0)
 
 -- Fetch authoritative Redis server time in ms
@@ -103,6 +108,11 @@ export async function setGuildLifecycle(redis, guildId, botPresent, timestamp = 
     seq: nextSeq,
     reason: String(reason || '')
   });
+  while (_inMemoryGuildLifecycle.size > 5_000) {
+    const firstKey = _inMemoryGuildLifecycle.keys().next().value;
+    if (firstKey === undefined) break;
+    _inMemoryGuildLifecycle.delete(firstKey);
+  }
   return true;
 }
 

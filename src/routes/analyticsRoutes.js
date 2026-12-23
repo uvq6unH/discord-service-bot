@@ -4,6 +4,40 @@
 
 import { safeJsonParse } from '../safeJson.js';
 
+const ANALYTICS_CACHE_MAX_ENTRIES = 500;
+const analyticsCacheByRedis = new WeakMap();
+const analyticsInFlightByRedis = new WeakMap();
+
+function getScopedMap(weakMap, keyObj) {
+  let map = weakMap.get(keyObj);
+  if (!map) {
+    map = new Map();
+    weakMap.set(keyObj, map);
+  }
+  return map;
+}
+
+function resolveAnalyticsCacheTtlMs(range, options = {}) {
+  if (options.cacheTtlMs !== undefined) {
+    return Math.max(0, Number(options.cacheTtlMs) || 0);
+  }
+  if (process.env.ANALYTICS_CACHE_TTL_MS !== undefined) {
+    return Math.max(0, Number(process.env.ANALYTICS_CACHE_TTL_MS) || 0);
+  }
+  if (process.env.NODE_ENV === 'test') {
+    return 0;
+  }
+  return range === '90d' ? 180_000 : 60_000;
+}
+
+function setBoundedCache(map, key, value) {
+  if (map.size >= ANALYTICS_CACHE_MAX_ENTRIES && !map.has(key)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 function unwrapPipelineEntry(entry) {
   if (entry && typeof entry === 'object' && !Array.isArray(entry) && 'result' in entry) {
     return entry.result;
@@ -36,8 +70,38 @@ export function computePercentDelta(current, previous) {
   return Number((((curr - prev) / prev) * 100).toFixed(1));
 }
 
-export async function fetchAnalytics(guildId, range, redis, stateStore) {
+export async function fetchAnalytics(guildId, range, redis, stateStore, options = {}) {
   const days = range === '90d' ? 90 : range === '30d' ? 30 : 7;
+  const cacheTtlMs = resolveAnalyticsCacheTtlMs(range, options);
+  const canCache = Boolean(redis && typeof redis === 'object' && cacheTtlMs > 0);
+  const cacheKey = `${guildId}:${range}`;
+
+  if (canCache) {
+    const cacheMap = getScopedMap(analyticsCacheByRedis, redis);
+    const hit = cacheMap.get(cacheKey);
+    if (hit && Date.now() < hit.expiresAt) {
+      return hit.data;
+    }
+    const inFlightMap = getScopedMap(analyticsInFlightByRedis, redis);
+    if (inFlightMap.has(cacheKey)) {
+      return inFlightMap.get(cacheKey);
+    }
+    const runPromise = fetchAnalyticsUncached(guildId, range, days, redis, stateStore)
+      .then((data) => {
+        setBoundedCache(cacheMap, cacheKey, { data, expiresAt: Date.now() + cacheTtlMs });
+        return data;
+      })
+      .finally(() => {
+        inFlightMap.delete(cacheKey);
+      });
+    inFlightMap.set(cacheKey, runPromise);
+    return runPromise;
+  }
+
+  return fetchAnalyticsUncached(guildId, range, days, redis, stateStore);
+}
+
+async function fetchAnalyticsUncached(guildId, range, days, redis, stateStore) {
   const now = new Date();
 
   const dates = [];

@@ -501,7 +501,33 @@ return cjson.encode({ ok = true, alreadyRefunded = false, applied = true, user =
 
 export const CAD_LUA = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
+const LUA_PRUNE_OPS_HELPER = `
+local function prune_ops(ops, maxKeys)
+    if type(ops) ~= 'table' then return {} end
+    local count = 0
+    local entries = {}
+    for k, v in pairs(ops) do
+        count = count + 1
+        local ts = (type(v) == 'table' and tonumber(v.t)) or 0
+        local isTransfer = (string.sub(tostring(k), 1, 7) == 'tx_out:' or string.sub(tostring(k), 1, 6) == 'tx_in:') and 1 or 0
+        table.insert(entries, { k = k, t = ts, p = isTransfer })
+    end
+    if count <= maxKeys then return ops end
+    -- Evict oldest non-transfer ops first, then oldest transfer ops if still over cap
+    table.sort(entries, function(a, b)
+        if a.p ~= b.p then return a.p < b.p end
+        return a.t < b.t
+    end)
+    local toRemove = count - maxKeys
+    for i = 1, toRemove do
+        ops[entries[i].k] = nil
+    end
+    return ops
+end
+`;
+
 export const DEBIT_LUA = `
+` + LUA_PRUNE_OPS_HELPER + `
 local raw = redis.call('GET', KEYS[1])
 local user = { silver = 0, gold = 0, diamond = 0 }
 if raw and raw ~= '' then
@@ -513,21 +539,46 @@ if raw and raw ~= '' then
 end
 local currency = ARGV[1]
 local debit = tonumber(ARGV[2])
-local current = tonumber(user[currency] or 0)
+local userId = tostring(ARGV[3] or '')
+local opId = tostring(ARGV[4] or '')
+local nowMs = tonumber(ARGV[5]) or 0
 
+if not debit or debit ~= debit or debit <= 0 or debit == math.huge or debit ~= math.floor(debit) then
+    return cjson.encode({ ok = false, error = 'INVALID_AMOUNT', user = user })
+end
+
+local ops = (type(user._ops) == 'table' and user._ops) or {}
+local opKey = (opId ~= '' and ('debit:' .. opId)) or ''
+if opKey ~= '' and ops[opKey] ~= nil then
+    return cjson.encode({ ok = true, alreadyApplied = true, user = user })
+end
+
+local current = tonumber(user[currency] or 0)
 if current < debit then
     return cjson.encode({ ok = false, user = user })
 end
 
 user[currency] = math.max(0, math.floor(current - debit))
-local updated = cjson.encode(user)
-redis.call('SET', KEYS[1], updated)
-redis.call('SADD', KEYS[2], ARGV[3])
+if opKey ~= '' then
+    ops[opKey] = { d = -math.floor(debit), c = currency, t = nowMs }
+    user._ops = prune_ops(ops, 64)
+end
 
-return cjson.encode({ ok = true, user = user })
+local okEnc, updated = pcall(cjson.encode, user)
+if not okEnc then
+    return cjson.encode({ ok = false, error = 'ENCODE_FAILURE' })
+end
+local okWrite, errWrite = pcall(redis.call, 'SET', KEYS[1], updated)
+if not okWrite then
+    return cjson.encode({ ok = false, error = 'WRITE_FAILED', details = tostring(errWrite) })
+end
+pcall(redis.call, 'SADD', KEYS[2], userId)
+
+return cjson.encode({ ok = true, alreadyApplied = false, user = user })
 `;
 
 export const ADJUST_LUA = `
+` + LUA_PRUNE_OPS_HELPER + `
 local raw = redis.call('GET', KEYS[1])
 local user = { silver = 0, gold = 0, diamond = 0 }
 if raw and raw ~= '' then
@@ -539,17 +590,44 @@ if raw and raw ~= '' then
 end
 local currency = ARGV[1]
 local amount = tonumber(ARGV[2])
-local current = tonumber(user[currency] or 0)
+local userId = tostring(ARGV[3] or '')
+local opId = tostring(ARGV[4] or '')
+local nowMs = tonumber(ARGV[5]) or 0
 
+if not amount or amount ~= amount or amount == math.huge or amount == -math.huge then
+    return cjson.encode({ error = 'INVALID_AMOUNT' })
+end
+
+local ops = (type(user._ops) == 'table' and user._ops) or {}
+local opKey = (opId ~= '' and ('adj:' .. opId)) or ''
+if opKey ~= '' and ops[opKey] ~= nil then
+    local okRep, rep = pcall(cjson.encode, user)
+    if okRep then return rep end
+    return nil
+end
+
+local current = tonumber(user[currency] or 0)
 user[currency] = math.max(0, math.floor(current + amount))
-local updated = cjson.encode(user)
-redis.call('SET', KEYS[1], updated)
-redis.call('SADD', KEYS[2], ARGV[3])
+if opKey ~= '' then
+    ops[opKey] = { d = math.floor(amount), c = currency, t = nowMs }
+    user._ops = prune_ops(ops, 64)
+end
+
+local okEnc, updated = pcall(cjson.encode, user)
+if not okEnc then return nil end
+local okWrite = pcall(redis.call, 'SET', KEYS[1], updated)
+if not okWrite then return nil end
+pcall(redis.call, 'SADD', KEYS[2], userId)
 
 return updated
 `;
 
 export const TRANSFER_LUA = `
+` + LUA_PRUNE_OPS_HELPER + `
+if KEYS[1] == KEYS[2] then
+    return cjson.encode({ ok = false, error = 'SELF_TRANSFER' })
+end
+
 local function check_type(key, expected)
     local t = redis.call('TYPE', key)
     local name = (type(t) == 'table' and t.ok) or tostring(t)
@@ -589,7 +667,7 @@ local toId = tostring(ARGV[4] or '')
 local opId = tostring(ARGV[5] or '')
 local nowMs = tonumber(ARGV[6]) or 0
 
-if not amount or amount <= 0 or amount ~= math.floor(amount) then
+if not amount or amount ~= amount or amount <= 0 or amount == math.huge or amount ~= math.floor(amount) then
     return cjson.encode({ ok = false, error = 'INVALID_AMOUNT' })
 end
 
@@ -622,8 +700,8 @@ userTo[currency]   = math.max(0, math.floor(currentTo + amount))
 if opId ~= '' then
     fromOps[outKey] = { d = -math.floor(amount), c = currency, t = nowMs, to = toId }
     toOps[inKey] = { d = math.floor(amount), c = currency, t = nowMs, from = fromId }
-    userFrom._ops = fromOps
-    userTo._ops = toOps
+    userFrom._ops = prune_ops(fromOps, 64)
+    userTo._ops = prune_ops(toOps, 64)
 end
 
 local okFrom, encFrom = pcall(cjson.encode, userFrom)
@@ -658,10 +736,15 @@ if raw and raw ~= '' then
 end
 local currency = ARGV[1]
 local amount = tonumber(ARGV[2])
+if not amount or amount ~= amount or amount < 0 or amount == math.huge then
+    return nil
+end
 user[currency] = math.max(0, math.floor(amount))
-local updated = cjson.encode(user)
-redis.call('SET', KEYS[1], updated)
-redis.call('SADD', KEYS[2], ARGV[3])
+local okEnc, updated = pcall(cjson.encode, user)
+if not okEnc then return nil end
+local okWrite = pcall(redis.call, 'SET', KEYS[1], updated)
+if not okWrite then return nil end
+pcall(redis.call, 'SADD', KEYS[2], ARGV[3])
 return updated
 `;
 
@@ -676,24 +759,102 @@ if raw and raw ~= '' then
     user = parsed
 end
 local todayKey = tonumber(ARGV[1])
-local now = tonumber(ARGV[2])
-local silver = tonumber(ARGV[3]) or 0
-local gold = tonumber(ARGV[4]) or 0
-local diamond = tonumber(ARGV[5]) or 0
+local now = tonumber(ARGV[2]) or 0
+local silver = math.floor(tonumber(ARGV[3]) or 0)
+local gold = math.floor(tonumber(ARGV[4]) or 0)
+local diamond = math.floor(tonumber(ARGV[5]) or 0)
 
-if user.lastDailyDay == todayKey then
+if not todayKey or todayKey ~= todayKey or todayKey == math.huge then
+    return cjson.encode({ claimed = false, error = 'INVALID_DAY_KEY' })
+end
+
+if tonumber(user.lastDailyDay) == todayKey then
     return cjson.encode({ claimed = false, user = user })
 end
 
-user.silver = (user.silver or 0) + silver
-user.gold = (user.gold or 0) + gold
-user.diamond = (user.diamond or 0) + diamond
+user.silver = math.max(0, math.floor((tonumber(user.silver) or 0) + silver))
+user.gold = math.max(0, math.floor((tonumber(user.gold) or 0) + gold))
+user.diamond = math.max(0, math.floor((tonumber(user.diamond) or 0) + diamond))
 user.lastDailyAt = now
 user.lastDailyDay = todayKey
 
-local updated = cjson.encode(user)
-redis.call('SET', KEYS[1], updated)
-redis.call('SADD', KEYS[2], ARGV[6])
+local okEnc, updated = pcall(cjson.encode, user)
+if not okEnc then
+    return cjson.encode({ claimed = false, error = 'ENCODE_FAILURE' })
+end
+local okWrite = pcall(redis.call, 'SET', KEYS[1], updated)
+if not okWrite then
+    return cjson.encode({ claimed = false, error = 'WRITE_FAILED' })
+end
+pcall(redis.call, 'SADD', KEYS[2], ARGV[6])
 
 return cjson.encode({ claimed = true, user = user })
+`;
+
+// Single-slot atomic CAS reconciliation for legacy -> v2 economy key migration.
+// Prevents overwriting concurrent TRANSFER_LUA / DEBIT_LUA / _ops writes on KEYS[1].
+export const RECONCILE_NEW_KEY_LUA = `
+local legacyHash = tostring(ARGV[1] or '')
+local legSilver = tonumber(ARGV[2]) or 0
+local legGold = tonumber(ARGV[3]) or 0
+local legDiamond = tonumber(ARGV[4]) or 0
+local knownHasBaseline = tostring(ARGV[5] or '') == '1'
+local baseSilver = tonumber(ARGV[6]) or 0
+local baseGold = tonumber(ARGV[7]) or 0
+local baseDiamond = tonumber(ARGV[8]) or 0
+local userId = tostring(ARGV[9] or '')
+local fallbackRaw = ARGV[10]
+
+local rawNew = redis.call('GET', KEYS[1])
+if not rawNew or rawNew == '' then
+    if not fallbackRaw or fallbackRaw == '' then
+        return cjson.encode({ ok = false, error = 'MISSING_LEGACY_DATA' })
+    end
+    local okLeg, legObj = pcall(cjson.decode, fallbackRaw)
+    if not okLeg or type(legObj) ~= 'table' then
+        legObj = { silver = legSilver, gold = legGold, diamond = legDiamond }
+    end
+    legObj.silver = tonumber(legObj.silver) or 0
+    legObj.gold = tonumber(legObj.gold) or 0
+    legObj.diamond = tonumber(legObj.diamond) or 0
+    legObj._legacyHash = legacyHash
+    legObj._legacySnapshot = { silver = legSilver, gold = legGold, diamond = legDiamond }
+    local okEnc, encoded = pcall(cjson.encode, legObj)
+    if not okEnc then return cjson.encode({ ok = false, error = 'ENCODE_FAILURE' }) end
+    redis.call('SET', KEYS[1], encoded)
+    pcall(redis.call, 'SADD', KEYS[2], userId)
+    return cjson.encode({ ok = true, initialized = true, deltaSilver = 0, deltaGold = 0, deltaDiamond = 0 })
+end
+
+local okNew, currentNew = pcall(cjson.decode, rawNew)
+if not okNew or type(currentNew) ~= 'table' then
+    return cjson.encode({ ok = false, error = 'CORRUPTED_USER_DATA' })
+end
+
+if currentNew._legacyHash == legacyHash then
+    pcall(redis.call, 'SADD', KEYS[2], userId)
+    return cjson.encode({ ok = true, alreadyReconciled = true, deltaSilver = 0, deltaGold = 0, deltaDiamond = 0 })
+end
+
+local snap = (type(currentNew._legacySnapshot) == 'table' and currentNew._legacySnapshot) or nil
+local effBaseSilver = (knownHasBaseline and baseSilver) or (snap and tonumber(snap.silver)) or tonumber(currentNew.silver) or 0
+local effBaseGold = (knownHasBaseline and baseGold) or (snap and tonumber(snap.gold)) or tonumber(currentNew.gold) or 0
+local effBaseDiamond = (knownHasBaseline and baseDiamond) or (snap and tonumber(snap.diamond)) or tonumber(currentNew.diamond) or 0
+
+local deltaSilver = math.max(0, math.floor(legSilver - effBaseSilver))
+local deltaGold = math.max(0, math.floor(legGold - effBaseGold))
+local deltaDiamond = math.max(0, math.floor(legDiamond - effBaseDiamond))
+
+currentNew.silver = (tonumber(currentNew.silver) or 0) + deltaSilver
+currentNew.gold = (tonumber(currentNew.gold) or 0) + deltaGold
+currentNew.diamond = (tonumber(currentNew.diamond) or 0) + deltaDiamond
+currentNew._legacyHash = legacyHash
+currentNew._legacySnapshot = { silver = legSilver, gold = legGold, diamond = legDiamond }
+
+local okEnc, updated = pcall(cjson.encode, currentNew)
+if not okEnc then return cjson.encode({ ok = false, error = 'ENCODE_FAILURE' }) end
+redis.call('SET', KEYS[1], updated)
+pcall(redis.call, 'SADD', KEYS[2], userId)
+
+return cjson.encode({ ok = true, alreadyReconciled = false, deltaSilver = deltaSilver, deltaGold = deltaGold, deltaDiamond = deltaDiamond })
 `;

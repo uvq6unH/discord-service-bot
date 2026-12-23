@@ -922,7 +922,7 @@ export const gameSessionMethods = {
     }
 
     try {
-      const txKeys = await this._redis.keys('{guild:*}:game_tx:*');
+      const txKeys = await this._scanKeys('{guild:*}:game_tx:*');
       for (const txKey of (txKeys ?? [])) {
         const match = txKey.match(/^(?:\{guild:([^}]+)\}|guild:([^:]+)):game_tx:(.+)$/);
         if (!match) continue;
@@ -982,7 +982,7 @@ export const gameSessionMethods = {
     for (const type of ['blackjack', 'poker']) {
       let keys;
       try {
-        keys = await this._redis.keys(`{guild:*}:game:${type}:*`);
+        keys = await this._scanKeys(`{guild:*}:game:${type}:*`);
       } catch (err) {
         stats.failed++;
         console.warn(`[StateStore] purge: KEYS failed for ${type}:`, err.message);
@@ -1013,7 +1013,7 @@ export const gameSessionMethods = {
 
     if (typeof this._redis.ttl === 'function' && typeof this._redis.expire === 'function') {
       try {
-        const claimKeys = await this._redis.keys('{guild:*}:game_refund:*');
+        const claimKeys = await this._scanKeys('{guild:*}:game_refund:*');
         for (const claimKey of (claimKeys ?? [])) {
           const match = claimKey.match(/^(?:\{guild:([^}]+)\}|guild:([^:]+)):game_refund:([^:]+):([^:]+):(.+)$/);
           if (!match) continue;

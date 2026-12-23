@@ -8,6 +8,28 @@
 const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_RETRIES = 2;
 
+const IDEMPOTENT_READ_COMMANDS = new Set([
+  'GET', 'MGET', 'EXISTS', 'TTL', 'PTTL', 'TYPE', 'KEYS', 'SCAN',
+  'DBSIZE', 'INFO', 'HGET', 'HGETALL', 'SMEMBERS', 'SCARD', 'SISMEMBER',
+  'LRANGE', 'LLEN', 'ZRANGE', 'ZREVRANGE', 'ZSCORE', 'ZCARD', 'PING',
+]);
+
+function isCommandSafeToRetry(body) {
+  if (!Array.isArray(body) || body.length === 0) return false;
+  const cmd = String(body[0] ?? '').toUpperCase();
+  return IDEMPOTENT_READ_COMMANDS.has(cmd);
+}
+
+function resolveRetryBudget(explicitOrOpts, defaultSafe) {
+  if (typeof explicitOrOpts === 'number') return explicitOrOpts;
+  if (explicitOrOpts && typeof explicitOrOpts === 'object') {
+    if (explicitOrOpts.idempotent === false) return 0;
+    if (explicitOrOpts.idempotent === true) return explicitOrOpts.retries ?? MAX_RETRIES;
+    if (typeof explicitOrOpts.retries === 'number') return explicitOrOpts.retries;
+  }
+  return defaultSafe ? MAX_RETRIES : 0;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -52,7 +74,8 @@ export class UpstashClient {
     this.token = token;
   }
 
-  async _request(body, retries = MAX_RETRIES) {
+  async _request(body, retriesOrOpts) {
+    const retries = resolveRetryBudget(retriesOrOpts, isCommandSafeToRetry(body));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -75,7 +98,7 @@ export class UpstashClient {
         const attempt = MAX_RETRIES - retries; // 0-based: 0, 1 (MAX_RETRIES=2 → tối đa 2 lần retry)
         const delay = 200 * Math.pow(2, attempt); // 200ms (attempt=0) → 400ms (attempt=1)
         await sleep(delay);
-        return this._request(body, retries - 1);
+        return this._request(body, Math.max(0, retries - 1));
       }
       throw err;
     } finally {
@@ -83,7 +106,9 @@ export class UpstashClient {
     }
   }
 
-  async pipeline(commands, retries = MAX_RETRIES) {
+  async pipeline(commands, retriesOrOpts) {
+    const allSafe = Array.isArray(commands) && commands.length > 0 && commands.every(isCommandSafeToRetry);
+    const retries = resolveRetryBudget(retriesOrOpts, allSafe);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -108,7 +133,7 @@ export class UpstashClient {
         const attempt = MAX_RETRIES - retries; // 0-based: 0, 1 (MAX_RETRIES=2 → tối đa 2 lần retry)
         const delay = 200 * Math.pow(2, attempt); // 200ms (attempt=0) → 400ms (attempt=1)
         await sleep(delay);
-        return this.pipeline(commands, retries - 1);
+        return this.pipeline(commands, Math.max(0, retries - 1));
       }
       throw err;
     } finally {
@@ -127,9 +152,33 @@ export class UpstashClient {
   ttl(key)                          { return this._request(['TTL', key]); }
   pttl(key)                         { return this._request(['PTTL', key]); }
 
-  /** Trả về mảng key khớp với pattern (dùng scan khi có; Upstash REST hỗ trợ KEYS). */
+  /** Trả về mảng key khớp với pattern (ưu tiên scan() để không block Redis). */
   keys(pattern)                     { return this._request(['KEYS', pattern]); }
+  type(key)                         { return this._request(['TYPE', key]); }
+  scan(cursor = '0', { match, count } = {}) {
+    const args = ['SCAN', String(cursor)];
+    if (match) args.push('MATCH', String(match));
+    if (count) args.push('COUNT', String(count));
+    return this._request(args);
+  }
+  async scanKeys(pattern, { count = 200, maxIterations = 5000 } = {}) {
+    const found = new Set();
+    let cursor = '0';
+    let iterations = 0;
+    do {
+      const res = await this.scan(cursor, { match: pattern, count });
+      iterations += 1;
+      const nextCursor = Array.isArray(res) ? String(res[0] ?? '0') : '0';
+      const batch = Array.isArray(res) && Array.isArray(res[1]) ? res[1] : [];
+      for (const k of batch) {
+        if (k != null) found.add(String(k));
+      }
+      cursor = nextCursor;
+    } while (cursor !== '0' && iterations < maxIterations);
+    return Array.from(found);
+  }
   dbsize()                          { return this._request(['DBSIZE']); }
+  ping()                            { return this._request(['PING']); }
   info(section)                     { return section ? this._request(['INFO', section]) : this._request(['INFO']); }
 
   // ── Hash commands ──────────────────────────────────────────────────────────
@@ -143,8 +192,24 @@ export class UpstashClient {
   // ── Set commands ───────────────────────────────────────────────────────────
 
   smembers(key)                     { return this._request(['SMEMBERS', key]); }
+  scard(key)                        { return this._request(['SCARD', key]); }
+  sismember(key, member)            { return this._request(['SISMEMBER', key, String(member)]); }
   sadd(key, ...members)             { return this._request(['SADD', key, ...members]); }
   srem(key, ...members)             { return this._request(['SREM', key, ...members]); }
+
+  // ── Sorted Set commands ────────────────────────────────────────────────────
+
+  zadd(key, ...args)                { return this._request(['ZADD', key, ...args.map(String)]); }
+  zrange(key, start, stop, withScores = false) {
+    const args = ['ZRANGE', key, String(start), String(stop)];
+    if (withScores) args.push('WITHSCORES');
+    return this._request(args);
+  }
+  zrevrange(key, start, stop, withScores = false) {
+    const args = ['ZREVRANGE', key, String(start), String(stop)];
+    if (withScores) args.push('WITHSCORES');
+    return this._request(args);
+  }
 
   // ── List commands ──────────────────────────────────────────────────────────
 

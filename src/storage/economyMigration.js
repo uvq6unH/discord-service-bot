@@ -120,7 +120,7 @@ export const economyMigrationMethods = {
     const protectedOps = new Set();
 
     if (this._useRedis) {
-      const txKeys = (await this._redis.keys(`{guild:${guildId}}:game_tx:*`)) ?? [];
+      const txKeys = (await this._scanKeys(`{guild:${guildId}}:game_tx:*`)) ?? [];
       for (const txKey of txKeys) {
         const tx = await this._rGet(txKey).catch(() => null);
         if (!tx?.opId) continue;
@@ -132,7 +132,7 @@ export const economyMigrationMethods = {
       }
 
       for (const type of ['blackjack', 'poker']) {
-        const sessKeys = (await this._redis.keys(`{guild:${guildId}}:game:${type}:*`)) ?? [];
+        const sessKeys = (await this._scanKeys(`{guild:${guildId}}:game:${type}:*`)) ?? [];
         for (const sessKey of sessKeys) {
           const match = sessKey.match(/^(?:\{guild:[^}]+\}|guild:[^:]+):game:[^:]+:(.+)$/);
           const msgId = match?.[1];
@@ -351,7 +351,7 @@ export const economyMigrationMethods = {
         return summary;
       }
 
-      const rawKeys = (await this._redis.keys('{guild:*}:economy:*')) ?? [];
+      const rawKeys = (await this._scanKeys('{guild:*}:economy:*')) ?? [];
       const userTargets = [];
       for (const econKey of rawKeys) {
         const m = econKey.match(/^\{guild:([^}]+)\}:economy:(.+)$/);
@@ -496,7 +496,7 @@ export const economyMigrationMethods = {
     }
 
     try {
-      const econKeys = (await this._redis.keys(`{guild:${guildId}}:economy:*`)) ?? [];
+      const econKeys = (await this._scanKeys(`{guild:${guildId}}:economy:*`)) ?? [];
       const memberSet = new Set((await this._redis.smembers(this._k.economyMembers(guildId)).catch(() => [])) ?? []);
       for (const k of econKeys) {
         const m = k.match(/^\{guild:[^}]+\}:economy:(.+)$/);
@@ -560,7 +560,7 @@ export const economyMigrationMethods = {
       return { ok: true, results };
     }
     const guildIds = new Set((await this._listGuildIds().catch(() => [])) ?? []);
-    const econKeys = (await this._redis.keys('{guild:*}:economy:*').catch(() => [])) ?? [];
+    const econKeys = (await this._scanKeys('{guild:*}:economy:*').catch(() => [])) ?? [];
     for (const k of econKeys) {
       const m = k.match(/^\{guild:([^}]+)\}:economy:/);
       if (m?.[1]) guildIds.add(m[1]);
@@ -607,7 +607,7 @@ export const economyMigrationMethods = {
       }
     } else {
       const txPattern = guildId ? `{guild:${guildId}}:game_tx:*` : '{guild:*}:game_tx:*';
-      const txKeys = (await this._redis.keys(txPattern).catch(() => [])) ?? [];
+      const txKeys = (await this._scanKeys(txPattern).catch(() => [])) ?? [];
       for (const txKey of txKeys) {
         const tx = await this._rGet(txKey).catch(() => null);
         if (!tx) continue;
@@ -619,7 +619,7 @@ export const economyMigrationMethods = {
       const guildSet = new Set(guildId ? [guildId] : []);
       for (const type of ['blackjack', 'poker']) {
         const sessPattern = guildId ? `{guild:${guildId}}:game:${type}:*` : `{guild:*}:game:${type}:*`;
-        const sessKeys = (await this._redis.keys(sessPattern).catch(() => [])) ?? [];
+        const sessKeys = (await this._scanKeys(sessPattern).catch(() => [])) ?? [];
         for (const sk of sessKeys) {
           const gm = sk.match(/^(?:\{guild:([^}]+)\}|guild:([^:]+)):game:/);
           if (gm?.[1] || gm?.[2]) guildSet.add(gm[1] || gm[2]);
@@ -642,7 +642,7 @@ export const economyMigrationMethods = {
         for (const op of gProtected) protectedOps.add(op);
       }
 
-      const legacyBlobKeys = (await this._redis.keys(guildId ? `guild:${guildId}` : 'guild:*').catch(() => [])) ?? [];
+      const legacyBlobKeys = (await this._scanKeys(guildId ? `guild:${guildId}` : 'guild:*').catch(() => [])) ?? [];
       for (const lk of legacyBlobKeys) {
         if (/^guild:[^:]+$/.test(lk) && lk !== 'guild:index') pendingLegacyBlobs += 1;
         else if (/^guild:[^:]+:economy:/.test(lk) && !lk.endsWith(':_members')) pendingLegacyUsers += 1;
@@ -694,6 +694,41 @@ export const economyMigrationMethods = {
       let currentLegacy = null;
       try { currentLegacy = JSON.parse(currentLegacyRaw); } catch { currentLegacy = {}; }
 
+      const legacyHash = crypto.createHash('sha256').update(currentLegacyRaw).digest('hex');
+
+      // Prefer single-slot atomic Lua CAS so concurrent TRANSFER_LUA/DEBIT_LUA/_ops writes are never overwritten.
+      if (typeof this._redis.eval === 'function' && this.constructor?.RECONCILE_NEW_KEY_LUA) {
+        const hasBase = Boolean(knownSnapshot && typeof knownSnapshot === 'object');
+        const rawRes = await this._redis.eval(
+          this.constructor.RECONCILE_NEW_KEY_LUA,
+          2,
+          newKey,
+          memberIndexKey,
+          legacyHash,
+          String(currentLegacy.silver ?? 0),
+          String(currentLegacy.gold ?? 0),
+          String(currentLegacy.diamond ?? 0),
+          hasBase ? '1' : '0',
+          String(knownSnapshot?.silver ?? 0),
+          String(knownSnapshot?.gold ?? 0),
+          String(knownSnapshot?.diamond ?? 0),
+          userId,
+          currentLegacyRaw
+        );
+        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+        if (!parsed?.ok) {
+          throw new Error(`RECONCILE_NEW_KEY_LUA failed: ${parsed?.error || 'UNKNOWN'}`);
+        }
+        if ((parsed.deltaSilver ?? 0) > 0 || (parsed.deltaGold ?? 0) > 0 || (parsed.deltaDiamond ?? 0) > 0) {
+          console.warn(`[stateStore] Reconciled unmerged legacy balance for ${userId}: +${parsed.deltaSilver}s, +${parsed.deltaGold}g, +${parsed.deltaDiamond}d`);
+        }
+        const cad = await this._cadDelete(legacyKey, currentLegacyRaw);
+        if (cad === 1) {
+          return;
+        }
+        continue;
+      }
+
       const currentNewRaw = await this._redis.get(newKey);
       let currentNew = null;
       try { currentNew = currentNewRaw ? JSON.parse(currentNewRaw) : null; } catch { currentNew = null; }
@@ -705,7 +740,6 @@ export const economyMigrationMethods = {
         return;
       }
 
-      const legacyHash = crypto.createHash('sha256').update(currentLegacyRaw).digest('hex');
       if (currentNew._legacyHash === legacyHash) {
         const cad = await this._cadDelete(legacyKey, currentLegacyRaw);
         if (cad === 1) {
@@ -764,14 +798,17 @@ export const economyMigrationMethods = {
       let locked = await this._redis.set(lockKey, lockToken, 'EX', 5, 'NX').catch(() => null);
 
       if (locked !== 'OK' && locked !== true && locked !== 1) {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          await new Promise((r) => setTimeout(r, 40));
+        for (const delayMs of [150, 300]) {
+          await new Promise((r) => setTimeout(r, delayMs));
           legacyRaw = await this._redis.get(legacyKey);
           if (legacyRaw == null) return;
+          locked = await this._redis.set(lockKey, lockToken, 'EX', 5, 'NX').catch(() => null);
+          if (locked === 'OK' || locked === true || locked === 1) break;
         }
-        locked = await this._redis.set(lockKey, lockToken, 'EX', 5, 'NX').catch(() => null);
         if (locked !== 'OK' && locked !== true && locked !== 1) {
-          return;
+          const busyErr = new Error(`MIGRATION_IN_PROGRESS for ${userId}`);
+          busyErr.code = 'MIGRATION_IN_PROGRESS';
+          throw busyErr;
         }
       }
 
@@ -816,6 +853,7 @@ export const economyMigrationMethods = {
         await this._redis.eval(releaseLua, 1, lockKey, lockToken).catch(() => null);
       }
     } catch (err) {
+      if (err?.code === 'MIGRATION_IN_PROGRESS') throw err;
       console.warn(`[stateStore] Warning: _ensureEconUserKeyMigrated failed for ${userId}: ${err.message}`);
     }
   },
@@ -840,7 +878,7 @@ export const economyMigrationMethods = {
       return Object.keys(guild.economy?.users ?? {}).length;
     }
     const pattern = `{guild:${guildId}}:economy:*`;
-    const keys = (await this._redis.keys(pattern)) ?? [];
+    const keys = (await this._scanKeys(pattern)) ?? [];
     const memberIndexKey = this._k.economyMembers(guildId);
     let count = 0;
     for (const k of keys) {
