@@ -37,7 +37,6 @@ backups/
 
 # Build / recovery / non-public scripts
 scripts/gen_champ_meta.js
-scripts/staging-redis-integration.mjs
 scripts/window-raw.txt
 scripts/head-bot.js
 scripts/head-bot-utf8.js
@@ -52,7 +51,6 @@ docs/map/
 docs/audit/
 docs/PLAN.md
 docs/SYSTEM_DEBUG.md
-docs/staging-redis-integration.md
 dashboard/domain-map.md
 .claude/
 .grapuco/
