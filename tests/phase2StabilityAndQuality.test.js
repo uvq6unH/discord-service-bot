@@ -1,4 +1,6 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
@@ -54,27 +56,28 @@ describe('Phase 2 Stability & Quality — Direct Production Tests', () => {
   });
 
   it('P2.1: findChampion("Vi") returns Vi instead of Anivia', async () => {
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (url) => {
-      if (String(url).includes('versions.json')) {
-        return new Response(JSON.stringify(['14.24.1']), { status: 200 });
-      }
-      if (String(url).includes('champion.json')) {
-        return new Response(JSON.stringify({
-          data: {
-            Anivia: { id: 'Anivia', key: '34', name: 'Anivia' },
-            Vi: { id: 'Vi', key: '254', name: 'Vi' },
-          },
-        }), { status: 200 });
-      }
-      return new Response('{}', { status: 404 });
+    const mockSummary = JSON.stringify([
+      { id: 34, alias: 'Anivia', name: 'Anivia', roles: ['mage'], squarePortraitPath: '/lol-game-data/assets/v1/champion-icons/34.png' },
+      { id: 254, alias: 'Vi', name: 'Vi', roles: ['fighter'], squarePortraitPath: '/lol-game-data/assets/v1/champion-icons/254.png' },
+    ]);
+    vi.spyOn(https, 'get').mockImplementation((url, _opts, cb) => {
+      const callback = typeof _opts === 'function' ? _opts : cb;
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      req.destroy = () => {};
+      const res = new EventEmitter();
+      const reqTarget = String(url?.path ?? url);
+      const isSummary = reqTarget.includes('champion-summary.json');
+      res.statusCode = isSummary ? 200 : 404;
+      setImmediate(() => {
+        callback(res);
+        res.emit('data', Buffer.from(isSummary ? mockSummary : '{}'));
+        res.emit('end');
+      });
+      return req;
     });
-    try {
-      const champ = await findChampion('Vi');
-      expect(champ?.alias).toBe('Vi');
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    const champ = await findChampion('Vi');
+    expect(champ?.alias).toBe('Vi');
   });
 
   it('P2.1: buildQuizEmbed truncates overly long abilityDescription (> 1024 chars)', () => {

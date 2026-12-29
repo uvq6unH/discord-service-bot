@@ -4,6 +4,7 @@ export default defineConfig({
   envDir: './tests',
   test: {
     environment: 'node',
+    setupFiles: ['./tests/setup/testIsolation.js'],
     coverage: {
       provider: 'v8',
       include: ['src/**/*.js'],
