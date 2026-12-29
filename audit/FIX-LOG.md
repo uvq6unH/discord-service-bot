@@ -11,8 +11,8 @@
 | **H-04** | Tiêm mention (`@everyone`, `@here`, `<@&roleId>`) | **ĐÃ SỬA** | `e2ddee7` |
 | **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | `7044193` |
 | **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | `295d6ed` |
-| **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | **ĐÃ SỬA** | (commit H-02) |
-| **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | CHỜ | — |
+| **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | **ĐÃ SỬA** | `f19a545` |
+| **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | **ĐÃ SỬA** | (commit H-06) |
 | **H-01** | Đo quota Upstash Redis bằng mock & đề xuất giảm (dừng chờ duyệt) | CHỜ | — |
 
 ---
@@ -142,3 +142,36 @@
   1. Mở 3 tab Live Console trên Dashboard cùng 1 tài khoản Bot Admin → cả 3 stream hoạt động; mở tab thứ 4 → nhận lỗi `429 SSE_USER_LIMIT`.
   2. Đóng 1 tab rồi mở lại → kết nối được bình thường.
   3. (Tùy chọn) Mở Live Console rồi đóng tab ngay khi mạng chậm → kiểm tra log không còn poll `/api/system/logs` nền thừa.
+
+---
+
+## H-06 — Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink — **ĐÃ SỬA**
+
+- **Kiểm tra trước khi sửa:**
+  - `src/bot/commands/handlers/music.js`: Vòng `for (const track of playlistTracks) await player.queue.add(track)` không giới hạn số bài mỗi playlist và không giới hạn kích thước queue; không báo cho người dùng.
+  - `src/bot/music/lavalink.js`: Cả 3 lời gọi `fetchImpl` trong `probeLavalinkNode` (`/v4/info`, `ytsearch`, `scsearch`) và lời gọi trong `discoverPublicLavalinkNodes` đều không có `redirect: 'manual'` (mặc định `follow` có thể bỏ qua bước kiểm tra DNS/IP công khai khi gặp `302`).
+- **Test đã thêm:** `tests/fixH06LavalinkAndMusic.test.js` (5 test cases).
+- **Output TRƯỚC khi sửa:** FAIL 5/5:
+  - `MAX_PLAYLIST_TRACKS` và `MAX_QUEUE_TRACKS` là `undefined`.
+  - Playlist `80` bài thêm đủ `80` bài (mong đợi `50`).
+  - Queue `180` + playlist `40` bài thêm đủ `40` bài (mong đợi `20`).
+  - `probeLavalinkNode` truyền `redirect: undefined` (mong đợi `'manual'`).
+  - `discoverPublicLavalinkNodes` truyền `redirect: undefined` (mong đợi `'manual'`).
+- **Thay đổi tối thiểu:**
+  - `src/bot/commands/handlers/music.js`:
+    - Export `MAX_PLAYLIST_TRACKS = 50` và `MAX_QUEUE_TRACKS = 200`.
+    - Kiểm tra `remainingSlots = Math.max(0, MAX_QUEUE_TRACKS - currentQueueSize)`; khi đầy (`<= 0`) từ chối rõ ràng (`Hàng chờ đã đạt giới hạn tối đa 200 bài.`).
+    - Cắt playlist theo `Math.min(totalPlaylistTracks, MAX_PLAYLIST_TRACKS, remainingSlots)`; khi bị cắt, hiển thị rõ tỷ lệ `(added/total)` trên tiêu đề embed và cảnh báo ở footer (ghép cùng cảnh báo fallback SoundCloud nếu có).
+  - `src/bot/music/lavalink.js`:
+    - `probeLavalinkNode`: Thêm `redirect: 'manual'` trên cả 3 `fetchImpl` và từ chối mọi response `3xx`.
+    - Thêm `fetchDirectoryWithSafeRedirects(initialUrl, fetchImpl, dnsLookupImpl, maxHops = 2)` cho `discoverPublicLavalinkNodes`: luôn truyền `redirect: 'manual'`; nếu gặp redirect `3xx` từ URL thư mục node, **chỉ** cho phép tối đa `2` hop `https://` sau khi kiểm tra host bằng `isSafePublicLavalinkHost` và DNS công khai (`resolveAndValidatePublicHost`). Chặn tuyệt đối `http://`, loopback, metadata IP `169.254.169.254`, và vòng lặp redirect; giữ tương thích với mock cũ không có `headers`.
+    - Nhận tùy chọn `dnsLookupImpl` trong `discoverPublicLavalinkNodes` và truyền xuống helper + `probeLavalinkNode`.
+- **Output SAU khi sửa:**
+  - `pnpm check`: PASS (`Syntax check passed for 92 files.`)
+  - `pnpm lint`: PASS (0 warnings)
+  - `pnpm exec vitest run --reporter=dot`: PASS (`59 passed (59)`, `611 passed (611)`, 6.46s)
+- **Rủi ro hồi quy:** Thấp — playlist `<= 50` và queue `< 200` không đổi giao diện/hành vi; URL thư mục node (`ajieblogs`, `pages.dev`) nếu có redirect HTTPS CDN hợp lệ vẫn hoạt động nhờ tối đa 2 hop được kiểm tra DNS.
+- **Việc bạn cần thử tay:**
+  1. Phát 1 playlist YouTube/SoundCloud > 50 bài → xác nhận bot chỉ thêm `50` bài và có thông báo cắt `(50/N bài)`.
+  2. Thử thêm nhạc khi queue đạt `200` bài → bot từ chối với thông báo giới hạn `200` bài.
+  3. Kiểm tra bot tự tìm node Lavalink công khai khi khởi động (nếu dùng chế độ auto-discovery).

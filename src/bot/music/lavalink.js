@@ -298,6 +298,59 @@ export function normalizePublicNodeCandidate(raw) {
 
 // ── Public Node Probing & Discovery ───────────────────────────────────────────
 
+function isRedirectStatus(status) {
+  return status >= 300 && status < 400;
+}
+
+async function fetchDirectoryWithSafeRedirects(initialUrl, fetchImpl, dnsLookupImpl = null, maxHops = 2) {
+  let currentUrl = String(initialUrl);
+  const shouldCheckDns = Boolean(dnsLookupImpl) || fetchImpl === globalThis.fetch;
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const res = await fetchImpl(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(5_000),
+    });
+
+    if (!isRedirectStatus(Number(res?.status))) {
+      return res;
+    }
+
+    if (hop >= maxHops) {
+      throw new Error(`Too many redirects (${maxHops}) fetching directory URL`);
+    }
+
+    const location = res?.headers?.get?.('location');
+    if (!location) {
+      throw new Error(`Redirect (${res?.status}) missing Location header`);
+    }
+
+    let nextUrl;
+    try {
+      nextUrl = new URL(location, currentUrl);
+    } catch {
+      throw new Error('Invalid redirect URL');
+    }
+
+    if (nextUrl.protocol !== 'https:') {
+      throw new Error(`Blocked non-HTTPS directory redirect: ${nextUrl.protocol}`);
+    }
+    if (!isSafePublicLavalinkHost(nextUrl.hostname)) {
+      throw new Error(`Blocked unsafe directory redirect host: ${nextUrl.hostname}`);
+    }
+    if (shouldCheckDns) {
+      const safeDns = await resolveAndValidatePublicHost(nextUrl.hostname, dnsLookupImpl || dns.promises.lookup);
+      if (!safeDns) {
+        throw new Error(`Blocked directory redirect resolving to non-public IP: ${nextUrl.hostname}`);
+      }
+    }
+
+    currentUrl = nextUrl.toString();
+  }
+
+  throw new Error('Exceeded directory redirect limit');
+}
+
 /**
  * Probe a candidate Lavalink v4 node with /v4/info + quick ytsearch / scsearch checks.
  * Never logs node authorization passwords.
@@ -322,9 +375,10 @@ export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch,
   try {
     const infoRes = await fetchImpl(`${base}/v4/info`, {
       headers,
+      redirect: 'manual',
       signal: AbortSignal.timeout(3_500),
     });
-    if (!infoRes?.ok) return null;
+    if (!infoRes?.ok || isRedirectStatus(Number(infoRes?.status))) return null;
 
     const info = await infoRes.json().catch(() => null);
     if (!info || !Array.isArray(info.sourceManagers)) return null;
@@ -336,9 +390,9 @@ export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch,
       try {
         const ytRes = await fetchImpl(
           `${base}/v4/loadtracks?identifier=${encodeURIComponent('ytsearch:lofi')}`,
-          { headers, signal: AbortSignal.timeout(3_500) }
+          { headers, redirect: 'manual', signal: AbortSignal.timeout(3_500) }
         );
-        if (ytRes?.ok) {
+        if (ytRes?.ok && !isRedirectStatus(Number(ytRes?.status))) {
           const yt = await ytRes.json().catch(() => null);
           ytOk = yt?.loadType === 'search' && Array.isArray(yt?.data) && yt.data.length > 0;
         }
@@ -352,9 +406,9 @@ export async function probeLavalinkNode(candidate, fetchImpl = globalThis.fetch,
       try {
         const scRes = await fetchImpl(
           `${base}/v4/loadtracks?identifier=${encodeURIComponent('scsearch:lofi')}`,
-          { headers, signal: AbortSignal.timeout(3_000) }
+          { headers, redirect: 'manual', signal: AbortSignal.timeout(3_000) }
         );
-        if (scRes?.ok) {
+        if (scRes?.ok && !isRedirectStatus(Number(scRes?.status))) {
           const sc = await scRes.json().catch(() => null);
           scOk = sc?.loadType === 'search' && Array.isArray(sc?.data) && sc.data.length > 0;
         }
@@ -396,6 +450,7 @@ export async function discoverPublicLavalinkNodes(options = {}) {
     maxNodes = MAX_PUBLIC_NODES,
     directoryUrls = getDirectoryUrls(),
     fetchImpl = globalThis.fetch,
+    dnsLookupImpl = null,
     excludeEndpoints = new Set(),
     excludeProviders = new Set(),
   } = options;
@@ -404,7 +459,7 @@ export async function discoverPublicLavalinkNodes(options = {}) {
 
   const dirSettled = await Promise.allSettled(
     directoryUrls.map(async (url) => {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(5_000) });
+      const res = await fetchDirectoryWithSafeRedirects(url, fetchImpl, dnsLookupImpl);
       if (!res?.ok) throw new Error(`HTTP ${res?.status ?? '?'}`);
       const json = await res.json();
       if (!Array.isArray(json)) throw new Error('Expected JSON array');
@@ -430,7 +485,7 @@ export async function discoverPublicLavalinkNodes(options = {}) {
   if (candidates.length === 0) return [];
 
   const probeSettled = await Promise.allSettled(
-    candidates.map((cand) => probeLavalinkNode(cand, fetchImpl))
+    candidates.map((cand) => probeLavalinkNode(cand, fetchImpl, dnsLookupImpl))
   );
 
   const bestByProvider = new Map();

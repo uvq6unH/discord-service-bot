@@ -15,6 +15,11 @@ import {
   buildMusicControlRow,
 } from '../../music/lavalink.js';
 
+// ── Limits ────────────────────────────────────────────────────────────────────
+
+export const MAX_PLAYLIST_TRACKS = 50;
+export const MAX_QUEUE_TRACKS = 200;
+
 // ── Embed builder ─────────────────────────────────────────────────────────────
 
 export function buildMusicStatusEmbed(player, targetTrack, title, color, extra = {}) {
@@ -269,17 +274,31 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
         throw new Error('Không tìm thấy bài nhạc nào.');
       }
 
+      const currentQueueSize = Array.isArray(player.queue?.tracks) ? player.queue.tracks.length : 0;
+      const remainingSlots = Math.max(0, MAX_QUEUE_TRACKS - currentQueueSize);
+      if (remainingSlots <= 0) {
+        throw new Error(`Hàng chờ đã đạt giới hạn tối đa ${MAX_QUEUE_TRACKS} bài.`);
+      }
+
       // Add track(s) to queue
       const wasPlaying = player.playing || player.paused;
       let addedCount = 0;
+      let totalPlaylistTracks = 0;
+      let truncationNotice = '';
 
       if (res.loadType === 'playlist') {
         // lavalink-client v2: all tracks (including playlist) are on res.tracks
         const playlistTracks = res.tracks ?? res.playlist?.tracks ?? [];
-        for (const track of playlistTracks) {
+        totalPlaylistTracks = playlistTracks.length;
+        const allowedCount = Math.min(totalPlaylistTracks, MAX_PLAYLIST_TRACKS, remainingSlots);
+        const tracksToAdd = playlistTracks.slice(0, allowedCount);
+        for (const track of tracksToAdd) {
           await player.queue.add(track);
         }
-        addedCount = playlistTracks.length;
+        addedCount = tracksToAdd.length;
+        if (addedCount < totalPlaylistTracks) {
+          truncationNotice = `⚠️ Đã cắt còn ${addedCount}/${totalPlaylistTracks} bài (giới hạn ${MAX_PLAYLIST_TRACKS} bài/playlist, ${MAX_QUEUE_TRACKS} bài/hàng chờ).`;
+        }
       } else {
         await player.queue.add(res.tracks[0]);
         addedCount = 1;
@@ -296,7 +315,9 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       let embedTitle, embedColor;
 
       if (res.loadType === 'playlist') {
-        embedTitle = `✅ Đã thêm playlist (${addedCount} bài)`;
+        embedTitle = addedCount < totalPlaylistTracks
+          ? `✅ Đã thêm playlist (${addedCount}/${totalPlaylistTracks} bài)`
+          : `✅ Đã thêm playlist (${addedCount} bài)`;
         embedColor = 0x57F287;
       } else {
         embedTitle = isNowPlaying ? '🎵 Now Playing' : '✅ Đã thêm vào hàng nhạc';
@@ -311,8 +332,15 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       if (res.loadType === 'playlist') {
         extraOptions.playlistName = res.playlist?.name ?? res.playlistInfo?.name ?? 'Unknown';
       }
+      const footerParts = [];
       if (ytFallback) {
-        extraOptions.footer = '⚠️ YouTube không có kết quả — đã tìm qua SoundCloud';
+        footerParts.push('⚠️ YouTube không có kết quả — đã tìm qua SoundCloud');
+      }
+      if (truncationNotice) {
+        footerParts.push(truncationNotice);
+      }
+      if (footerParts.length > 0) {
+        extraOptions.footer = footerParts.join(' • ');
       }
 
       const embed = buildMusicStatusEmbed(player, firstTrack, embedTitle, embedColor, extraOptions);
