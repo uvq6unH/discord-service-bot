@@ -889,7 +889,9 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
     : (reminder.userId ? [reminder.userId] : []);
   const userMentions = ids.map((id) => `<@${id}>`).join(' ');
 
-  const roleIds = Array.isArray(reminder.roleIds) ? reminder.roleIds : [];
+  const roleIds = (Array.isArray(reminder.roleIds) ? reminder.roleIds : [])
+    .map((id) => String(id || '').trim())
+    .filter((id) => id && id !== String(guild?.id ?? ''));
   const roleMentions = roleIds.map((id) => `<@&${id}>`).join(' ');
 
   const mentions = [userMentions, roleMentions].filter(Boolean).join(' ');
