@@ -702,7 +702,11 @@ export function registerConfigRoutes(app, deps) {
       });
     } catch (err) {
       const code = err?.code || 'UPLOAD_FAILED';
-      const status = code === 'IMAGE_TOO_LARGE' ? 413 : 400;
+      const status = code === 'IMAGE_TOO_LARGE'
+        ? 413
+        : code === 'GLOBAL_IMAGE_QUOTA_EXCEEDED'
+          ? 507
+          : 400;
       return res.status(status).json({ error: err.message || 'Không thể tải ảnh lên.', code });
     }
   });

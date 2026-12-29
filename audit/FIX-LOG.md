@@ -9,8 +9,8 @@
 | ID | Mô tả | Trạng thái | Commit |
 | --- | --- | --- | --- |
 | **H-04** | Tiêm mention (`@everyone`, `@here`, `<@&roleId>`) | **ĐÃ SỬA** | `e2ddee7` |
-| **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | (commit H-05) |
-| **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | CHỜ | — |
+| **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | `7044193` |
+| **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | (commit H-03) |
 | **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | CHỜ | — |
 | **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | CHỜ | — |
 | **H-01** | Đo quota Upstash Redis bằng mock & đề xuất giảm (dừng chờ duyệt) | CHỜ | — |
@@ -79,3 +79,36 @@
   1. Thử `!ecoadd <userId_trần> 500 silver` → xác nhận cộng đúng `500`, không nuốt ID.
   2. Thử `!ecoadd @user 0 silver` và `!ecoadd @user 10000001 silver` → bị từ chối.
   3. Thử `!ecoset @user 0 silver` → vẫn reset về `0` bình thường.
+
+---
+
+## H-03 — Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) — **ĐÃ SỬA**
+
+- **Kiểm tra trước khi sửa:**
+  - `src/reminderImageStore.js` chỉ giới hạn `MAX_GUILD_REMINDER_IMAGES = 20` và `300 KB`/ảnh mỗi guild, không có trần toàn hệ thống.
+  - `src/routes/configRoutes.js` chỉ map `IMAGE_TOO_LARGE` → HTTP `413`, lỗi khác → `400`.
+- **Test đã thêm:** `tests/fixH03ImageGlobalQuota.test.js` (5 test cases).
+- **Output TRƯỚC khi sửa:** FAIL 5/5:
+  - `MAX_GLOBAL_REMINDER_IMAGE_BYTES` và `REMINDER_IMG_GLOBAL_BYTES_KEY` là `undefined`.
+  - Upload vượt trần khi có sẵn ảnh nhiều guild vẫn thành công (không bootstrap, không chặn).
+  - `probe.storedBytes` là `NaN` (không đo kích thước bản ghi lưu trữ).
+  - Xóa ảnh không cập nhật bộ đếm toàn hệ thống.
+  - `POST /api/guilds/:guildId/reminder-images` trả HTTP `201` thay vì `507` khi bộ đếm đã chạm `50 MB`.
+- **Thay đổi tối thiểu:**
+  - `src/reminderImageStore.js`:
+    - Export `MAX_GLOBAL_REMINDER_IMAGE_BYTES = 50 * 1024 * 1024`, `REMINDER_IMG_GLOBAL_BYTES_KEY = 'reminder:img:global_bytes'`, `REMINDER_IMG_GLOBAL_LOCK_KEY = 'lock:reminder_img_global_quota'`.
+    - Đo và lưu `storedBytes` (`Buffer.byteLength(JSON.stringify(record), 'utf8')`) với fallback `estimateRecordBytes(item)` (bù `4/3` base64 + `256` bytes metadata) cho ảnh cũ.
+    - Thứ tự lock cố định để tránh deadlock: global lock (`withRedisLock` hoặc memory promise mutex) → guild lock (`lock:reminder_img_index:${guildId}`).
+    - `readOrBootstrapGlobalBytes`: khi counter thiếu hoặc lỗi, quét `reminder:img_index:*` qua `scanKeys` → `scan` → fallback `[reminderImgIndexKey(currentGuildId)]` (KHÔNG dùng `KEYS *`, KHÔNG gắn TTL hay xóa ảnh cũ), ghi counter không TTL.
+    - Rollback index & payload nếu cập nhật counter thất bại; hỗ trợ tham số tùy chọn `maxGlobalBytes` trong `saveReminderImage` để unit test nhanh (không mở qua HTTP body).
+    - `deleteReminderImage`: chạy trong global lock → guild lock, trừ đúng `removedBytes` (clamp `>= 0`).
+  - `src/routes/configRoutes.js`: Map `GLOBAL_IMAGE_QUOTA_EXCEEDED` → HTTP `507` (giữ `IMAGE_TOO_LARGE` → `413`).
+- **Output SAU khi sửa:**
+  - `pnpm check`: PASS (`Syntax check passed for 92 files.`)
+  - `pnpm lint`: PASS (0 warnings)
+  - `pnpm exec vitest run --reporter=dot`: PASS (`57 passed (57)`, `603 passed (603)`, 5.61s)
+- **Rủi ro hồi quy:** Thấp — không đụng ảnh cũ, không TTL, tương thích mock `makeKvRedis` cũ (chỉ thêm 1 lượt lock + GET/SET counter). Lưu ý: lần upload đầu tiên trên production sau khi deploy sẽ chạy 1 lần bootstrap `SCAN reminder:img_index:*`.
+- **Việc bạn cần thử tay:**
+  1. Upload 1 ảnh nhắc nhở bình thường → kiểm tra Redis key `reminder:img:global_bytes` được tạo và tăng đúng.
+  2. Xóa ảnh đó → kiểm tra `reminder:img:global_bytes` giảm về đúng giá trị cũ.
+  3. (Tùy chọn trên staging) Tạm set `reminder:img:global_bytes` = `52428800` → upload qua Dashboard phải nhận lỗi HTTP `507` và ảnh cũ còn nguyên.
