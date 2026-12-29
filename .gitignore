@@ -35,9 +35,6 @@ Desktop.ini
 *-backup-*
 backups/
 
-# Non-public tests (kept locally, not tracked in public repo)
-tests/
-
 # Build / recovery / non-public scripts
 scripts/gen_champ_meta.js
 scripts/staging-redis-integration.mjs

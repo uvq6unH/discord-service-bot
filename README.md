@@ -14,7 +14,7 @@
 [![Discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
 [![React](https://img.shields.io/badge/React-18%20%2B%20Vite-20232A?logo=react&logoColor=61DAFB)](https://react.dev/)
 [![Redis](https://img.shields.io/badge/Upstash-Redis%20Lua-00E9A3?logo=redis&logoColor=black)](https://upstash.com/)
-[![Tests](https://img.shields.io/badge/Vitest-582%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
+[![Tests](https://img.shields.io/badge/Vitest-640%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 [Live Dashboard](https://discord-dashboard-g3xb.onrender.com) · [Architecture](#-system-architecture) · [Engineering Highlights](#-engineering-highlights) · [Commands](#-command-reference) · [Quick Start](#-quick-start) · [Security](./SECURITY.md) · [Changelog](./CHANGELOG.md)
@@ -104,7 +104,7 @@ flowchart LR
 - **Persistence & Messaging**: Upstash Redis REST API (custom fetch + Lua `EVAL` client), AES-256-GCM crypto
 - **Media & Graphics**: Lavalink Client (`lavalink-client`), Jimp `^1.7.0`
 - **Frontend**: React `18`, React Router `v7`, TanStack Query `v5`, Vite `v7`, Lucide Icons, TypeScript (`checkJs`)
-- **Testing & Tooling**: Vitest (`52` suites / `582` tests + coverage thresholds), ESLint (`0` warnings across `src`, `scripts`, `cloudflare-worker`), GitHub Actions CI (`pnpm audit --prod --audit-level=high`)
+- **Testing & Tooling**: Vitest (`65` suites / `640` tests + coverage thresholds), ESLint (`0` warnings across `src`, `scripts`, `cloudflare-worker`), GitHub Actions CI (`pnpm audit --prod --audit-level=high`)
 
 ---
 
@@ -163,7 +163,7 @@ pnpm check                  # Syntax & environment guard check across all JS/MJS
 pnpm lint                   # ESLint static analysis (--max-warnings=0)
 pnpm -C dashboard typecheck # TypeScript type checking across React SPA
 pnpm build:ui               # Vite production build verification
-pnpm test                   # Vitest unit & integration suite (52 suites, 582 tests)
+pnpm test                   # Vitest unit & integration suite (65 suites, 640 tests)
 pnpm backup:redis           # Non-blocking SCAN Redis snapshot (excludes sess:*/oauth:state:*)
 pnpm restore:redis -- --in backups/<snapshot>.json --dry-run
 ```
