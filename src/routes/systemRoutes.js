@@ -13,6 +13,9 @@ import {
 
 const SNOWFLAKE_RE = /^\d{17,20}$/;
 const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+export const MAX_SSE_STREAMS_GLOBAL = 5;
+export const MAX_SSE_STREAMS_PER_USER = 3;
+export const SSE_LOGS_POLL_INTERVAL_MS = 15_000;
 
 export function registerSystemRoutes(app, deps) {
   const {
@@ -27,6 +30,7 @@ export function registerSystemRoutes(app, deps) {
     isValidHttpUrl,
     safeJsonParse,
     activeSseResponses,
+    activeSseByUser = new Map(),
   } = deps;
 
   let uptimeCache = { keyHash: null, monitors: null, fetchedAt: 0 };
@@ -599,18 +603,46 @@ export function registerSystemRoutes(app, deps) {
   });
 
   app.get('/api/system/logs/stream', auth.requireAuth, auth.requireBotAdmin, readRateLimit, async (req, res) => {
+    const userId = String(req.session?.user?.id ?? req.user?.id ?? '');
+
+    if (activeSseResponses.size >= MAX_SSE_STREAMS_GLOBAL) {
+      return res.status(429).json({
+        error: 'Đã đạt giới hạn kết nối log stream toàn hệ thống.',
+        code: 'SSE_SERVER_LIMIT',
+      });
+    }
+
+    let userSet = activeSseByUser.get(userId);
+    if ((userSet?.size ?? 0) >= MAX_SSE_STREAMS_PER_USER) {
+      return res.status(429).json({
+        error: 'Bạn đã mở tối đa số kết nối log stream cho phép.',
+        code: 'SSE_USER_LIMIT',
+      });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
+    let closed = false;
     let pollTimer = null;
     let sseHeartbeatTimer = null;
     let unsubscribe = () => {};
+
+    if (!userSet) {
+      userSet = new Set();
+      activeSseByUser.set(userId, userSet);
+    }
     activeSseResponses.add(res);
+    userSet.add(res);
 
     const cleanupStream = () => {
+      if (closed) return;
+      closed = true;
       unsubscribe();
+      unsubscribe = () => {};
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
@@ -620,14 +652,35 @@ export function registerSystemRoutes(app, deps) {
         sseHeartbeatTimer = null;
       }
       activeSseResponses.delete(res);
+      const currentUserSet = activeSseByUser.get(userId);
+      if (currentUserSet) {
+        currentUserSet.delete(res);
+        if (currentUserSet.size === 0) {
+          activeSseByUser.delete(userId);
+        }
+      }
     };
+
+    // Register close handlers BEFORE any await to prevent leaked streams/timers on early disconnect
+    req.on('close', cleanupStream);
+    res.on('close', cleanupStream);
 
     try {
       const { getLiveLogs, subscribeLiveLogs } = await import('../bot/logging.js');
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanupStream();
+        return;
+      }
+
       const initialLogs = await getLiveLogs(redis);
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanupStream();
+        return;
+      }
+
       const seenIds = new Set(initialLogs.map((item) => item?.id).filter(Boolean));
       const emitLog = (logItem) => {
-        if (!logItem || res.writableEnded) return;
+        if (!logItem || closed || res.writableEnded || res.destroyed) return;
         if (logItem.id) {
           if (seenIds.has(logItem.id)) return;
           seenIds.add(logItem.id);
@@ -644,29 +697,37 @@ export function registerSystemRoutes(app, deps) {
 
       const sseHeartbeatMs = Math.max(50, Number(app.locals.sseHeartbeatMs) || 25_000);
       sseHeartbeatTimer = setInterval(() => {
-        if (!res.writableEnded) {
-          res.write(': heartbeat\n\n');
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanupStream();
+          return;
         }
+        res.write(': heartbeat\n\n');
       }, sseHeartbeatMs);
       sseHeartbeatTimer.unref?.();
 
       if (redis && typeof redis.lrange === 'function') {
+        const sseLogsPollMs = Math.max(50, Number(app.locals.sseLogsPollMs) || SSE_LOGS_POLL_INTERVAL_MS);
         pollTimer = setInterval(async () => {
-          if (res.writableEnded) return;
+          if (closed || res.writableEnded || res.destroyed) {
+            cleanupStream();
+            return;
+          }
           try {
             const latest = await getLiveLogs(redis);
+            if (closed || res.writableEnded || res.destroyed) {
+              cleanupStream();
+              return;
+            }
             for (let i = latest.length - 1; i >= 0; i--) {
               emitLog(latest[i]);
             }
           } catch { /* non-fatal */ }
-        }, 5000);
+        }, sseLogsPollMs);
         pollTimer.unref?.();
       }
-
-      req.on('close', cleanupStream);
     } catch (err) {
       cleanupStream();
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !res.destroyed) {
         res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
         res.end();
       }

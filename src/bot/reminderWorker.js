@@ -20,6 +20,7 @@ import { resolveEmojiNames } from './emojiMap.js';
 import { withRedisLock } from '../distributedLock.js';
 import { isGuildInaccessible, setGuildLifecycle } from '../guildLifecycle.js';
 import { parseRedisImageRef, getReminderImage, deleteReminderImage } from '../reminderImageStore.js';
+import { sanitizeAllMentions } from '../commandAccess.js';
 
 export function isValidImageUrl(url) {
   if (!url || typeof url !== 'string') return false;
@@ -76,6 +77,13 @@ setInterval(() => {
   }
 }, 15 * 60 * 1000).unref();
 
+export const REMINDER_IDLE_BACKOFF_WINDOW_MS = 10 * 60 * 1000;
+let _idleSkipRemaining = 0;
+
+export function notifyReminderScheduleChanged() {
+  _idleSkipRemaining = 0;
+}
+
 export function _resetWorkerStateForTest() {
   if (_activeWorkerInterval) {
     clearInterval(_activeWorkerInterval);
@@ -83,6 +91,7 @@ export function _resetWorkerStateForTest() {
   }
   _isTickInProgress = false;
   _currentTickPromise = null;
+  _idleSkipRemaining = 0;
   _inFlightSends.clear();
   _dispatchHistory.clear();
   _recentlyFiredInMemory.clear();
@@ -880,12 +889,18 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
     : (reminder.userId ? [reminder.userId] : []);
   const userMentions = ids.map((id) => `<@${id}>`).join(' ');
 
-  const roleIds = Array.isArray(reminder.roleIds) ? reminder.roleIds : [];
+  const roleIds = (Array.isArray(reminder.roleIds) ? reminder.roleIds : [])
+    .map((id) => String(id || '').trim())
+    .filter((id) => id && id !== String(guild?.id ?? ''));
   const roleMentions = roleIds.map((id) => `<@&${id}>`).join(' ');
 
   const mentions = [userMentions, roleMentions].filter(Boolean).join(' ');
-  const resolvedMsg = resolveEmojiNames(reminder.message, guild);
+  const resolvedMsg = sanitizeAllMentions(resolveEmojiNames(reminder.message, guild));
   const finalText = mentions ? `${mentions} ${resolvedMsg}` : resolvedMsg;
+  const hasExplicitMentions = ids.length > 0 || roleIds.length > 0;
+  const allowedMentions = hasExplicitMentions
+    ? { parse: [], users: ids.map(String), roles: roleIds.map(String) }
+    : { parse: [] };
   // Backward-compatible footprint token kept strictly for legacy Oracle message matching (not appended to outgoing text)
   const legacyFootprint = `\u200B[rid:${reminder.id}:${scheduledTimeMs}]\u200B`;
 
@@ -1091,7 +1106,9 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
 
     logReminderEvent('DISPATCH_STARTED', { occurrenceId, reminderId: reminder.id, token: leaseToken });
     
-    let sendPayload = finalText;
+    let sendPayload = hasExplicitMentions
+      ? { content: finalText, allowedMentions }
+      : finalText;
     const cleanImageUrl = typeof reminder.imageUrl === 'string' ? reminder.imageUrl.trim() : '';
     const redisImgId = parseRedisImageRef(cleanImageUrl);
     if (redisImgId) {
@@ -1108,6 +1125,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
             content: finalText,
             embeds: [embed],
             files: [attachment],
+            allowedMentions,
           };
         } else {
           console.warn(`[reminder] Image ref ${cleanImageUrl} missing for ${reminder.id} in guild ${guild.id}; sending text-only.`);
@@ -1123,17 +1141,18 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
       sendPayload = {
         content: finalText,
         embeds: [embed],
+        allowedMentions,
       };
     }
 
     let sendPromise = channel.send(sendPayload);
-    if (typeof sendPayload !== 'string') {
+    if (typeof sendPayload !== 'string' && Array.isArray(sendPayload.embeds) && sendPayload.embeds.length > 0) {
       sendPromise = sendPromise.catch(async (embedErr) => {
         const isPerm = embedErr?.status === 403 || embedErr?.code === 50013 || embedErr?.code === 50001;
         const isBadEmbed = embedErr?.code === 50035;
         if (isPerm || isBadEmbed) {
           console.warn(`[reminder] Embed send failed (${embedErr.message}) for ${reminder.id}. Falling back to plain text send.`);
-          return channel.send(finalText);
+          return channel.send(hasExplicitMentions ? { content: finalText, allowedMentions } : finalText);
         }
         throw embedErr;
       });
@@ -1485,16 +1504,26 @@ export async function reminderTick(discordClient, configStore) {
         if (!Array.isArray(guildIds) || guildIds.length === 0) return;
         const summaries = await configStore.peekGuildReminderConfigs(guildIds);
         const nowMs = Date.now();
+        let hasUpcomingSoon = false;
         const hasAnyDue = Array.isArray(summaries) && summaries.some((cfg) => {
           if (!cfg || cfg.enabled === false || cfg.remindersEnabled === false || cfg.archived) return false;
           const rems = Array.isArray(cfg.reminders) ? cfg.reminders : [];
           return rems.some((r) => {
             if (!r || r.enabled === false) return false;
             const ms = new Date(r.time).getTime();
-            return Number.isFinite(ms) && ms <= nowMs;
+            if (!Number.isFinite(ms)) return false;
+            if (ms <= nowMs) return true;
+            if (ms <= nowMs + REMINDER_IDLE_BACKOFF_WINDOW_MS) {
+              hasUpcomingSoon = true;
+            }
+            return false;
           });
         });
-        if (!hasAnyDue) return;
+        if (!hasAnyDue) {
+          _idleSkipRemaining = hasUpcomingSoon ? 0 : 1;
+          return;
+        }
+        _idleSkipRemaining = 0;
       } catch {
         // Fall through to full locked tick on transient pre-check error
       }
@@ -1563,12 +1592,20 @@ export function startReminderWorker(discordClient, configStore) {
     return _activeWorkerInterval;
   }
 
+  _idleSkipRemaining = 0;
+
   // Execute first tick immediately on startup
   reminderTick(discordClient, configStore).catch(err => console.error('[reminder] Initial tick error:', err.message));
 
-  _activeWorkerInterval = setInterval(() => reminderTick(discordClient, configStore), 60_000);
+  _activeWorkerInterval = setInterval(() => {
+    if (_idleSkipRemaining > 0) {
+      _idleSkipRemaining -= 1;
+      return;
+    }
+    reminderTick(discordClient, configStore);
+  }, 60_000);
   _activeWorkerInterval.unref();
-  console.log('[reminder] Worker started — polling every 60 s');
+  console.log('[reminder] Worker started — polling every 60 s (120 s adaptive idle backoff)');
   return _activeWorkerInterval;
 }
 
@@ -1581,6 +1618,7 @@ export async function stopReminderWorker() {
     _activeWorkerInterval = null;
     console.log('[reminder] Worker stopped.');
   }
+  _idleSkipRemaining = 0;
   if (_currentTickPromise) {
     await _currentTickPromise.catch(() => null);
   }

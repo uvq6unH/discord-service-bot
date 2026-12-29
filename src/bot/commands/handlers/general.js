@@ -1,7 +1,7 @@
 import { PermissionFlagsBits, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { buildServerEmbed, buildUserEmbed, buildAvatarEmbed, resolveMentionedUser } from '../../embeds.js';
 import { renderCommandResponse } from '../../responses.js';
-import { sanitizeAnnouncementText } from '../../../commandAccess.js';
+import { sanitizeAnnouncementText, sanitizeAllMentions } from '../../../commandAccess.js';
 
 /** @returns {Promise<unknown>|undefined} */
 export async function handleGeneral(ctx) {
@@ -13,7 +13,8 @@ export async function handleGeneral(ctx) {
   if (!_general.has(command.type)) return;
 
   if (['custom', 'ping'].includes(command.type)) {
-    return reply(renderCommandResponse(command.response, { client, context, config, args }));
+    const rendered = renderCommandResponse(command.response, { client, context, config, args });
+    return reply(sanitizeAllMentions(rendered));
   }
 
   if (command.type === 'config') {
@@ -105,7 +106,7 @@ export async function handleGeneral(ctx) {
     }
     if (isInteraction) {
       await source.reply({ content: 'Sent.', ephemeral: true });
-      return channel.send(sanitizeAnnouncementText(messageText));
+      return channel.send({ content: sanitizeAllMentions(messageText), allowedMentions: { parse: [] } });
     }
     if (!channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ManageMessages)) {
       return reply('Bot needs Manage Messages permission to remove the original command message.');
@@ -115,7 +116,7 @@ export async function handleGeneral(ctx) {
     } catch {
       return reply('Could not delete the original command message. Check bot permissions and channel overrides.');
     }
-    return channel.send(sanitizeAnnouncementText(messageText));
+    return channel.send({ content: sanitizeAllMentions(messageText), allowedMentions: { parse: [] } });
   }
 
   if (command.type === 'announce') {
@@ -133,10 +134,17 @@ export async function handleGeneral(ctx) {
     if (!announcementChannel?.isTextBased()) {
       return reply(isInteraction ? { content: 'Announcement channel not found or invalid.', ephemeral: true } : 'Announcement channel not found.');
     }
-    const mention = config.announcementMention
-      ? sanitizeAnnouncementText(config.announcementMention) + ' '
+    const rawMention = config.announcementMention
+      ? sanitizeAnnouncementText(config.announcementMention)
       : '';
-    await announcementChannel.send(mention + sanitizeAnnouncementText(messageText));
+    const mention = rawMention ? `${rawMention} ` : '';
+    const allowedRoles = [...rawMention.matchAll(/<@&(\d{17,20})>/g)]
+      .map((m) => m[1])
+      .filter((rid) => rid !== guild.id);
+    await announcementChannel.send({
+      content: mention + sanitizeAllMentions(messageText),
+      allowedMentions: allowedRoles.length > 0 ? { parse: [], roles: allowedRoles } : { parse: [] },
+    });
     return reply(isInteraction
       ? { content: `Announcement sent to <#${config.announcementChannelId}>.`, ephemeral: true }
       : `Announcement sent to <#${config.announcementChannelId}>.`);

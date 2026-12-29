@@ -252,6 +252,20 @@ export async function handleRemind(ctx) {
   if (requestedRole && requestedRole.id === guild.id) {
     return reply(isInteraction ? { content: '❌ Không thể tag `@everyone` làm role nhắc nhở.', ephemeral: true } : '❌ Không thể tag `@everyone`.');
   }
+  const canMentionNonMentionableRole = Boolean(
+    permissions?.has(PermissionFlagsBits.Administrator) ||
+    permissions?.has(PermissionFlagsBits.MentionEveryone)
+  );
+  const resolvedRole = requestedRole
+    ? (typeof requestedRole.mentionable === 'boolean'
+        ? requestedRole
+        : (guild?.roles?.cache?.get?.(requestedRole.id) ?? requestedRole))
+    : null;
+  if (resolvedRole && resolvedRole.mentionable !== true && !canMentionNonMentionableRole) {
+    return reply(isInteraction
+      ? { content: '❌ Role này không cho phép tag công khai và bạn không có quyền `Mention Everyone` để ping role này.', ephemeral: true }
+      : '❌ Bạn không có quyền ping role không cho phép mention.');
+  }
 
   const freshCfg = await configStore.getGuildConfig(guild.id, { fresh: true, includeSecrets: false });
   if (!isAdmin) {

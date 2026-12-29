@@ -7,6 +7,7 @@ import { createMutexPool } from './asyncMutex.js';
 import { withRedisLock } from './distributedLock.js';
 import { parseRedisImageRef, formatRedisImageRef } from './reminderImageStore.js';
 const snowflakePattern = /^\d{17,20}$/;
+export const CONFIG_INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function clone(value) {
   return structuredClone(value);
@@ -2003,7 +2004,7 @@ export class ConfigStore {
   async listGuildIds(options = {}) {
     await this.ready;
     const now = Date.now();
-    const isStale = (now - this._indexFetchedAt) > 5000;
+    const isStale = (now - this._indexFetchedAt) > CONFIG_INDEX_CACHE_TTL_MS;
     if (this._redis && (options?.fresh || isStale || Object.keys(this.cache ?? {}).length === 0)) {
       try {
         const raw = await this._redis.get(this._KEY_INDEX);

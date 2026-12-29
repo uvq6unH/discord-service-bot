@@ -7,6 +7,9 @@ export const REDIS_IMG_PREFIX = 'redis-img:';
 export const MAX_REMINDER_IMAGE_BYTES = 300 * 1024; // 300 KB raw binary max
 export const MAX_REMINDER_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB raw input max
 export const MAX_GUILD_REMINDER_IMAGES = 20;
+export const MAX_GLOBAL_REMINDER_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB global Redis cap
+export const REMINDER_IMG_GLOBAL_BYTES_KEY = 'reminder:img:global_bytes';
+export const REMINDER_IMG_GLOBAL_LOCK_KEY = 'lock:reminder_img_global_quota';
 export const MAX_IMAGE_DIMENSION = 4096;
 export const MAX_IMAGE_PIXELS = 16_000_000;
 export const IMG_ID_PATTERN = /^[a-z0-9_-]{8,40}$/;
@@ -104,6 +107,123 @@ export const MIME_EXT_MAP = Object.freeze({
 // Fallback in-memory storage when Redis is unavailable (file mode / isolated unit tests)
 const memoryImages = new Map();
 const memoryIndexes = new Map();
+let memoryGlobalLockChain = Promise.resolve();
+
+function estimateRecordBytes(item) {
+  const recorded = Number(item?.storedBytes);
+  if (Number.isSafeInteger(recorded) && recorded >= 0) return recorded;
+  const rawSize = Number(item?.size);
+  const safeRaw = Number.isFinite(rawSize) && rawSize > 0 ? Math.ceil(rawSize) : 0;
+  // Base64 expansion (4/3) plus JSON metadata overhead
+  return Math.ceil((safeRaw * 4) / 3) + 256;
+}
+
+function sumIndexBytes(items) {
+  if (!Array.isArray(items)) return 0;
+  let total = 0;
+  for (const item of items) {
+    if (item && IMG_ID_PATTERN.test(String(item.id ?? ''))) {
+      total += estimateRecordBytes(item);
+    }
+  }
+  return total;
+}
+
+async function runWithMemoryGlobalLock(fn) {
+  let release;
+  const next = new Promise((resolve) => {
+    release = resolve;
+  });
+  const prev = memoryGlobalLockChain;
+  memoryGlobalLockChain = next;
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+async function runWithOptionalGlobalLock(redis, fn) {
+  if (redis && typeof redis.eval === 'function' && typeof redis.set === 'function') {
+    return withRedisLock(redis, REMINDER_IMG_GLOBAL_LOCK_KEY, 10, fn, { waitMs: 5000 });
+  }
+  return runWithMemoryGlobalLock(fn);
+}
+
+async function scanAllReminderIndexKeys(redis, currentGuildId) {
+  const keys = new Set();
+  const pattern = 'reminder:img_index:*';
+  if (typeof redis.scanKeys === 'function') {
+    const found = await redis.scanKeys(pattern, { count: 200, maxIterations: 5000 });
+    for (const k of found ?? []) {
+      if (k != null) keys.add(String(k));
+    }
+  } else if (typeof redis.scan === 'function') {
+    let cursor = '0';
+    let iterations = 0;
+    do {
+      const res = await redis.scan(cursor, { match: pattern, count: 200 });
+      iterations += 1;
+      const nextCursor = Array.isArray(res) ? String(res[0] ?? '0') : '0';
+      const batch = Array.isArray(res) && Array.isArray(res[1]) ? res[1] : [];
+      for (const k of batch) {
+        if (k != null) keys.add(String(k));
+      }
+      cursor = nextCursor;
+    } while (cursor !== '0' && iterations < 5000);
+  }
+  if (currentGuildId) {
+    keys.add(reminderImgIndexKey(currentGuildId));
+  }
+  return Array.from(keys);
+}
+
+async function bootstrapGlobalBytes(redis, currentGuildId) {
+  if (!redis) {
+    let total = 0;
+    for (const items of memoryIndexes.values()) {
+      total += sumIndexBytes(items);
+    }
+    return total;
+  }
+
+  const indexKeys = await scanAllReminderIndexKeys(redis, currentGuildId);
+  if (indexKeys.length === 0) {
+    await redis.set(REMINDER_IMG_GLOBAL_BYTES_KEY, '0');
+    return 0;
+  }
+
+  let raws;
+  if (typeof redis.mget === 'function') {
+    raws = await redis.mget(...indexKeys);
+  } else {
+    raws = await Promise.all(indexKeys.map((k) => redis.get(k)));
+  }
+
+  let total = 0;
+  for (const raw of raws ?? []) {
+    const parsed = parseJsonValue(raw, []);
+    total += sumIndexBytes(parsed);
+  }
+
+  await redis.set(REMINDER_IMG_GLOBAL_BYTES_KEY, String(total));
+  return total;
+}
+
+async function readOrBootstrapGlobalBytes(redis, currentGuildId) {
+  if (!redis) {
+    return bootstrapGlobalBytes(null, currentGuildId);
+  }
+  const raw = await redis.get(REMINDER_IMG_GLOBAL_BYTES_KEY);
+  if (raw !== null && raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return bootstrapGlobalBytes(redis, currentGuildId);
+}
 
 export function reminderImgKey(guildId, imgId) {
   return `reminder:img:${guildId}:${imgId}`;
@@ -382,7 +502,11 @@ export async function listReminderImages(redis, guildId) {
     }));
 }
 
-export async function saveReminderImage(redis, guildId, { buffer, name = '', createdBy = '' } = {}) {
+export async function saveReminderImage(
+  redis,
+  guildId,
+  { buffer, name = '', createdBy = '', maxGlobalBytes = MAX_GLOBAL_REMINDER_IMAGE_BYTES } = {}
+) {
   const gid = String(guildId ?? '').trim();
   if (!GUILD_ID_PATTERN.test(gid)) {
     const err = new Error('guildId không hợp lệ.');
@@ -390,11 +514,17 @@ export async function saveReminderImage(redis, guildId, { buffer, name = '', cre
     throw err;
   }
 
+  const effectiveMaxGlobalBytes =
+    Number.isSafeInteger(maxGlobalBytes) && maxGlobalBytes > 0
+      ? maxGlobalBytes
+      : MAX_GLOBAL_REMINDER_IMAGE_BYTES;
+
   const processed = await compressBufferForReminder(buffer);
   const imgId = `ri_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
   const cleanName = sanitizeImageName(name, processed.ext);
   const createdAt = new Date().toISOString();
   const actor = String(createdBy ?? '').slice(0, 32);
+  const dataBase64 = processed.buffer.toString('base64');
 
   const meta = {
     id: imgId,
@@ -406,42 +536,76 @@ export async function saveReminderImage(redis, guildId, { buffer, name = '', cre
     createdBy: actor,
   };
 
-  const fullRecord = {
+  const baseRecord = {
     ...meta,
     guildId: gid,
-    dataBase64: processed.buffer.toString('base64'),
+    dataBase64,
   };
+  const storedBytes = Buffer.byteLength(JSON.stringify(baseRecord), 'utf8');
+  meta.storedBytes = storedBytes;
+  const fullRecord = {
+    ...baseRecord,
+    storedBytes,
+  };
+  const serializedRecord = JSON.stringify(fullRecord);
+  const finalStoredBytes = Buffer.byteLength(serializedRecord, 'utf8');
+  meta.storedBytes = finalStoredBytes;
 
-  return runWithOptionalIndexLock(redis, gid, async () => {
-    const currentIndex = await readIndexRaw(redis, gid);
-    if (currentIndex.length >= MAX_GUILD_REMINDER_IMAGES) {
-      const err = new Error(`Mỗi server chỉ lưu tối đa ${MAX_GUILD_REMINDER_IMAGES} ảnh nhắc nhở. Vui lòng xóa bớt ảnh cũ.`);
-      err.code = 'IMAGE_LIMIT_REACHED';
-      throw err;
-    }
-
-    const key = reminderImgKey(gid, imgId);
-    if (!redis) {
-      memoryImages.set(key, fullRecord);
-    } else {
-      await redis.set(key, JSON.stringify(fullRecord));
-    }
-
-    const nextIndex = [meta, ...currentIndex];
-    try {
-      await writeIndexRaw(redis, gid, nextIndex);
-    } catch (err) {
-      // Best-effort rollback of orphan payload if index update fails
-      if (!redis) {
-        memoryImages.delete(key);
-      } else if (typeof redis.del === 'function') {
-        await redis.del(key).catch(() => {});
+  return runWithOptionalGlobalLock(redis, () =>
+    runWithOptionalIndexLock(redis, gid, async () => {
+      const currentIndex = await readIndexRaw(redis, gid);
+      if (currentIndex.length >= MAX_GUILD_REMINDER_IMAGES) {
+        const err = new Error(`Mỗi server chỉ lưu tối đa ${MAX_GUILD_REMINDER_IMAGES} ảnh nhắc nhở. Vui lòng xóa bớt ảnh cũ.`);
+        err.code = 'IMAGE_LIMIT_REACHED';
+        throw err;
       }
-      throw err;
-    }
 
-    return meta;
-  });
+      const currentGlobalBytes = await readOrBootstrapGlobalBytes(redis, gid);
+      if (currentGlobalBytes + finalStoredBytes > effectiveMaxGlobalBytes) {
+        const err = new Error(
+          `Dung lượng lưu trữ ảnh nhắc nhở toàn hệ thống đã đạt giới hạn (${Math.round(effectiveMaxGlobalBytes / (1024 * 1024))} MB). Vui lòng xóa bớt ảnh cũ.`
+        );
+        err.code = 'GLOBAL_IMAGE_QUOTA_EXCEEDED';
+        throw err;
+      }
+
+      const key = reminderImgKey(gid, imgId);
+      if (!redis) {
+        memoryImages.set(key, fullRecord);
+      } else {
+        await redis.set(key, serializedRecord);
+      }
+
+      const nextIndex = [meta, ...currentIndex];
+      try {
+        await writeIndexRaw(redis, gid, nextIndex);
+      } catch (err) {
+        // Best-effort rollback of orphan payload if index update fails
+        if (!redis) {
+          memoryImages.delete(key);
+        } else if (typeof redis.del === 'function') {
+          await redis.del(key).catch(() => {});
+        }
+        throw err;
+      }
+
+      if (redis) {
+        const nextGlobalBytes = currentGlobalBytes + finalStoredBytes;
+        try {
+          await redis.set(REMINDER_IMG_GLOBAL_BYTES_KEY, String(nextGlobalBytes));
+        } catch (err) {
+          // Best-effort rollback of both index and payload if global counter update fails
+          await writeIndexRaw(redis, gid, currentIndex).catch(() => {});
+          if (typeof redis.del === 'function') {
+            await redis.del(key).catch(() => {});
+          }
+          throw err;
+        }
+      }
+
+      return meta;
+    })
+  );
 }
 
 export async function getReminderImage(redis, guildId, imgId) {
@@ -481,26 +645,44 @@ export async function deleteReminderImage(redis, guildId, imgId) {
     return { ok: false, deleted: false, reason: 'INVALID_ID' };
   }
 
-  return runWithOptionalIndexLock(redis, gid, async () => {
-    const currentIndex = await readIndexRaw(redis, gid);
-    const nextIndex = currentIndex.filter((item) => item && item.id !== iid);
-    const removedFromIndex = nextIndex.length !== currentIndex.length;
+  return runWithOptionalGlobalLock(redis, () =>
+    runWithOptionalIndexLock(redis, gid, async () => {
+      const currentIndex = await readIndexRaw(redis, gid);
+      const removedItems = currentIndex.filter((item) => item && item.id === iid);
+      const nextIndex = currentIndex.filter((item) => item && item.id !== iid);
+      const removedFromIndex = nextIndex.length !== currentIndex.length;
+      const removedBytes = removedItems.reduce((acc, item) => acc + estimateRecordBytes(item), 0);
 
-    const key = reminderImgKey(gid, iid);
-    let removedPayload = false;
-    if (!redis) {
-      removedPayload = memoryImages.delete(key);
-    } else {
-      const delRes = await redis.del(key);
-      removedPayload = Number(delRes) > 0;
-    }
+      const key = reminderImgKey(gid, iid);
+      let removedPayload = false;
+      if (!redis) {
+        removedPayload = memoryImages.delete(key);
+      } else {
+        const delRes = await redis.del(key);
+        removedPayload = Number(delRes) > 0;
+      }
 
-    if (removedFromIndex) {
-      await writeIndexRaw(redis, gid, nextIndex);
-    }
+      if (removedFromIndex) {
+        await writeIndexRaw(redis, gid, nextIndex);
+        if (redis) {
+          const rawCounter = await redis.get(REMINDER_IMG_GLOBAL_BYTES_KEY);
+          if (rawCounter !== null && rawCounter !== undefined && rawCounter !== '') {
+            const parsed = Number(rawCounter);
+            if (Number.isSafeInteger(parsed) && parsed >= 0) {
+              const nextCounter = Math.max(0, parsed - removedBytes);
+              await redis.set(REMINDER_IMG_GLOBAL_BYTES_KEY, String(nextCounter));
+            } else {
+              await bootstrapGlobalBytes(redis, gid);
+            }
+          } else {
+            await bootstrapGlobalBytes(redis, gid);
+          }
+        }
+      }
 
-    return { ok: true, deleted: removedFromIndex || removedPayload };
-  });
+      return { ok: true, deleted: removedFromIndex || removedPayload };
+    })
+  );
 }
 
 export function clearMemoryReminderImages() {

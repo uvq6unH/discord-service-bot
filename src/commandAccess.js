@@ -102,6 +102,12 @@ export function sanitizeAnnouncementText(text) {
     .replace(/@here/gi, '@\u200bhere');
 }
 
+/** Neutralize @everyone, @here, and raw role mentions (<@&roleId>) in untrusted text. */
+export function sanitizeAllMentions(text) {
+  return sanitizeAnnouncementText(text)
+    .replace(/<@&(\d+)>/g, '<@&\u200b$1>');
+}
+
 export function canModerateMember(actorMember, targetMember) {
   if (!targetMember) {
     return { ok: true };

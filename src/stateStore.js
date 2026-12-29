@@ -54,6 +54,8 @@ import {
   GAME_REFUND_CLAIM_TTL_S,
   GAME_TX_STALE_MS,
   ECON_OPS_MAX_KEYS,
+  MAX_ECONOMY_AMOUNT,
+  ALLOWED_CURRENCIES,
   DEFAULT_ECONOMY_USER,
   DEFAULT_LEVELS_USER,
   sanitizePublicBalance,
@@ -86,6 +88,10 @@ function getPreviousDayKey(utcOffsetMinutes = 0) {
   const local = new Date(utc + utcOffsetMinutes * 60000 - 24 * 60 * 60 * 1000);
   return local.toISOString().split('T')[0];
 }
+
+export const DEFAULT_TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
+const TELEMETRY_MAX_BUFFERED_BUCKETS = 200;
+const TELEMETRY_SEEN_EXPIRE_MAX = 5_000;
 
 // ── StateStore ─────────────────────────────────────────────────────────────────
 
@@ -134,6 +140,21 @@ export class StateStore {
 
     this._redis = redis ?? createUpstashFromEnv();
     this._xpCooldownCache = new Map();
+    this._telemetryFlushIntervalMs = opts.telemetryFlushIntervalMs !== undefined
+      ? Math.max(0, Number(opts.telemetryFlushIntervalMs) || 0)
+      : process.env.TELEMETRY_FLUSH_INTERVAL_MS !== undefined
+        ? Math.max(0, Number(process.env.TELEMETRY_FLUSH_INTERVAL_MS) || 0)
+        : process.env.NODE_ENV === 'test'
+          ? 0
+          : DEFAULT_TELEMETRY_FLUSH_INTERVAL_MS;
+    this._telemetryBuffer = {
+      guildDaily: new Map(),
+      globalDaily: new Map(),
+      globalMonthly: new Map(),
+      activeHours: new Map(),
+    };
+    this._telemetrySeenExpireKeys = new Set();
+    this._telemetryFlushTimer = null;
 
     if (this._redis) {
       this._useRedis = true;
@@ -420,6 +441,13 @@ export class StateStore {
   static RECONCILE_NEW_KEY_LUA = RECONCILE_NEW_KEY_LUA;
 
   async adjustBalance(guildId, userId, currency, amount, options = {}) {
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      throw new Error(`Invalid currency: ${currency}`);
+    }
+    const numAmount = Number(amount);
+    if (!Number.isSafeInteger(numAmount) || Math.abs(numAmount) > MAX_ECONOMY_AMOUNT) {
+      throw new Error(`INVALID_AMOUNT: adjustBalance must be a safe integer within ±${MAX_ECONOMY_AMOUNT}`);
+    }
     await this._assertEconomyWriteAllowed();
     if (this._useRedis) {
       await this._registerGuild(guildId);
@@ -483,7 +511,7 @@ export class StateStore {
 
   async tryDebitBalance(guildId, userId, currency, amount, options = {}) {
     const debit = Math.floor(amount);
-    if (!Number.isFinite(debit) || debit <= 0) {
+    if (!ALLOWED_CURRENCIES.has(currency) || !Number.isSafeInteger(debit) || debit <= 0 || debit > MAX_ECONOMY_AMOUNT) {
       return { ok: false, balance: await this.getBalance(guildId, userId) };
     }
     await this._assertEconomyWriteAllowed();
@@ -555,7 +583,10 @@ export class StateStore {
 
   async transferBalance(guildId, fromUserId, toUserId, currency, amount, options = {}) {
     const val = Math.floor(Number(amount));
-    if (!Number.isFinite(val) || val <= 0) {
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      return { ok: false, error: 'INVALID_CURRENCY' };
+    }
+    if (!Number.isSafeInteger(val) || val <= 0 || val > MAX_ECONOMY_AMOUNT) {
       return { ok: false, error: 'INVALID_AMOUNT' };
     }
     if (fromUserId === toUserId) {
@@ -712,10 +743,14 @@ export class StateStore {
   static CLAIM_DAILY_LUA = CLAIM_DAILY_LUA;
 
   async setBalance(guildId, userId, currency, amount) {
-    const val = Math.max(0, Math.floor(Number(amount)));
-    if (!Number.isFinite(val)) {
-      return this.getBalance(guildId, userId);
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      throw new Error(`Invalid currency: ${currency}`);
     }
+    const rawVal = Number(amount);
+    if (!Number.isSafeInteger(rawVal) || rawVal < 0 || rawVal > MAX_ECONOMY_AMOUNT) {
+      throw new Error(`INVALID_AMOUNT: setBalance must be a safe integer between 0 and ${MAX_ECONOMY_AMOUNT}`);
+    }
+    const val = rawVal;
     await this._assertEconomyWriteAllowed();
 
     if (this._useRedis) {
@@ -1520,46 +1555,54 @@ export class StateStore {
 
     if (this._useRedis) {
       try {
-        const DAILY_TTL_S = 95 * 86_400;    // 95 days (> max 90d analytics window)
-        const MONTHLY_TTL_S = 400 * 86_400; // ~13 months
         const dailyKey = `telemetry:guild:${guildId}:daily:${dateStr}`;
         const globalDailyKey = `telemetry:global:daily:${dateStr}`;
         const globalMonthlyKey = `telemetry:global:monthly:${monthStr}`;
         const activeHoursKey = `telemetry:guild:${guildId}:active_hours`;
         const usersKey = `telemetry:guild:${guildId}:users:${dateStr}`;
 
-        const pipeline = [
-          ['HINCRBY', dailyKey, 'commands', 1],
-          ['EXPIRE', dailyKey, DAILY_TTL_S],
-          ['HINCRBY', globalDailyKey, 'commands', 1],
-          ['EXPIRE', globalDailyKey, DAILY_TTL_S],
-          ['INCR', globalMonthlyKey],
-          ['EXPIRE', globalMonthlyKey, MONTHLY_TTL_S],
-          ['HINCRBY', activeHoursKey, hourStr, 1],
-          ['EXPIRE', activeHoursKey, DAILY_TTL_S],
-        ];
-        if (cmd) {
-          pipeline.push(['HINCRBY', dailyKey, `cmd:${cmd}`, 1]);
+        let gBucket = this._telemetryBuffer.guildDaily.get(dailyKey);
+        if (!gBucket) {
+          gBucket = { fields: new Map(), usersKey, users: new Set() };
+          this._telemetryBuffer.guildDaily.set(dailyKey, gBucket);
         }
-        if (isEconomy) {
-          pipeline.push(['HINCRBY', dailyKey, 'economy', 1]);
-        }
-        if (isMod) {
-          pipeline.push(['HINCRBY', dailyKey, 'moderation', 1]);
-        }
-        if (userId) {
-          pipeline.push(['SADD', usersKey, String(userId)]);
-          pipeline.push(['EXPIRE', usersKey, DAILY_TTL_S]);
-        }
-        await this._redis.pipeline(pipeline);
+        gBucket.fields.set('commands', (gBucket.fields.get('commands') || 0) + 1);
+        if (cmd) gBucket.fields.set(`cmd:${cmd}`, (gBucket.fields.get(`cmd:${cmd}`) || 0) + 1);
+        if (isEconomy) gBucket.fields.set('economy', (gBucket.fields.get('economy') || 0) + 1);
+        if (isMod) gBucket.fields.set('moderation', (gBucket.fields.get('moderation') || 0) + 1);
+        if (userId) gBucket.users.add(String(userId));
 
-        import('./bot/logging.js').then(({ pushLiveLog }) => {
-          pushLiveLog(this._redis, {
-            type: 'CMD',
-            message: `Telemetry registered /${cmd || 'command'} (${cat || 'general'})`,
-            metadata: guildId
-          }).catch(() => null);
-        }).catch(() => null);
+        this._telemetryBuffer.globalDaily.set(
+          globalDailyKey,
+          (this._telemetryBuffer.globalDaily.get(globalDailyKey) || 0) + 1
+        );
+        this._telemetryBuffer.globalMonthly.set(
+          globalMonthlyKey,
+          (this._telemetryBuffer.globalMonthly.get(globalMonthlyKey) || 0) + 1
+        );
+
+        let ahBucket = this._telemetryBuffer.activeHours.get(activeHoursKey);
+        if (!ahBucket) {
+          ahBucket = new Map();
+          this._telemetryBuffer.activeHours.set(activeHoursKey, ahBucket);
+        }
+        ahBucket.set(hourStr, (ahBucket.get(hourStr) || 0) + 1);
+
+        const bucketCount =
+          this._telemetryBuffer.guildDaily.size +
+          this._telemetryBuffer.globalDaily.size +
+          this._telemetryBuffer.globalMonthly.size +
+          this._telemetryBuffer.activeHours.size;
+
+        if (this._telemetryFlushIntervalMs === 0 || bucketCount >= TELEMETRY_MAX_BUFFERED_BUCKETS) {
+          await this.flushTelemetry();
+        } else if (!this._telemetryFlushTimer) {
+          this._telemetryFlushTimer = setTimeout(() => {
+            this._telemetryFlushTimer = null;
+            this.flushTelemetry().catch(() => null);
+          }, this._telemetryFlushIntervalMs);
+          this._telemetryFlushTimer.unref?.();
+        }
       } catch {
         /* non-fatal telemetry error */
       }
@@ -1587,6 +1630,94 @@ export class StateStore {
         await this._save();
       } catch { /* non-fatal */ }
     }
+  }
+
+  async flushTelemetry() {
+    if (!this._useRedis) return 0;
+    const buf = this._telemetryBuffer;
+    if (
+      buf.guildDaily.size === 0 &&
+      buf.globalDaily.size === 0 &&
+      buf.globalMonthly.size === 0 &&
+      buf.activeHours.size === 0
+    ) {
+      return 0;
+    }
+
+    // Snapshot and reset buffer BEFORE awaiting Redis
+    this._telemetryBuffer = {
+      guildDaily: new Map(),
+      globalDaily: new Map(),
+      globalMonthly: new Map(),
+      activeHours: new Map(),
+    };
+
+    const DAILY_TTL_S = 95 * 86_400;    // 95 days (> max 90d analytics window)
+    const MONTHLY_TTL_S = 400 * 86_400; // ~13 months
+    const pipeline = [];
+    const newExpireKeys = [];
+
+    const maybeAddExpire = (key, ttlSeconds) => {
+      if (!this._telemetrySeenExpireKeys.has(key)) {
+        pipeline.push(['EXPIRE', key, ttlSeconds]);
+        newExpireKeys.push(key);
+      }
+    };
+
+    for (const [dailyKey, gBucket] of buf.guildDaily) {
+      for (const [field, count] of gBucket.fields) {
+        pipeline.push(['HINCRBY', dailyKey, field, count]);
+      }
+      maybeAddExpire(dailyKey, DAILY_TTL_S);
+      if (gBucket.users.size > 0) {
+        for (const uid of gBucket.users) {
+          pipeline.push(['SADD', gBucket.usersKey, uid]);
+        }
+        maybeAddExpire(gBucket.usersKey, DAILY_TTL_S);
+      }
+    }
+
+    for (const [globalDailyKey, count] of buf.globalDaily) {
+      pipeline.push(['HINCRBY', globalDailyKey, 'commands', count]);
+      maybeAddExpire(globalDailyKey, DAILY_TTL_S);
+    }
+
+    for (const [globalMonthlyKey, count] of buf.globalMonthly) {
+      pipeline.push(['INCRBY', globalMonthlyKey, count]);
+      maybeAddExpire(globalMonthlyKey, MONTHLY_TTL_S);
+    }
+
+    for (const [activeHoursKey, ahBucket] of buf.activeHours) {
+      for (const [hourStr, count] of ahBucket) {
+        pipeline.push(['HINCRBY', activeHoursKey, hourStr, count]);
+      }
+      maybeAddExpire(activeHoursKey, DAILY_TTL_S);
+    }
+
+    if (pipeline.length === 0) return 0;
+
+    try {
+      await this._redis.pipeline(pipeline);
+      for (const key of newExpireKeys) {
+        if (this._telemetrySeenExpireKeys.size >= TELEMETRY_SEEN_EXPIRE_MAX) {
+          const oldest = this._telemetrySeenExpireKeys.values().next().value;
+          if (oldest !== undefined) this._telemetrySeenExpireKeys.delete(oldest);
+        }
+        this._telemetrySeenExpireKeys.add(key);
+      }
+      return pipeline.length;
+    } catch {
+      /* non-fatal telemetry flush error */
+      return 0;
+    }
+  }
+
+  async stopTelemetryFlusher() {
+    if (this._telemetryFlushTimer) {
+      clearTimeout(this._telemetryFlushTimer);
+      this._telemetryFlushTimer = null;
+    }
+    return this.flushTelemetry();
   }
 
   // ── Music Queue Persistence (TTL 2h) ─────────────────────────────────────────

@@ -1,9 +1,11 @@
+import { existsSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   envDir: './tests',
   test: {
     environment: 'node',
+    setupFiles: existsSync('./tests/setup/testIsolation.js') ? ['./tests/setup/testIsolation.js'] : [],
     coverage: {
       provider: 'v8',
       include: ['src/**/*.js'],

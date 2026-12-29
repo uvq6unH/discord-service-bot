@@ -173,6 +173,7 @@ export function createBot(configStore, stateStore, redis = null) {
       Partials.Reaction,
       Partials.User
     ],
+    allowedMentions: { parse: [] },
     rest: { ...(restOptions || {}), rejectOnRateLimit },
   });
   if (restOptions) {
@@ -194,6 +195,7 @@ export function createBot(configStore, stateStore, redis = null) {
   const cleanupCallbacks = new Set();
   cleanupCallbacks.add(() => commandCooldowns.destroy?.());
   cleanupCallbacks.add(() => stopLavalinkAutoDiscovery());
+  cleanupCallbacks.add(() => stateStore.stopTelemetryFlusher?.());
   let isBotShuttingDown = false;
 
   client.stopBackgroundWorkers = async () => {

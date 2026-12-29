@@ -11,6 +11,9 @@ import { ChannelType } from 'discord.js';
 import { applyBotProfileUpdate } from './botProfile.js';
 import { isBotOwnedChannel, unmarkBotOwnedChannel } from '../roleSafety.js';
 
+export const EVENT_QUEUE_SLOW_POLL_MS = 60_000;
+export const EVENT_QUEUE_FAST_POLL_MS = 2_000;
+
 export function startEventQueueWorker(client, configStore, redis, deps = {}) {
   if (!redis) return null;
 
@@ -31,6 +34,9 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
 
     if (guildId && typeof configStore?.invalidate === 'function') {
       configStore.invalidate(guildId);
+      import('./reminderWorker.js')
+        .then((m) => m.notifyReminderScheduleChanged?.())
+        .catch(() => null);
     }
 
     if (type === 'sync_commands') {
@@ -278,8 +284,8 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
     }
   };
 
-  const SLOW_POLL_MS = 15_000;
-  const FAST_POLL_MS = 2_000;
+  const SLOW_POLL_MS = EVENT_QUEUE_SLOW_POLL_MS;
+  const FAST_POLL_MS = EVENT_QUEUE_FAST_POLL_MS;
   let lastActiveAt = 0;
 
   const loop = async () => {

@@ -12,8 +12,8 @@ const GUILD_CACHE_MEMBERS_META_KEY  = (id) => `guild_cache:${id}:members:meta`;
 const GUILD_CACHE_MEMBERS_CHUNK_KEY = (id, idx) => `guild_cache:${id}:members:p:${idx}`;
 
 export const GUILD_CACHE_MEMBER_CHUNK_SIZE = 500;
-export const GUILD_CACHE_TTL_S             = 2700;
-export const GUILD_CACHE_REFRESH_MS        = 30 * 60_000;
+export const GUILD_CACHE_TTL_S             = 5 * 3600;
+export const GUILD_CACHE_REFRESH_MS        = 4 * 60 * 60_000;
 
 export const REDIS_PENDING_RECONCILE_KEY = 'cache:pending_reconcile_guilds';
 export const pendingReconcileGuilds = new Set();
