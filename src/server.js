@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createAuthRouter } from './auth.js';
 import { createCsrfProtection } from './csrf.js';
 import { createGuildService } from './guildService.js';
+import { buildBotInviteUrl } from './utils/inviteUrl.js';
 import { GUILD_LIFECYCLE_KEY, getGuildLifecycle } from './guildLifecycle.js';
 import { safeJsonParse } from './safeJson.js';
 import { createLogger } from './logger.js';
@@ -318,14 +319,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     if (guildId && !snowflakePattern.test(guildId)) {
       return res.status(400).json({ error: 'guildId must be a Discord snowflake' });
     }
-    const params = new URLSearchParams({
-      client_id: clientId,
-      permissions: '8', // Administrator — có thể giới hạn hơn nếu cần
-      integration_type: '0',
-      scope: 'bot applications.commands',
-    });
-    if (guildId) params.set('guild_id', guildId);
-    res.json({ url: `https://discord.com/oauth2/authorize?${params}` });
+    const url = buildBotInviteUrl({ clientId, guildId });
+    res.json({ url });
   });
 
   app.get('/health', (_req, res) => {
@@ -557,8 +552,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
       const isConfigured = configuredSet.has(id);
       const isArchived = isConfigured ? Boolean(archivedMap.get(id)) : false;
 
-      const inviteUrl = !isBotPresent && clientId
-        ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&integration_type=0&scope=bot%20applications.commands&guild_id=${id}`
+      const inviteUrl = !isBotPresent
+        ? buildBotInviteUrl({ clientId, guildId: id })
         : null;
 
       guildsById.set(id, {
@@ -585,8 +580,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
             presence = lifecycle.botPresent ? 'present' : (lifecycle.reason === 'kicked' ? 'absent' : 'unknown');
           }
           const config = await configStore.getGuildConfig(guildId).catch(() => null);
-          const inviteUrl = !isBotPresent && clientId
-            ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&integration_type=0&scope=bot%20applications.commands&guild_id=${guildId}`
+          const inviteUrl = !isBotPresent
+            ? buildBotInviteUrl({ clientId, guildId })
             : null;
           guildsById.set(guildId, {
             id: guildId,
@@ -631,8 +626,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
           presence = lifecycle.botPresent ? 'present' : (lifecycle.reason === 'kicked' ? 'absent' : 'unknown');
         }
         const config = await configStore.getGuildConfig(id).catch(() => null);
-        const inviteUrl = !isBotPresent && clientId
-          ? `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&integration_type=0&scope=bot%20applications.commands&guild_id=${id}`
+        const inviteUrl = !isBotPresent
+          ? buildBotInviteUrl({ clientId, guildId: id })
           : null;
         return {
           id,

@@ -29,6 +29,7 @@
 
 - **Zero shared filesystem dependency**: Designed for ephemeral PaaS environments (Render, Docker, Fly.io) using granular Redis keys and in-memory read-through caches.
 - **End-to-end financial & config correctness**: Atomic Redis Lua transfers, idempotent game settlement recovery, lease-fenced workers, and Optimistic Concurrency Control (OCC).
+- **Least-privilege invite permissions**: Bot invite URLs request only the 17 required Discord permissions (no `Administrator` / `permissions=8`). Servers that previously invited the bot keep their existing permissions until updated or re-invited manually. Note: `/remind` pinging a **non-mentionable** role requires granting the bot `MentionEveryone` (or making the role mentionable).
 
 ---
 

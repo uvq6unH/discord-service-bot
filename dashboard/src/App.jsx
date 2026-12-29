@@ -235,11 +235,15 @@ export default function App() {
       refreshingGuilds={refreshingGuilds}
       onInviteRequest={(guild) => {
         api.inviteUrl(guild.id).then(({ url }) => {
-          window.open(url, '_blank', 'noopener,noreferrer');
+          if (url) {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
         }).catch(() => {
-          const clientId = window.__BOT_CLIENT_ID__ ?? '';
-          const url = `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot%20applications.commands&permissions=8&guild_id=${guild.id}`;
-          window.open(url, '_blank', 'noopener,noreferrer');
+          if (guild?.inviteUrl) {
+            window.open(guild.inviteUrl, '_blank', 'noopener,noreferrer');
+          } else {
+            console.error('[invite] Failed to retrieve bot invite URL from server.');
+          }
         });
       }}
       saveConfig={saveConfig}
