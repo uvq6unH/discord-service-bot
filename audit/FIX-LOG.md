@@ -12,8 +12,8 @@
 | **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | `7044193` |
 | **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | `295d6ed` |
 | **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | **ĐÃ SỬA** | `f19a545` |
-| **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | **ĐÃ SỬA** | (commit H-06) |
-| **H-01** | Đo quota Upstash Redis bằng mock & đề xuất giảm (dừng chờ duyệt) | CHỜ | — |
+| **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | **ĐÃ SỬA** | `cf47da3` |
+| **H-01** | Đo quota Upstash Redis bằng mock & đề xuất giảm (dừng chờ duyệt) | **CHỜ DUYỆT** | (test H-01) |
 
 ---
 
@@ -175,3 +175,77 @@
   1. Phát 1 playlist YouTube/SoundCloud > 50 bài → xác nhận bot chỉ thêm `50` bài và có thông báo cắt `(50/N bài)`.
   2. Thử thêm nhạc khi queue đạt `200` bài → bot từ chối với thông báo giới hạn `200` bài.
   3. Kiểm tra bot tự tìm node Lavalink công khai khi khởi động (nếu dùng chế độ auto-discovery).
+
+---
+
+## H-01 — Đo quota Upstash Redis bằng mock & đề xuất giảm — **CHỜ DUYỆT**
+
+- **Chưa sửa code production.** Chỉ thêm bài đo mock `tests/fixH01QuotaMeasurement.test.js` đếm từng lệnh Redis **kể cả từng lệnh con bên trong `pipeline([...])`**.
+- **Chu kỳ thực tế xác nhận từ source code:**
+  - `eventQueueWorker` idle poll (`src/bot/eventQueueWorker.js:280`): `15s` (`172,800` lần/30 ngày).
+  - `reminderWorker` `reminderTick` (`src/bot/reminderWorker.js:1578`): `60s` (`43,200` lần/30 ngày).
+  - Bot `heartbeat` (`src/bot.js:978`) & Dashboard `heartbeat` (`src/server.js:780`): `300s` (`8,640` lần/30 ngày).
+  - `countersEngine` (`src/bot/services/countersEngine.js:750`) & `writeGuildCache` (`src/bot/guildCache.js:16`): `30m` (`1,440` lần/30 ngày/guild).
+  - `gameRecovery` (`src/bot.js:353`): `15m` (`2,880` lần/30 ngày).
+  - `economyGC` (`src/bot.js:111`): `60m` (`720` lần/30 ngày).
+  - SSE `getLiveLogs` poll (`src/routes/systemRoutes.js`): `5s` (`720` lần/giờ/tab mở).
+
+### Số đo thực tế bằng mock (`tests/fixH01QuotaMeasurement.test.js`)
+
+| Thao tác | Số lệnh đo được | Chi tiết lệnh |
+| --- | ---: | --- |
+| `eventQueueWorker` idle poll (15s) | **1** | `LPOP`×1 |
+| `reminderTick` (0 due, 10 guilds, 60s) | **2** | `GET`×1 (`config:_index`, TTL 5s), `MGET`×1 |
+| `reminderTick` (0 due, 100 guilds, 60s) | **2** | `GET`×1 (`config:_index`, TTL 5s), `MGET`×1 |
+| Bot `heartbeat` (300s) | **3** | `SET`×2, `MGET`×1 |
+| Dashboard `heartbeat` (300s) | **1** | `SET`×1 |
+| `countersEngine` (1 counter, unchanged, 30m) | **1** | `GET`×1 (cooldown); thực tế +1 `GET` config (`fresh: true`) = ~2 |
+| `gameRecovery` (`purgeStaleGameSessions`, rỗng, 15m) | **3** | `SCAN`×3 |
+| `economyGC` (`runEconomyOpsGarbageCollection`, rỗng, 60m) | **1** | `SCAN`×1 |
+| `writeGuildCache` (100 members, 30m) | **7** | `SET`×3, `SREM`×1, `GET`×1, `DEL`×1, `INCR`×1 |
+| `writeGuildCache` (1,000 members, 2 chunks, 30m) | **8** | `SET`×4, `SREM`×1, `GET`×1, `DEL`×1, `INCR`×1 |
+| `recordTelemetryEvent` (gồm `pushLiveLog` async) | **15** | `HINCRBY`×5, `EXPIRE`×6, `INCR`×1, `SADD`×1, `LPUSH`×1, `LTRIM`×1 |
+| `pushLiveLog` standalone | **3** | `LPUSH`×1, `LTRIM`×1, `EXPIRE`×1 |
+| `adjustBalance` | **5** | `GET`×3, `SADD`×1, `EVAL`×1 |
+| `transferBalance` | **7** | `GET`×5, `SADD`×1, `EVAL`×1 |
+| `fetchAnalytics` (`7d`) | **29** | `HGETALL`×15, `SCARD`×14 |
+| `fetchAnalytics` (`90d`) | **361** | `HGETALL`×181, `SCARD`×180 |
+| `getLiveLogs` (SSE poll, 5s) | **1** | `LRANGE`×1 |
+
+### Bảng quota 30 ngày tính từ số đo (so với Upstash Free Tier: **500,000 lệnh/tháng**)
+
+**Giả định Baseline:** `10 guilds`, `<50 users/ngày` (`150` lệnh Discord/ngày = `4,500`/tháng, 30% là economy), `2` lượt xem Dashboard Analytics `7d`/ngày (`60`/tháng), `30 phút`/ngày mở Live Console SSE (`15h`/tháng), `100` members/guild.
+**Giả định 10×:** `100 guilds`, `500 users/ngày` (`1,500` lệnh Discord/ngày = `45,000`/tháng, 30% là economy), `250` lượt `7d` + `50` lượt `90d`/tháng, `2 giờ`/ngày SSE (`60h`/tháng), `1,000` members/guild.
+
+| Nguồn | Baseline (lệnh/30 ngày) | 10× (lệnh/30 ngày) |
+| --- | ---: | ---: |
+| `eventQueueWorker` (idle 15s) | 172,800 | 172,800 |
+| `reminderWorker` (`reminderTick`, 60s, 0 due) | 86,400 | 86,400 |
+| Bot `heartbeat` (300s) | 25,920 | 25,920 |
+| Dashboard `heartbeat` (300s) | 8,640 | 8,640 |
+| `countersEngine` (30m, 1 counter/guild; *+1 GET config*) | 14,400 *(~28,800)* | 144,000 *(~288,000)* |
+| `gameRecovery` (15m, rỗng) | 8,640 | 8,640 |
+| `economyGC` (60m, rỗng) | 720 | 720 |
+| `writeGuildCache` (30m) | 100,800 | 1,152,000 |
+| `recordTelemetryEvent` (gồm `pushLiveLog`) | 67,500 | 675,000 |
+| `adjustBalance` / `transferBalance` (tb 6 lệnh) | 8,100 | 81,000 |
+| `fetchAnalytics` | 1,740 | 25,300 |
+| `getLiveLogs` (SSE 5s) | 10,800 | 43,200 |
+| **TỔNG** | **506,460** *(~520,860)* | **2,423,620** *(~2,567,620)* |
+
+> Lưu ý: Ở cả Baseline, nếu đếm đủ lệnh con trong `pipeline(...)`, hệ thống đã chạm **101%–104%** Free Tier `500,000` lệnh/tháng. `gameRecovery` và `economyGC` được đo khi Redis rỗng — khi có session/key thực tế con số sẽ cao hơn.
+
+### Đề xuất giảm quota (chờ duyệt trước khi sửa code production)
+
+| Phương án | Thay đổi | Ước tính tiết kiệm/tháng (Baseline / 10×) | Đánh đổi |
+| --- | --- | --- | --- |
+| **A. `eventQueueWorker` backoff** | Khi idle kéo dài, giãn `LPOP` từ `15s` → `60s` (giữ `2s` trong burst `30s`) | **−129,600 / −129,600** | Lệnh từ Dashboard sang Bot khi idle trễ tối đa `60s` (thay vì `15s`) |
+| **B. `writeGuildCache` thưa hơn** | Giãn chu kỳ refresh nền từ `30m` → `4h` (vẫn cập nhật khi có nút Refresh/event) | **−88,200 / −1,008,000** | Cache member/channel/role nền có thể cũ tối đa `4h` (thay vì `30m`) |
+| **C. Gom `recordTelemetryEvent` & tách `pushLiveLog`** | Bỏ gọi `pushLiveLog` ở mỗi lệnh; gom telemetry in-memory flush mỗi `60s` (và giảm `EXPIRE` lặp lại) | **−~60,000 / −~600,000** | Analytics trễ tối đa `60s`; mất tối đa `60s` số liệu nếu process crash đột ngột; Live Console không hiện mọi lệnh thường |
+| **D. Cache `config:_index` của `reminderWorker`** | Tăng TTL cache `config:_index` từ `5s` → `5m` (giữ tick `60s` hoặc giãn `120s` khi không có reminder sắp đến hạn) | **−34,560** (chỉ cache index) / **−64,800** (thêm tick 120s) | Cache index gần như không trễ reminder (bot nhận `invalidate_config`); giãn tick `120s` có thể trễ tối đa `60–120s` nếu tạo reminder sát giờ |
+| **E. SSE `getLiveLogs` poll** | Giãn poll `5s` → `15s` (hoặc `30s`) | **−7,200 / −28,800** (`15s`) | Live Console ở split-mode cập nhật log từ Bot chậm hơn (`15–30s`) |
+| **F. Cache `fetchAnalytics`** | Bật cache `cacheTtlMs = 300_000` (5 phút) mặc định cho route `/api/analytics` | Giảm mạnh lượt lặp `90d` (361 lệnh/lần) | Số liệu Dashboard Analytics có thể trễ tối đa `5 phút` |
+
+*(Gộp **A + B + C + D (chỉ cache index)** sẽ đưa Baseline từ **506,460** xuống còn **~194,000 lệnh/tháng** ≈ **39%** Free Tier.)*
+
+- **Trạng thái:** **`CHỜ DUYỆT`** — dừng chờ bạn chọn phương án cần triển khai.
