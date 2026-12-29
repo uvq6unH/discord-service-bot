@@ -4,6 +4,7 @@
 
 import { Router } from 'express';
 import crypto from 'node:crypto';
+import { hasManageGuildPermission } from './guildService.js';
 
 function getDiscordApiBaseUrl() {
   const raw = process.env.DISCORD_API_BASE_URL?.trim();
@@ -847,12 +848,7 @@ function timingSafeEqualStr(a, b) {
   // Kiểm tra user có permission ManageGuild (0x20) hoặc Administrator (0x8) trong guild không
   function hasManagePermission(userGuilds, guildId) {
     const g = userGuilds?.find(g => g.id === guildId);
-    if (!g) return false;
-    if (g.owner) return true; // server owner luôn có toàn quyền
-    const perms = BigInt(g.permissions ?? 0);
-    const ADMINISTRATOR = 0x8n;
-    const MANAGE_GUILD   = 0x20n;
-    return (perms & ADMINISTRATOR) === ADMINISTRATOR || (perms & MANAGE_GUILD) === MANAGE_GUILD;
+    return hasManageGuildPermission(g);
   }
 
   async function requireGuildAccess(req, res, next) {

@@ -1,4 +1,198 @@
 import crypto from 'crypto';
+import { GUILD_LIFECYCLE_KEY, getGuildLifecycle } from './guildLifecycle.js';
+import { buildBotInviteUrl } from './utils/inviteUrl.js';
+import { safeJsonParse } from './safeJson.js';
+
+const ADMINISTRATOR_BIT = 0x8n;
+const MANAGE_GUILD_BIT = 0x20n;
+
+/**
+ * Shared Discord permission helper: returns true when caller owns the guild
+ * or holds Administrator (0x8) or Manage Guild (0x20).
+ */
+export function hasManageGuildPermission(guild) {
+  if (!guild) return false;
+  if (guild.owner) return true;
+  try {
+    const perms = BigInt(guild.permissions ?? 0);
+    return (perms & ADMINISTRATOR_BIT) === ADMINISTRATOR_BIT || (perms & MANAGE_GUILD_BIT) === MANAGE_GUILD_BIT;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Build the sorted Dashboard guild selector list from OAuth guilds + Redis cache/lifecycle.
+ */
+export async function processGuildsList(userGuilds, isDev, deps = {}) {
+  const {
+    redis = null,
+    configStore,
+    clientId = process.env.DISCORD_CLIENT_ID,
+    lifecycleKeyFn = GUILD_LIFECYCLE_KEY,
+    getLifecycleFn = getGuildLifecycle,
+    inviteUrlFn = buildBotInviteUrl,
+    parseJsonFn = safeJsonParse,
+  } = deps;
+
+  const configuredGuildIds = configStore ? await configStore.listGuildIds() : [];
+  const guildsById = new Map();
+
+  // User's manageable guilds from Discord OAuth
+  const userManageableMap = new Map();
+  for (const g of (userGuilds ?? [])) {
+    if (hasManageGuildPermission(g)) {
+      userManageableMap.set(g.id, g);
+    }
+  }
+
+  const configuredSet = new Set(configuredGuildIds);
+  const manageableIds = Array.from(userManageableMap.keys());
+  const guildCacheMap = new Map();
+  const lifecycleMap = new Map();
+  let batchMetaOk = false;
+
+  if (redis && manageableIds.length > 0 && typeof redis.mget === 'function') {
+    try {
+      const CHUNK_SIZE = 100;
+      for (let i = 0; i < manageableIds.length; i += CHUNK_SIZE) {
+        const slice = manageableIds.slice(i, i + CHUNK_SIZE);
+        const raws = await redis.mget(...slice.map((id) => `guild_cache:${id}`));
+        if (Array.isArray(raws)) {
+          for (let j = 0; j < slice.length; j += 1) {
+            if (raws[j] != null) guildCacheMap.set(slice[j], parseJsonFn(raws[j], null));
+          }
+        }
+      }
+      const missingLifecycleIds = manageableIds.filter((id) => !guildCacheMap.get(id));
+      for (let i = 0; i < missingLifecycleIds.length; i += CHUNK_SIZE) {
+        const slice = missingLifecycleIds.slice(i, i + CHUNK_SIZE);
+        const raws = await redis.mget(...slice.map((id) => lifecycleKeyFn(id)));
+        if (Array.isArray(raws)) {
+          for (let j = 0; j < slice.length; j += 1) {
+            if (raws[j] != null) {
+              const parsed = typeof raws[j] === 'string' ? parseJsonFn(raws[j], null) : raws[j];
+              if (parsed) lifecycleMap.set(slice[j], parsed);
+            }
+          }
+        }
+      }
+      batchMetaOk = true;
+    } catch {
+      batchMetaOk = false;
+    }
+  }
+
+  const archivedMap = new Map();
+  const configuredManageableIds = manageableIds.filter((id) => configuredSet.has(id));
+  for (let i = 0; i < configuredManageableIds.length; i += 20) {
+    const slice = configuredManageableIds.slice(i, i + 20);
+    await Promise.all(slice.map(async (id) => {
+      try {
+        const config = await configStore.getGuildConfig(id, { includeSecrets: false });
+        archivedMap.set(id, Boolean(config?.archived));
+      } catch {
+        archivedMap.set(id, false);
+      }
+    }));
+  }
+
+  // Determine bot presence for each manageable guild
+  for (const [id, oauthMeta] of userManageableMap.entries()) {
+    const oauthIcon = oauthMeta?.icon
+      ? `https://cdn.discordapp.com/icons/${id}/${oauthMeta.icon}.png?size=64`
+      : null;
+
+    let isBotPresent = false;
+    let presence = 'unknown'; // 'present' | 'absent' | 'unknown'
+    let guildName = oauthMeta.name;
+    let iconUrl = oauthIcon;
+
+    // 1. Check Redis gateway cache
+    if (redis) {
+      try {
+        const meta = batchMetaOk
+          ? guildCacheMap.get(id) ?? null
+          : parseJsonFn(await redis.get(`guild_cache:${id}`), null);
+        if (meta) {
+          isBotPresent = true;
+          presence = 'present';
+          guildName = meta?.name ?? oauthMeta.name;
+          iconUrl = meta?.iconURL ?? oauthIcon;
+        }
+      } catch { /* ignore */ }
+    }
+
+    // 2. Check distributed lifecycle record in Redis
+    if (!isBotPresent) {
+      try {
+        const lifecycle = batchMetaOk
+          ? lifecycleMap.get(id) ?? null
+          : await getLifecycleFn(redis, id);
+        if (lifecycle) {
+          if (lifecycle.botPresent) {
+            isBotPresent = true;
+            presence = 'present';
+          } else if (lifecycle.reason === 'kicked' || lifecycle.reason === 'inaccessible') {
+            isBotPresent = false;
+            presence = 'absent';
+          } else if (lifecycle.reason === 'outage') {
+            isBotPresent = false;
+            presence = 'unknown';
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    const isConfigured = configuredSet.has(id);
+    const isArchived = isConfigured ? Boolean(archivedMap.get(id)) : false;
+    const inviteUrl = !isBotPresent ? inviteUrlFn({ clientId, guildId: id }) : null;
+
+    guildsById.set(id, {
+      id,
+      name: guildName,
+      icon: iconUrl,
+      configured: isConfigured,
+      archived: isArchived,
+      botPresent: isBotPresent,
+      presence,
+      inviteUrl,
+    });
+  }
+
+  // Fallback in dev mode when user has no OAuth guilds
+  if (isDev && userManageableMap.size === 0) {
+    for (const guildId of configuredGuildIds) {
+      if (!guildsById.has(guildId)) {
+        let isBotPresent = false;
+        let presence = 'unknown';
+        const lifecycle = await getLifecycleFn(redis, guildId).catch(() => null);
+        if (lifecycle) {
+          isBotPresent = Boolean(lifecycle.botPresent);
+          presence = lifecycle.botPresent ? 'present' : (lifecycle.reason === 'kicked' ? 'absent' : 'unknown');
+        }
+        const config = await configStore.getGuildConfig(guildId).catch(() => null);
+        const inviteUrl = !isBotPresent ? inviteUrlFn({ clientId, guildId }) : null;
+        guildsById.set(guildId, {
+          id: guildId,
+          name: `Server ${guildId}`,
+          icon: null,
+          configured: true,
+          archived: Boolean(config?.archived),
+          botPresent: isBotPresent,
+          presence,
+          inviteUrl,
+        });
+      }
+    }
+  }
+
+  return [...guildsById.values()].sort((a, b) => {
+    if (a.botPresent !== b.botPresent) return a.botPresent ? -1 : 1;
+    if (a.configured !== b.configured) return a.configured ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
 
 function getDiscordApiBaseUrl() {
   const raw = process.env.DISCORD_API_BASE_URL?.trim();
@@ -382,5 +576,6 @@ export function createGuildService(redis) {
     setCachedGuilds,
     fetchAndCacheUserGuilds,
     invalidateUserGuildsCache,
+    processGuildsList: (userGuilds, isDev, deps = {}) => processGuildsList(userGuilds, isDev, { redis, ...deps }),
   };
 }
