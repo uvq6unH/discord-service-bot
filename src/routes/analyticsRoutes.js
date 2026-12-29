@@ -5,6 +5,7 @@
 import { safeJsonParse } from '../safeJson.js';
 
 const ANALYTICS_CACHE_MAX_ENTRIES = 500;
+export const ANALYTICS_DEFAULT_CACHE_TTL_MS = 300_000;
 const analyticsCacheByRedis = new WeakMap();
 const analyticsInFlightByRedis = new WeakMap();
 
@@ -27,7 +28,7 @@ function resolveAnalyticsCacheTtlMs(range, options = {}) {
   if (process.env.NODE_ENV === 'test') {
     return 0;
   }
-  return range === '90d' ? 180_000 : 60_000;
+  return ANALYTICS_DEFAULT_CACHE_TTL_MS;
 }
 
 function setBoundedCache(map, key, value) {

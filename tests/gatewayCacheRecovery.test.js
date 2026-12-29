@@ -14,6 +14,7 @@ import {
   isChannelRenameUnderCooldown,
   channelRenameCooldowns
 } from '../src/bot/services/countersEngine.js';
+import { GUILD_CACHE_TTL_S } from '../src/bot/guildCache.js';
 
 describe('Gateway Cache Recovery & Dynamic Rate Limiting', () => {
   beforeEach(() => {
@@ -241,7 +242,7 @@ describe('Gateway Cache Recovery & Dynamic Rate Limiting', () => {
         'guild_cache:guild_with_null_channel',
         expect.stringContaining('"general"'),
         'EX',
-        2700
+        GUILD_CACHE_TTL_S
       );
     });
   });

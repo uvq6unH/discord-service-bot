@@ -77,6 +77,13 @@ setInterval(() => {
   }
 }, 15 * 60 * 1000).unref();
 
+export const REMINDER_IDLE_BACKOFF_WINDOW_MS = 10 * 60 * 1000;
+let _idleSkipRemaining = 0;
+
+export function notifyReminderScheduleChanged() {
+  _idleSkipRemaining = 0;
+}
+
 export function _resetWorkerStateForTest() {
   if (_activeWorkerInterval) {
     clearInterval(_activeWorkerInterval);
@@ -84,6 +91,7 @@ export function _resetWorkerStateForTest() {
   }
   _isTickInProgress = false;
   _currentTickPromise = null;
+  _idleSkipRemaining = 0;
   _inFlightSends.clear();
   _dispatchHistory.clear();
   _recentlyFiredInMemory.clear();
@@ -1494,16 +1502,26 @@ export async function reminderTick(discordClient, configStore) {
         if (!Array.isArray(guildIds) || guildIds.length === 0) return;
         const summaries = await configStore.peekGuildReminderConfigs(guildIds);
         const nowMs = Date.now();
+        let hasUpcomingSoon = false;
         const hasAnyDue = Array.isArray(summaries) && summaries.some((cfg) => {
           if (!cfg || cfg.enabled === false || cfg.remindersEnabled === false || cfg.archived) return false;
           const rems = Array.isArray(cfg.reminders) ? cfg.reminders : [];
           return rems.some((r) => {
             if (!r || r.enabled === false) return false;
             const ms = new Date(r.time).getTime();
-            return Number.isFinite(ms) && ms <= nowMs;
+            if (!Number.isFinite(ms)) return false;
+            if (ms <= nowMs) return true;
+            if (ms <= nowMs + REMINDER_IDLE_BACKOFF_WINDOW_MS) {
+              hasUpcomingSoon = true;
+            }
+            return false;
           });
         });
-        if (!hasAnyDue) return;
+        if (!hasAnyDue) {
+          _idleSkipRemaining = hasUpcomingSoon ? 0 : 1;
+          return;
+        }
+        _idleSkipRemaining = 0;
       } catch {
         // Fall through to full locked tick on transient pre-check error
       }
@@ -1572,12 +1590,20 @@ export function startReminderWorker(discordClient, configStore) {
     return _activeWorkerInterval;
   }
 
+  _idleSkipRemaining = 0;
+
   // Execute first tick immediately on startup
   reminderTick(discordClient, configStore).catch(err => console.error('[reminder] Initial tick error:', err.message));
 
-  _activeWorkerInterval = setInterval(() => reminderTick(discordClient, configStore), 60_000);
+  _activeWorkerInterval = setInterval(() => {
+    if (_idleSkipRemaining > 0) {
+      _idleSkipRemaining -= 1;
+      return;
+    }
+    reminderTick(discordClient, configStore);
+  }, 60_000);
   _activeWorkerInterval.unref();
-  console.log('[reminder] Worker started — polling every 60 s');
+  console.log('[reminder] Worker started — polling every 60 s (120 s adaptive idle backoff)');
   return _activeWorkerInterval;
 }
 
@@ -1590,6 +1616,7 @@ export async function stopReminderWorker() {
     _activeWorkerInterval = null;
     console.log('[reminder] Worker stopped.');
   }
+  _idleSkipRemaining = 0;
   if (_currentTickPromise) {
     await _currentTickPromise.catch(() => null);
   }

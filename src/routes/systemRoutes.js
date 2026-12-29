@@ -15,6 +15,7 @@ const SNOWFLAKE_RE = /^\d{17,20}$/;
 const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 export const MAX_SSE_STREAMS_GLOBAL = 5;
 export const MAX_SSE_STREAMS_PER_USER = 3;
+export const SSE_LOGS_POLL_INTERVAL_MS = 15_000;
 
 export function registerSystemRoutes(app, deps) {
   const {
@@ -705,6 +706,7 @@ export function registerSystemRoutes(app, deps) {
       sseHeartbeatTimer.unref?.();
 
       if (redis && typeof redis.lrange === 'function') {
+        const sseLogsPollMs = Math.max(50, Number(app.locals.sseLogsPollMs) || SSE_LOGS_POLL_INTERVAL_MS);
         pollTimer = setInterval(async () => {
           if (closed || res.writableEnded || res.destroyed) {
             cleanupStream();
@@ -720,7 +722,7 @@ export function registerSystemRoutes(app, deps) {
               emitLog(latest[i]);
             }
           } catch { /* non-fatal */ }
-        }, 5000);
+        }, sseLogsPollMs);
         pollTimer.unref?.();
       }
     } catch (err) {

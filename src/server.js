@@ -12,6 +12,7 @@ import { createGuildService } from './guildService.js';
 import { GUILD_LIFECYCLE_KEY, getGuildLifecycle } from './guildLifecycle.js';
 import { safeJsonParse } from './safeJson.js';
 import { createLogger } from './logger.js';
+import { GUILD_CACHE_TTL_S } from './bot/guildCache.js';
 import { registerAnalyticsRoutes } from './routes/analyticsRoutes.js';
 import { registerGuildOperationsRoutes } from './routes/guildOperationsRoutes.js';
 import { registerSystemRoutes } from './routes/systemRoutes.js';
@@ -301,8 +302,7 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     redis,
   });
 
-  // Redis guild_cache TTL — phải khớp với GUILD_CACHE_TTL_S trong bot.js (2700s)
-  const GUILD_CACHE_TTL_S = 2700;
+  // Redis guild_cache TTL — imported from bot/guildCache.js to stay in sync with refresh interval
 
   const guildService = createGuildService(redis);
 
