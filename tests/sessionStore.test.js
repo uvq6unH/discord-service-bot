@@ -113,4 +113,174 @@ describe('UpstashSessionStore (src/sessionStore.js)', () => {
 
     expect(error.message).toContain('Redis connection failure');
   });
+
+  describe('OAuth token encryption (AES-256-GCM v2)', () => {
+    const saveEnv = () => ({
+      CONFIG_ENCRYPTION_KEY: process.env.CONFIG_ENCRYPTION_KEY,
+      CONFIG_ENCRYPTION_PREVIOUS_KEYS: process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS,
+      UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
+      NODE_ENV: process.env.NODE_ENV,
+    });
+    const restoreEnv = (snap) => {
+      for (const [k, v] of Object.entries(snap)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    };
+
+    it('encrypts accessToken and refreshToken at rest without mutating in-memory session', async () => {
+      const snap = saveEnv();
+      process.env.CONFIG_ENCRYPTION_KEY = 'primary-test-encryption-key-32-chars!!';
+      delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+      try {
+        const client = createMockClient();
+        const store = new UpstashSessionStore(client, { ttl: 3600 });
+        const sessionData = {
+          user: {
+            id: 'u1',
+            accessToken: 'plain-access-secret-xyz',
+            refreshToken: 'plain-refresh-secret-abc',
+          },
+        };
+
+        await new Promise((resolve, reject) => {
+          store.set('sid_enc', sessionData, (err) => (err ? reject(err) : resolve()));
+        });
+
+        // In-memory session stays plaintext for active request lifecycle
+        expect(sessionData.user.accessToken).toBe('plain-access-secret-xyz');
+        expect(sessionData.user.refreshToken).toBe('plain-refresh-secret-abc');
+
+        // Redis payload contains v2: ciphertext only
+        const rawStored = client.store.get('sess:sid_enc');
+        expect(rawStored).not.toContain('plain-access-secret-xyz');
+        expect(rawStored).not.toContain('plain-refresh-secret-abc');
+        const parsedStored = JSON.parse(rawStored);
+        expect(parsedStored.user.accessToken.startsWith('v2:')).toBe(true);
+        expect(parsedStored.user.refreshToken.startsWith('v2:')).toBe(true);
+
+        // Round-trip decrypts back identically
+        const retrieved = await new Promise((resolve, reject) => {
+          store.get('sid_enc', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(retrieved.user.accessToken).toBe('plain-access-secret-xyz');
+        expect(retrieved.user.refreshToken).toBe('plain-refresh-secret-abc');
+      } finally {
+        restoreEnv(snap);
+      }
+    });
+
+    it('supports key rotation via CONFIG_ENCRYPTION_PREVIOUS_KEYS', async () => {
+      const snap = saveEnv();
+      try {
+        const client = createMockClient();
+        const store = new UpstashSessionStore(client, { ttl: 3600 });
+        process.env.CONFIG_ENCRYPTION_KEY = 'old-key-value-at-least-32-chars-long!';
+        delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+
+        const sessionData = { user: { id: 'u2', accessToken: 'tok-rotate', refreshToken: 'ref-rotate' } };
+        await new Promise((resolve, reject) => {
+          store.set('sid_rot', sessionData, (err) => (err ? reject(err) : resolve()));
+        });
+
+        // Rotate key
+        process.env.CONFIG_ENCRYPTION_KEY = 'new-key-value-at-least-32-chars-long!';
+        process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS = 'old-key-value-at-least-32-chars-long!';
+
+        const retrieved = await new Promise((resolve, reject) => {
+          store.get('sid_rot', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(retrieved.user.accessToken).toBe('tok-rotate');
+        expect(retrieved.user.refreshToken).toBe('ref-rotate');
+
+        // Re-save encrypts under new primary key
+        await new Promise((resolve, reject) => {
+          store.set('sid_rot', retrieved, (err) => (err ? reject(err) : resolve()));
+        });
+        delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+        const afterReencrypt = await new Promise((resolve, reject) => {
+          store.get('sid_rot', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(afterReencrypt.user.accessToken).toBe('tok-rotate');
+      } finally {
+        restoreEnv(snap);
+      }
+    });
+
+    it('reads legacy plaintext sessions and encrypts them on the next write', async () => {
+      const snap = saveEnv();
+      process.env.CONFIG_ENCRYPTION_KEY = 'primary-test-encryption-key-32-chars!!';
+      delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+      try {
+        const client = createMockClient();
+        const store = new UpstashSessionStore(client, { ttl: 3600 });
+        const legacy = { user: { id: 'u3', accessToken: 'legacy-tok', refreshToken: 'legacy-ref' } };
+        client.store.set('sess:sid_legacy', JSON.stringify(legacy));
+
+        const retrieved = await new Promise((resolve, reject) => {
+          store.get('sid_legacy', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(retrieved.user.accessToken).toBe('legacy-tok');
+        expect(retrieved.user.refreshToken).toBe('legacy-ref');
+
+        await new Promise((resolve, reject) => {
+          store.set('sid_legacy', retrieved, (err) => (err ? reject(err) : resolve()));
+        });
+        const rawUpdated = client.store.get('sess:sid_legacy');
+        expect(rawUpdated).not.toContain('legacy-tok');
+        expect(JSON.parse(rawUpdated).user.accessToken.startsWith('v2:')).toBe(true);
+      } finally {
+        restoreEnv(snap);
+      }
+    });
+
+    it('returns null and deletes session when decryption fails (forces re-login)', async () => {
+      const snap = saveEnv();
+      try {
+        const client = createMockClient();
+        const store = new UpstashSessionStore(client, { ttl: 3600 });
+        process.env.CONFIG_ENCRYPTION_KEY = 'key-one-at-least-32-chars-long-value!!';
+        delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+
+        await new Promise((resolve, reject) => {
+          store.set('sid_bad', { user: { id: 'u4', accessToken: 'secret-tok' } }, (err) => (err ? reject(err) : resolve()));
+        });
+
+        // Wrong key without previous key
+        process.env.CONFIG_ENCRYPTION_KEY = 'completely-different-key-32-chars-long';
+        const retrieved = await new Promise((resolve, reject) => {
+          store.get('sid_bad', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(retrieved).toBeNull();
+        expect(client.del).toHaveBeenCalledWith('sess:sid_bad');
+      } finally {
+        restoreEnv(snap);
+      }
+    });
+
+    it('preserves plaintext round-trip in dev mode when no encryption key is configured', async () => {
+      const snap = saveEnv();
+      process.env.NODE_ENV = 'test';
+      delete process.env.CONFIG_ENCRYPTION_KEY;
+      delete process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS;
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      try {
+        const client = createMockClient();
+        const store = new UpstashSessionStore(client, { ttl: 3600 });
+        const sessionData = { user: { id: 'u5', accessToken: 'dev-plain-tok', refreshToken: 'dev-plain-ref' } };
+
+        await new Promise((resolve, reject) => {
+          store.set('sid_dev', sessionData, (err) => (err ? reject(err) : resolve()));
+        });
+        expect(client.store.get('sess:sid_dev')).toContain('dev-plain-tok');
+
+        const retrieved = await new Promise((resolve, reject) => {
+          store.get('sid_dev', (err, sess) => (err ? reject(err) : resolve(sess)));
+        });
+        expect(retrieved.user.accessToken).toBe('dev-plain-tok');
+      } finally {
+        restoreEnv(snap);
+      }
+    });
+  });
 });

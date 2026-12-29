@@ -1,6 +1,11 @@
-import crypto from 'node:crypto';
 import { pickBoolean, pickFlag } from './configPatch.js';
 import { createUpstashFromEnv } from './upstash.js';
+import {
+  getSecretEncryptionKeys,
+  encryptStringV2,
+  decryptStringV2,
+  decryptStringWithFallback,
+} from './utils/secretCrypto.js';
 
 import { defaultConfig, COMMAND_TYPES, builtInTypesByName } from './configDefaults.js';
 import { createMutexPool } from './asyncMutex.js';
@@ -641,90 +646,34 @@ function readStoredApiSecrets(stored) {
   return out;
 }
 
-function deriveEncryptionKey(rawSecret) {
-  return crypto.createHash('sha256').update(rawSecret).digest();
-}
-
-function getSecretEncryptionKeys() {
-  const isProd = process.env.NODE_ENV === 'production';
-  const configuredPrimary = process.env.CONFIG_ENCRYPTION_KEY?.trim() || '';
-  const redisFallback = isProd ? '' : (process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '');
-  const primaryRaw = configuredPrimary || redisFallback;
-  if (!primaryRaw) {
-    return { primaryKey: null, fallbackKeys: [] };
-  }
-
-  const seenSecrets = new Set([primaryRaw]);
-  const previousList = String(process.env.CONFIG_ENCRYPTION_PREVIOUS_KEYS || '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-
-  const fallbackRaws = [];
-  for (const prev of previousList) {
-    if (!seenSecrets.has(prev)) {
-      seenSecrets.add(prev);
-      fallbackRaws.push(prev);
-    }
-  }
-  if (redisFallback && !seenSecrets.has(redisFallback)) {
-    seenSecrets.add(redisFallback);
-    fallbackRaws.push(redisFallback);
-  }
-
-  return {
-    primaryKey: deriveEncryptionKey(primaryRaw),
-    fallbackKeys: fallbackRaws.map(deriveEncryptionKey)
-  };
-}
-
 function decryptGuildSecretsWithFallback(payload, keys, guildId = '') {
-  if (!keys?.primaryKey) return null;
-  const isLegacyV1 = typeof payload === 'string' && payload.startsWith('v1:');
-  const primaryMatch = decryptGuildSecrets(payload, keys.primaryKey, guildId);
-  if (primaryMatch) {
-    return { secrets: primaryMatch, usedFallback: isLegacyV1 };
-  }
-  for (const fallbackKey of keys.fallbackKeys ?? []) {
-    const fallbackMatch = decryptGuildSecrets(payload, fallbackKey, guildId);
-    if (fallbackMatch) {
-      return { secrets: fallbackMatch, usedFallback: true };
+  const res = decryptStringWithFallback(payload, keys, guildId, { allowLegacyV1: true });
+  if (!res) {
+    if (keys?.primaryKey) {
+      console.warn(`[ConfigStore] Failed to decrypt guild secrets${guildId ? ` for guild ${guildId}` : ''} (auth-tag or key mismatch).`);
     }
+    return null;
   }
-  console.warn(`[ConfigStore] Failed to decrypt guild secrets${guildId ? ` for guild ${guildId}` : ''} (auth-tag or key mismatch).`);
-  return null;
+  try {
+    return { secrets: readStoredApiSecrets(JSON.parse(res.value)), usedFallback: res.usedFallback };
+  } catch {
+    console.warn(`[ConfigStore] Failed to parse decrypted guild secrets${guildId ? ` for guild ${guildId}` : ''}.`);
+    return null;
+  }
 }
 
 export function encryptGuildSecrets(secrets, keyBuf, guildId = '') {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
-  cipher.setAAD(Buffer.from(String(guildId ?? ''), 'utf8'));
   const plaintext = JSON.stringify({
     riotApiKey: secrets?.riotApiKey || undefined,
     tftApiKey: secrets?.tftApiKey || undefined,
   });
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `v2:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+  return encryptStringV2(plaintext, keyBuf, guildId);
 }
 
 export function decryptGuildSecrets(payload, keyBuf, guildId = '') {
-  if (typeof payload !== 'string' || !keyBuf) return null;
-  const isV2 = payload.startsWith('v2:');
-  const isV1 = payload.startsWith('v1:');
-  if (!isV2 && !isV1) return null;
-  const parts = payload.split(':');
-  if (parts.length !== 4) return null;
+  const decrypted = decryptStringV2(payload, keyBuf, guildId, { allowLegacyV1: true });
+  if (decrypted === null) return null;
   try {
-    const iv = Buffer.from(parts[1], 'hex');
-    const tag = Buffer.from(parts[2], 'hex');
-    const data = Buffer.from(parts[3], 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
-    if (isV2) {
-      decipher.setAAD(Buffer.from(String(guildId ?? ''), 'utf8'));
-    }
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
     const parsed = JSON.parse(decrypted);
     return readStoredApiSecrets(parsed);
   } catch {
