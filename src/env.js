@@ -45,7 +45,7 @@ export function validateBotEnvironment(env = process.env) {
     missing.push('CONFIG_ENCRYPTION_KEY');
   }
 
-  checkWeak(env, ['DISCORD_TOKEN', 'RIOT_API_KEY', 'TFT_API_KEY', 'CONFIG_ENCRYPTION_KEY'], weak);
+  checkWeak(env, ['DISCORD_TOKEN', 'RIOT_API_KEY', 'TFT_API_KEY', 'ESPORTS_API_KEY', 'CONFIG_ENCRYPTION_KEY'], weak);
 
   if (missing.length) {
     throw new Error(`[bot] Missing required env: ${[...new Set(missing)].join(', ')}`);

@@ -21,12 +21,20 @@ export function _clearEsportsCacheForTest() {
   _inFlight.clear();
 }
 
+function getEsportsApiKey() {
+  return String(process.env.ESPORTS_API_KEY || '').trim();
+}
+
 function httpGet(url) {
+  const apiKey = getEsportsApiKey();
+  if (!apiKey) {
+    return Promise.reject(new Error('ESPORTS_API_KEY is not configured'));
+  }
   return new Promise((resolve, reject) => {
     const options = {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        'x-api-key': process.env.ESPORTS_API_KEY || '0TvQnueqKa5mxJntVWt0w4LpLfEkrV1Ta8rQBb9Z'
+        'x-api-key': apiKey
       }
     };
     const req = https.get(url, options, (res) => {
