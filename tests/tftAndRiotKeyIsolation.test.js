@@ -55,10 +55,10 @@ describe('TFT Official Endpoints & Per-Key Cache Isolation', () => {
 
     mockRiotHttps(({ host, path, apiKey }) => {
       seenPaths.push({ host, path });
-      if (host.includes('ddragon.leagueoflegends.com') && path.includes('versions.json')) {
+      if (host === 'ddragon.leagueoflegends.com' && path.includes('versions.json')) {
         return { body: ['16.24.1', '16.23.1'] };
       }
-      if (host.includes('communitydragon.org')) {
+      if (host === 'communitydragon.org' || host.endsWith('.communitydragon.org')) {
         return {
           body: {
             items: [],

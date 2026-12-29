@@ -24,7 +24,7 @@ const snowflakePattern = /^\d{17,20}$/;
 const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{4,128}$/;
 // React build output (pnpm build:ui → public-react/)
 // Build trước khi deploy: pnpm build:ui
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public-react');
 
 function sanitizeConfigForClient(config) {
@@ -304,6 +304,12 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     keyPrefix: 'auth-ip',
     redis,
   });
+  const spaRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    max: 120,
+    keyPrefix: 'spa-ip',
+    redis,
+  });
 
   const isLargeBodyPost = (req) => {
     if (req.method !== 'POST') return false;
@@ -374,11 +380,12 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
 
   // SPA catch-all: React Router xử lý /login, /overview, /members, …
   // Tất cả routes không phải /api, /auth, /health hoặc /ready đều trả về index.html
-  app.get(/^\/(?!api|auth|health|ready).*$/, (_req, res) => {
-    const indexFile = path.join(publicDir, 'index.html');
-    if (existsSync(indexFile)) {
+  const spaIndexPath = path.join(publicDir, 'index.html');
+  const spaIndexHtml = existsSync(spaIndexPath) ? readFileSync(spaIndexPath, 'utf8') : null;
+  app.get(/^\/(?!api|auth|health|ready).*$/, spaRateLimit, (_req, res) => {
+    if (spaIndexHtml !== null) {
       res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.sendFile(indexFile);
+      res.type('html').send(spaIndexHtml);
     } else {
       res.status(503).send('Dashboard chưa được build. Chạy: pnpm build:ui');
     }

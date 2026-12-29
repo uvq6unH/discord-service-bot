@@ -5,6 +5,7 @@ import { Jimp } from 'jimp';
 import path from 'node:path';
 import fs from 'node:fs';
 import { readRemoteJimpImage } from '../utils/jimpRemote.js';
+import { stripHtmlTags } from '../utils/stripHtmlTags.js';
 
 // Map to hold active quiz sessions in memory.
 // Keyed by channelId:userId.
@@ -390,7 +391,7 @@ export async function startQuiz(ctx, mode, options = {}) {
 
     // Pick deterministic ability based on dayKey
     const ability = abilitiesList[dayKey % abilitiesList.length];
-    let desc = (ability.desc || '').replace(/<[^>]+>/g, ''); // strip HTML tags
+    let desc = stripHtmlTags(ability.desc); // strip HTML tags
     
     // Redact champion name, alias, and spell name case-insensitively
     const nameRegex = new RegExp(escapeRegex(target.name), 'gi');
@@ -915,7 +916,7 @@ export async function getQuizHint(session) {
     const nameRegex = new RegExp(escapeRegex(session.target.name), 'gi');
     const aliasRegex = new RegExp(escapeRegex(session.target.alias), 'gi');
     
-    blurb = blurb.replace(/<[^>]+>/g, ''); // strip html tags
+    blurb = stripHtmlTags(blurb); // strip html tags
     blurb = blurb.replace(nameRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`').replace(aliasRegex, '`[TÊN TƯỚNG ĐÃ ẨN]`');
     if (blurb.length > 250) {
       blurb = blurb.slice(0, 250) + '...';

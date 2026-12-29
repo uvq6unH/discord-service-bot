@@ -16,6 +16,7 @@
 
 import https from 'node:https';
 import { URL } from 'node:url';
+import { stripHtmlTags } from './utils/stripHtmlTags.js';
 import {
   REGIONS,
   cache as _cache,
@@ -360,7 +361,7 @@ export async function getTftItems() {
     const entry = {
       id: key,
       name: item.name ?? key,
-      desc: (item.desc ?? item.description ?? '').replace(/<[^>]+>/g, '').trim(),
+      desc: stripHtmlTags(item.desc ?? item.description ?? '').trim(),
       icon: item.icon ? normalizeCdragonPath(item.icon) : null,
       isComponent: !item.composition || item.composition.length === 0,
     };
@@ -429,7 +430,7 @@ export async function getTftChampions() {
           : unit.icon ? normalizeCdragonPath(unit.icon) : null,
       ability: {
         name: unit.ability?.name ?? '',
-        desc: (unit.ability?.desc ?? '').replace(/<[^>]+>/g, '').trim(),
+        desc: stripHtmlTags(unit.ability?.desc ?? '').trim(),
       },
     };
     map[apiName] = entry;
@@ -462,7 +463,7 @@ export async function getTftAugments() {
     map[aug.apiName] = {
       apiName: aug.apiName,
       name: aug.name ?? aug.apiName,
-      desc: (aug.desc ?? '').replace(/<[^>]+>/g, '').trim(),
+      desc: stripHtmlTags(aug.desc ?? '').trim(),
       tier: aug.tier ?? 1,  // 1=silver, 2=gold, 3=prismatic
     };
     map[aug.apiName.toLowerCase()] = map[aug.apiName];

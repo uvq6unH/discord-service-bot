@@ -245,7 +245,7 @@ export function createBot(configStore, stateStore, redis = null) {
         if (clean === emojiName) return true;
         if (clean.includes(':')) {
           const parts = clean.split(':');
-          const lastPart = parts[parts.length - 1].replace('>', '');
+          const lastPart = parts[parts.length - 1].replace(/>/g, '');
           if (lastPart === emojiId || lastPart === emojiName) return true;
         }
         return false;

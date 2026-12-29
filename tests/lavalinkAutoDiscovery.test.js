@@ -213,25 +213,28 @@ describe('Hybrid Lavalink v4 Auto-Discovery & Self-Healing', () => {
       if (url === 'https://mirror.example/nodes.json') {
         return makeJsonRes(directoryEntries);
       }
-      if (url.includes('dead.example.net')) {
+      const parsedUrl = new URL(url);
+      const host = parsedUrl.hostname;
+      const pathname = parsedUrl.pathname;
+      if (host === 'dead.example.net') {
         return makeJsonRes({ error: 'dead' }, 500);
       }
-      if (url.includes('broken-search.example.net')) {
-        if (url.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud'] });
+      if (host === 'broken-search.example.net') {
+        if (pathname.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud'] });
         return makeJsonRes({ loadType: 'error', data: { message: 'blocked' } });
       }
-      if (url.includes('serenetia.com') || url.includes('millohost.my.id')) {
-        if (url.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud', 'spotify'] });
+      if (host === 'lava.serenetia.com' || host === 'lava-v4.millohost.my.id') {
+        if (pathname.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud', 'spotify'] });
         return makeJsonRes({ loadType: 'search', data: [{ encoded: 'track1' }] });
       }
-      if (url.includes('triniumhost.com')) {
-        if (url.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud'] });
-        if (url.includes('ytsearch')) return makeJsonRes({ loadType: 'search', data: [{ encoded: 'yt1' }] });
+      if (host === 'lava-a.triniumhost.com' || host === 'lava-b.triniumhost.com') {
+        if (pathname.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['youtube', 'soundcloud'] });
+        if (parsedUrl.search.includes('ytsearch')) return makeJsonRes({ loadType: 'search', data: [{ encoded: 'yt1' }] });
         return makeJsonRes({ loadType: 'empty', data: [] });
       }
-      if (url.includes('sconly.example.org')) {
-        if (url.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['soundcloud'] });
-        if (url.includes('scsearch')) return makeJsonRes({ loadType: 'search', data: [{ encoded: 'sc1' }] });
+      if (host === 'sconly.example.org') {
+        if (pathname.endsWith('/v4/info')) return makeJsonRes({ sourceManagers: ['soundcloud'] });
+        if (parsedUrl.search.includes('scsearch')) return makeJsonRes({ loadType: 'search', data: [{ encoded: 'sc1' }] });
         return makeJsonRes({ loadType: 'empty', data: [] });
       }
       return makeJsonRes({}, 404);
@@ -243,8 +246,8 @@ describe('Hybrid Lavalink v4 Auto-Discovery & Self-Healing', () => {
       fetchImpl: mockFetch,
     });
 
-    expect(probedUrls.some((u) => u.includes('169.254.169.254'))).toBe(false);
-    expect(probedUrls.some((u) => u.includes('lava-v3.old.com'))).toBe(false);
+    expect(probedUrls.some((u) => new URL(u).hostname === '169.254.169.254')).toBe(false);
+    expect(probedUrls.some((u) => new URL(u).hostname === 'lava-v3.old.com')).toBe(false);
     expect(nodes).toHaveLength(3);
 
     // Distinct providers only

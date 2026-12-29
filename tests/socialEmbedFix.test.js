@@ -272,10 +272,11 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
 
     it('auto-fails over when primary proxy returns 502/stub/broken video and picks healthy secondary proxy', async () => {
       const fetchMock = vi.fn(async (url) => {
-        if (url.startsWith('https://redditez.com')) {
+        const { origin } = new URL(url);
+        if (origin === 'https://redditez.com') {
           return { ok: false, status: 502, text: async () => 'Bad Gateway' };
         }
-        if (url.startsWith('https://vxreddit.com')) {
+        if (origin === 'https://vxreddit.com') {
           return {
             ok: true,
             status: 200,
@@ -427,7 +428,7 @@ describe('Social Link Auto-Fixer (src/bot/socialEmbedFix.js)', () => {
 
     it('falls back to best-effort inline embed when all proxies fail with transient errors', async () => {
       const fetchMock = vi.fn(async (url) => {
-        if (url.startsWith('https://fixupx.com')) {
+        if (new URL(url).origin === 'https://fixupx.com') {
           throw new Error('AbortError: timeout');
         }
         return { ok: false, status: 503, text: async () => 'Service Unavailable' };

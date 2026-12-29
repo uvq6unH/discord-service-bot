@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import { URL } from 'node:url';
+import { stripHtmlTags } from './utils/stripHtmlTags.js';
 
 export function apiKeyFingerprint(apiKey) {
   const normalized = String(apiKey ?? '').trim();
@@ -334,12 +335,12 @@ export async function getChampionDetail(champKey, lang = 'vi_VN') {
     // Skill descriptions from CDragon (localized) with DDragon fallback
     passive: {
       name: raw.passive?.name ?? ddChamp?.passive?.name ?? '',
-      description: (raw.passive?.description ?? ddChamp?.passive?.description ?? '').replace(/<[^>]+>/g, ''),
+      description: stripHtmlTags(raw.passive?.description ?? ddChamp?.passive?.description ?? ''),
       image: ddChamp?.passive?.image?.full ?? '',
     },
     spells: (raw.spells?.length ? raw.spells : ddChamp?.spells ?? []).map((sp, idx) => ({
       name: sp.name ?? '',
-      description: (sp.description ?? '').replace(/<[^>]+>/g, ''),
+      description: stripHtmlTags(sp.description ?? ''),
       image: ddChamp?.spells?.[idx]?.image?.full ?? '',
     })),
   };

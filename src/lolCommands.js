@@ -16,6 +16,7 @@
 import { EmbedBuilder, ApplicationCommandOptionType, AttachmentBuilder, ActionRowBuilder, StringSelectMenuBuilder } from 'discord.js';
 import { Jimp } from 'jimp';
 import { getCachedBitmapFonts, readRemoteJimpImage } from './utils/jimpRemote.js';
+import { stripHtmlTags } from './utils/stripHtmlTags.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
@@ -326,10 +327,10 @@ export async function handleLolChamp({ source, args, isInteraction, config: _con
 
     const spells = detail.spells.map((sp, i) => {
       const key = ['Q', 'W', 'E', 'R'][i] ?? i;
-      return `**[${key}] ${sp.name}** — ${sp.description.replace(/<[^>]+>/g, '').slice(0, 120)}...`;
+      return `**[${key}] ${sp.name}** — ${stripHtmlTags(sp.description).slice(0, 120)}...`;
     }).join('\n\n');
 
-    const passiveLine = `**[P] ${detail.passive.name}** — ${detail.passive.description.replace(/<[^>]+>/g, '').slice(0, 150)}...`;
+    const passiveLine = `**[P] ${detail.passive.name}** — ${stripHtmlTags(detail.passive.description).slice(0, 150)}...`;
 
     const tips = detail.allytips?.slice(0, 2).join('\n') || 'Chưa có mẹo.';
 
@@ -521,7 +522,7 @@ export async function handleLolItem({ source, args, isInteraction, config: _conf
 
     if (!found) return editOrReply(source, isInteraction, { content: `Không tìm thấy trang bị: **${query}**` });
 
-    const desc = found.description?.replace(/<[^>]+>/g, '').trim() ?? 'Không có mô tả.';
+    const desc = found.description ? stripHtmlTags(found.description).trim() : 'Không có mô tả.';
     const iconUrl = `${DD(patch)}/img/item/${foundId}.png`;
 
     const statsLines = Object.entries(found.stats ?? {})
@@ -613,7 +614,7 @@ export async function handleLolRunes({ source, args, isInteraction, config: _con
     const iconFilename = imagePath ? path.basename(imagePath) : null;
 
     const slotLines = tree.slots.map((slot, i) => {
-      const runes = slot.runes.map((r) => `• **${r.name}** — ${r.shortDesc?.replace(/<[^>]+>/g, '').slice(0, 80) ?? ''}...`).join('\n');
+      const runes = slot.runes.map((r) => `• **${r.name}** — ${r.shortDesc ? stripHtmlTags(r.shortDesc).slice(0, 80) : ''}...`).join('\n');
       return `**${i === 0 ? 'Keystone' : `Hàng ${i}`}**\n${runes}`;
     }).join('\n\n');
 
@@ -1165,7 +1166,7 @@ export async function handleRunesSelect(interaction) {
     const iconFilename = imagePath ? path.basename(imagePath) : null;
 
     const slotLines = tree.slots.map((slot, i) => {
-      const runes = slot.runes.map((r) => `• **${r.name}** — ${r.shortDesc?.replace(/<[^>]+>/g, '').slice(0, 80) ?? ''}...`).join('\n');
+      const runes = slot.runes.map((r) => `• **${r.name}** — ${r.shortDesc ? stripHtmlTags(r.shortDesc).slice(0, 80) : ''}...`).join('\n');
       return `**${i === 0 ? 'Keystone' : `Hàng ${i}`}**\n${runes}`;
     }).join('\n\n');
 

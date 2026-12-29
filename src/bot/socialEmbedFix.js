@@ -104,23 +104,26 @@ function hostMatches(hostname, rootDomain) {
   return h === rootDomain || h.endsWith(`.${rootDomain}`);
 }
 
+const NAMED_HTML_ENTITIES = Object.freeze({
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+});
+
 export function decodeHtmlEntities(str) {
   if (!str) return '';
-  return String(str)
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&apos;|&#0?39;/gi, "'")
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const cp = Number.parseInt(dec, 10);
+  return String(str).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
+    if (entity[0] === '#') {
+      const isHex = entity[1] === 'x' || entity[1] === 'X';
+      const cp = Number.parseInt(isHex ? entity.slice(2) : entity.slice(1), isHex ? 16 : 10);
       return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    });
+    }
+    const named = NAMED_HTML_ENTITIES[entity.toLowerCase()];
+    return named !== undefined ? named : match;
+  });
 }
 
 function parseOpenGraphMeta(html) {
