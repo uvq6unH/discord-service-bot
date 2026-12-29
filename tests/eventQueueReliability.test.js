@@ -150,7 +150,7 @@ describe('Item 6: Reliable event_queue, recovery DLQ, idempotency & HMAC /intern
     redis.kv.set(`${EVENT_QUEUE_LEASE_PREFIX}live-1`, '1');
 
     const res = await recoverProcessingQueue(redis, { maxRetries: 3 });
-    expect(res).toEqual({ recovered: 1, dlq: 1, skippedLeased: 1 });
+    expect(res).toEqual({ recovered: 1, dlq: 1, skippedLeased: 1, skippedOwnActive: 0 });
 
     // live-1 stays untouched in processing
     expect(redis.lists.get(EVENT_QUEUE_PROCESSING)).toHaveLength(1);
@@ -340,6 +340,71 @@ describe('Item 6: Reliable event_queue, recovery DLQ, idempotency & HMAC /intern
         server.close(resolve);
         server.closeAllConnections?.();
       });
+    }
+  });
+
+  it('runs one-shot post-lease recovery for a dead old instance without stealing jobs active in this instance', async () => {
+    const redis = createListRedis();
+    const oldJob = { _jobId: 'old-inst-job', type: 'refresh_guild', guildId: '111111111111111101', _retries: 0 };
+    const ownJob = { _jobId: 'own-inst-job', type: 'refresh_guild', guildId: '111111111111111102', _retries: 0 };
+
+    // Simulate rolling deploy: old instance left a leased job in processing, while ownJob is queued for this worker
+    await redis.rpush(EVENT_QUEUE_PROCESSING, JSON.stringify(oldJob));
+    redis.kv.set(`${EVENT_QUEUE_LEASE_PREFIX}old-inst-job`, '1');
+    await redis.rpush(EVENT_QUEUE, JSON.stringify(ownJob));
+
+    let resolveOwn;
+    const ownGate = new Promise((resolve) => { resolveOwn = resolve; });
+    const handledIds = [];
+    const client = {
+      guilds: {
+        cache: new Map(),
+        fetch: vi.fn(async (id) => {
+          handledIds.push(id);
+          if (id === '111111111111111102') {
+            await ownGate;
+          }
+          return { id };
+        }),
+      },
+    };
+    const configStore = { invalidate: vi.fn() };
+
+    const stop = startEventQueueWorker(client, configStore, redis, {
+      slowPollMs: 60_000,
+      fastPollMs: 50,
+      jobTimeoutMs: 55,
+      hungAbandonMs: 10_000,
+      postLeaseRecoveryDelayMs: 90,
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 40));
+      // ownJob is actively running inside THIS worker instance
+      expect(handledIds).toEqual(['111111111111111102']);
+      // Simulate both leases expiring (old instance died, own lease expired while still running)
+      redis.kv.delete(`${EVENT_QUEUE_LEASE_PREFIX}old-inst-job`);
+      redis.kv.delete(`${EVENT_QUEUE_LEASE_PREFIX}own-inst-job`);
+
+      // Wait for one-shot post-lease recovery timer (90ms) to fire & wake worker
+      await new Promise((r) => setTimeout(r, 150));
+
+      // old-inst-job MUST have been recovered (with _retries=1) and processed exactly once!
+      expect(handledIds.filter((id) => id === '111111111111111101')).toHaveLength(1);
+      // own-inst-job MUST NOT have been recovered/duplicated by its own worker!
+      expect(handledIds.filter((id) => id === '111111111111111102')).toHaveLength(1);
+
+      // Count lrange calls: 1 at startup + 1 one-shot post-lease = exactly 2 (no continuous polling)
+      const lrangeAfterFirst = redis.lrange.mock.calls.length;
+      expect(lrangeAfterFirst).toBe(2);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(redis.lrange.mock.calls.length).toBe(2);
+
+      // Finish own job cleanly
+      resolveOwn();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(redis.lists.get(EVENT_QUEUE_PROCESSING) || []).toHaveLength(0);
+    } finally {
+      stop();
     }
   });
 });

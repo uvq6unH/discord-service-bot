@@ -20,6 +20,7 @@ export const EVENT_QUEUE_FAST_POLL_MS = 2_000;
 export const EVENT_QUEUE_JOB_TIMEOUT_MS = 45_000;
 export const EVENT_QUEUE_HUNG_ABANDON_MS = 300_000;
 export const EVENT_QUEUE_LEASE_TTL_S = 120;
+export const EVENT_QUEUE_POST_LEASE_RECOVERY_MS = (EVENT_QUEUE_LEASE_TTL_S * 1000) + 5_000;
 export const EVENT_QUEUE_MAX_RETRIES = 3;
 
 async function pushToDlq(redis, job, errorMsg, extra = {}) {
@@ -40,18 +41,19 @@ async function pushToDlq(redis, job, errorMsg, extra = {}) {
  * Jobs with an active Redis lease belong to another live instance (e.g. rolling deploy) and are left untouched.
  * Each recovered job increments _retries; once _retries >= maxRetries it is moved to event_queue:dlq.
  */
-export async function recoverProcessingQueue(redis, { maxRetries = EVENT_QUEUE_MAX_RETRIES } = {}) {
+export async function recoverProcessingQueue(redis, { maxRetries = EVENT_QUEUE_MAX_RETRIES, ownActiveJobIds = null } = {}) {
   if (!redis || typeof redis.lrange !== 'function') {
-    return { recovered: 0, dlq: 0, skippedLeased: 0 };
+    return { recovered: 0, dlq: 0, skippedLeased: 0, skippedOwnActive: 0 };
   }
   const items = await redis.lrange(EVENT_QUEUE_PROCESSING, 0, -1).catch(() => []);
   if (!Array.isArray(items) || items.length === 0) {
-    return { recovered: 0, dlq: 0, skippedLeased: 0 };
+    return { recovered: 0, dlq: 0, skippedLeased: 0, skippedOwnActive: 0 };
   }
 
   let recovered = 0;
   let dlq = 0;
   let skippedLeased = 0;
+  let skippedOwnActive = 0;
 
   for (const raw of items) {
     let job;
@@ -65,6 +67,10 @@ export async function recoverProcessingQueue(redis, { maxRetries = EVENT_QUEUE_M
     }
 
     const jobId = job?._jobId ? String(job._jobId) : '';
+    if (jobId && ownActiveJobIds?.has?.(jobId)) {
+      skippedOwnActive += 1;
+      continue;
+    }
     if (jobId && typeof redis.get === 'function') {
       const activeLease = await redis.get(`${EVENT_QUEUE_LEASE_PREFIX}${jobId}`).catch(() => null);
       if (activeLease) {
@@ -93,10 +99,10 @@ export async function recoverProcessingQueue(redis, { maxRetries = EVENT_QUEUE_M
     }
   }
 
-  if (recovered > 0 || dlq > 0 || skippedLeased > 0) {
-    console.log(`[event-queue] Startup recovery: recovered=${recovered}, dlq=${dlq}, skippedLeased=${skippedLeased}`);
+  if (recovered > 0 || dlq > 0 || skippedLeased > 0 || skippedOwnActive > 0) {
+    console.log(`[event-queue] Recovery: recovered=${recovered}, dlq=${dlq}, skippedLeased=${skippedLeased}, skippedOwnActive=${skippedOwnActive}`);
   }
-  return { recovered, dlq, skippedLeased };
+  return { recovered, dlq, skippedLeased, skippedOwnActive };
 }
 
 export function startEventQueueWorker(client, configStore, redis, deps = {}) {
@@ -110,15 +116,18 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
     fastPollMs = EVENT_QUEUE_FAST_POLL_MS,
     jobTimeoutMs = EVENT_QUEUE_JOB_TIMEOUT_MS,
     hungAbandonMs = EVENT_QUEUE_HUNG_ABANDON_MS,
+    postLeaseRecoveryDelayMs = EVENT_QUEUE_POST_LEASE_RECOVERY_MS,
     maxRetries = EVENT_QUEUE_MAX_RETRIES,
   } = deps;
 
   const MAX_RETRIES = maxRetries;
   let isRunning = true;
   let sleepTimer = null;
+  let postLeaseRecoveryTimer = null;
   let resolveSleep = null;
   let lastActiveAt = 0;
   const inFlightJobs = new Map();
+  const ownActiveJobIds = new Set();
 
   const sleepInterruptible = (ms) => new Promise((resolve) => {
     resolveSleep = () => {
@@ -435,9 +444,27 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
   };
 
   const loop = async () => {
-    await recoverProcessingQueue(redis, { maxRetries: MAX_RETRIES }).catch((err) => {
+    const startupRec = await recoverProcessingQueue(redis, { maxRetries: MAX_RETRIES, ownActiveJobIds }).catch((err) => {
       console.warn('[event-queue] Startup recovery failed:', err?.message ?? err);
+      return { recovered: 0, dlq: 0, skippedLeased: 0, skippedOwnActive: 0 };
     });
+
+    // One-shot post-lease recovery: if another instance held a lease at startup and died mid-job,
+    // recover it once after the lease TTL expires without continuous polling or touching our own active jobs.
+    if (startupRec?.skippedLeased > 0 && isRunning) {
+      postLeaseRecoveryTimer = setTimeout(async () => {
+        postLeaseRecoveryTimer = null;
+        if (!isRunning) return;
+        const delayedRec = await recoverProcessingQueue(redis, { maxRetries: MAX_RETRIES, ownActiveJobIds }).catch((err) => {
+          console.warn('[event-queue] Post-lease recovery failed:', err?.message ?? err);
+          return { recovered: 0, dlq: 0, skippedLeased: 0, skippedOwnActive: 0 };
+        });
+        if (delayedRec?.recovered > 0) {
+          triggerWake();
+        }
+      }, postLeaseRecoveryDelayMs);
+      postLeaseRecoveryTimer.unref?.();
+    }
 
     while (isRunning) {
       try {
@@ -482,6 +509,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
 
             const jobPromise = Promise.resolve().then(() => processJob(job));
             inFlightJobs.set(jobKey, jobPromise);
+            if (jobId) ownActiveJobIds.add(jobId);
 
             const cleanupAfterSettle = async (err) => {
               if (abandoned) return;
@@ -489,6 +517,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
               if (jobTimer) { clearTimeout(jobTimer); jobTimer = null; }
               if (abandonTimer) { clearTimeout(abandonTimer); abandonTimer = null; }
               inFlightJobs.delete(jobKey);
+              if (jobId) ownActiveJobIds.delete(jobId);
               await finalizeProcessingItem(useLmove ? raw : null, jobId);
               if (err) {
                 const retries = Number(job?._retries ?? job?.retries ?? 0);
@@ -514,6 +543,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
                     if (settled || abandoned) return;
                     abandoned = true;
                     inFlightJobs.delete(jobKey);
+                    if (jobId) ownActiveJobIds.delete(jobId);
                     await finalizeProcessingItem(useLmove ? raw : null, jobId);
                     await pushToDlq(redis, job, `Job hung past abandon threshold (${hungAbandonMs}ms)`, {
                       _abandonedAt: new Date().toISOString(),
@@ -551,6 +581,10 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
 
   const stopFn = () => {
     isRunning = false;
+    if (postLeaseRecoveryTimer) {
+      clearTimeout(postLeaseRecoveryTimer);
+      postLeaseRecoveryTimer = null;
+    }
     resolveSleep?.();
   };
   stopFn.wake = triggerWake;
