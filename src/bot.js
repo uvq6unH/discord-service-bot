@@ -37,7 +37,7 @@ import { startEsportsWorker }                  from './bot/esportsWorker.js';
 import { startCounterRefreshLoop }              from './bot/services/countersEngine.js';
 import { handleVoiceStateUpdate }             from './bot/tempVoice.js';
 import { handleXp }                            from './bot/xpHandler.js';
-import { runAutoMod, runMentionReact }         from './bot/autoMod.js';
+import { runAutoMod, runMentionReact, handleAutoModMessageUpdate } from './bot/autoMod.js';
 import { handleSocialEmbedFix }                from './bot/socialEmbedFix.js';
 import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig }                       from './configDefaults.js';
@@ -717,6 +717,15 @@ export function createBot(configStore, stateStore, redis = null) {
           await interaction.reply(payload).catch(() => null);
         }
       }
+    }
+  });
+
+  // ── MessageUpdate handler (AutoMod on edited messages) ──────────────────────
+  client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
+    try {
+      await handleAutoModMessageUpdate(oldMessage, newMessage, { configStore, client });
+    } catch (err) {
+      console.error('[automod] MessageUpdate error:', err?.message ?? err);
     }
   });
 

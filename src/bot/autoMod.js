@@ -35,12 +35,15 @@ function checkAntiSpam(guildId, userId, now = Date.now()) {
 
 /**
  * Kiểm tra và xử lý automod (bad words + anti-link + anti-spam).
+ * @param {object} [options]
+ * @param {boolean} [options.isEdit=false] True khi gọi từ MessageUpdate (không tính vào bộ đếm spam).
  * @returns {Promise<boolean>} true nếu tin nhắn bị block (caller nên return)
  */
-export async function runAutoMod(message, config, client) {
-  if (!config.autoModEnabled) return false;
+export async function runAutoMod(message, config, client, options = {}) {
+  if (!config?.autoModEnabled) return false;
   if (message.member?.permissions?.has(PermissionFlagsBits.ManageMessages)) return false;
 
+  const isEdit       = Boolean(options?.isEdit);
   const content      = (message.content ?? '').trim();
   const lowerContent = content.toLowerCase();
   const hasBadWord   = (config.badWords || []).some((w) => w && lowerContent.includes(w.toLowerCase()));
@@ -48,7 +51,7 @@ export async function runAutoMod(message, config, client) {
   // Regex chỉ match URL có domain thực (tránh false-positive với "https://" bare không có domain).
   const hasBlockedLink = config.antiLinkEnabled && /https?:\/\/\S+\.\S+|discord\.gg\/\S+/i.test(content);
   const now = Date.now();
-  const isSpam = Boolean(config.moderation?.antiSpam) && checkAntiSpam(message.guild?.id, message.author?.id, now);
+  const isSpam = !isEdit && Boolean(config.moderation?.antiSpam) && checkAntiSpam(message.guild?.id, message.author?.id, now);
 
   if (!hasBadWord && !hasBlockedLink && !isSpam) return false;
 
@@ -80,9 +83,41 @@ export async function runAutoMod(message, config, client) {
   await sendLog(
     message.guild,
     config,
-    `AutoMod blocked ${message.author?.tag ?? message.author?.id}: ${reasonLabel}`
+    `AutoMod blocked ${message.author?.tag ?? message.author?.id}: ${reasonLabel}${isEdit ? ' (edited)' : ''}`
   );
   return true;
+}
+
+/**
+ * Xử lý sự kiện MessageUpdate cho AutoMod:
+ * - Hỗ trợ partial message (fetch nếu cần).
+ * - Bỏ qua cập nhật không có editedTimestamp (embed unfurl, pin, v.v.).
+ * - Bỏ qua tin của bot, DM, và cập nhật chỉ do embed (nội dung không đổi).
+ * - Gọi runAutoMod với isEdit: true (không tính vào bộ đếm spam).
+ */
+export async function handleAutoModMessageUpdate(oldMessage, newMessage, { configStore, client, autoModFn = runAutoMod } = {}) {
+  if (!newMessage) return false;
+
+  let resolved = newMessage;
+  if (resolved.partial) {
+    resolved = await resolved.fetch?.().catch(() => null);
+    if (!resolved) return false;
+  }
+
+  if (!resolved.guild || resolved.author?.bot) return false;
+
+  // Bỏ qua cập nhật không phải chỉnh sửa nội dung (vd: embed unfurl trên partial message)
+  if (!resolved.editedTimestamp) return false;
+
+  // Nếu có oldMessage đầy đủ và nội dung không thay đổi → cập nhật chỉ do embed/metadata
+  if (oldMessage && !oldMessage.partial && oldMessage.content === resolved.content) {
+    return false;
+  }
+
+  const config = await configStore?.getGuildConfig?.(resolved.guild.id, { includeSecrets: false }).catch(() => null);
+  if (!config || config.enabled === false) return false;
+
+  return Boolean(await autoModFn(resolved, config, client, { isEdit: true }));
 }
 
 /**
