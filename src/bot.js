@@ -173,6 +173,7 @@ export function createBot(configStore, stateStore, redis = null) {
       Partials.Reaction,
       Partials.User
     ],
+    allowedMentions: { parse: [] },
     rest: { ...(restOptions || {}), rejectOnRateLimit },
   });
   if (restOptions) {

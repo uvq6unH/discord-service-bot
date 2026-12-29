@@ -898,7 +898,10 @@ export async function initLavalink(client) {
       }
       return;
     }
-    ch?.send(`⚠️ Lỗi phát nhạc: ${payload?.exception?.message ?? 'unknown error'}`).catch(() => null);
+    ch?.send({
+      content: `⚠️ Lỗi phát nhạc: ${payload?.exception?.message ?? 'unknown error'}`,
+      allowedMentions: { parse: [] },
+    }).catch(() => null);
     player.skip().catch(() => null);
   });
 
@@ -928,7 +931,16 @@ export async function initLavalink(client) {
             const nextTrack = res.tracks.find((t) => t.info.identifier !== lastTrack.info.identifier) ?? res.tracks[0];
             await player.queue.add(nextTrack);
             const ch = player.get('textChannel');
-            ch?.send(`📻 **Auto-Play (Radio Mode):** Tự động phát bài liên quan tiếp theo: **[${nextTrack.info.title}](${nextTrack.info.uri})**`).catch(() => null);
+            const safeUri = typeof nextTrack.info?.uri === 'string' && /^https?:\/\//i.test(nextTrack.info.uri)
+              ? nextTrack.info.uri
+              : '';
+            const trackLabel = safeUri
+              ? `**[${nextTrack.info.title}](${safeUri})**`
+              : `**${nextTrack.info.title ?? 'Unknown'}**`;
+            ch?.send({
+              content: `📻 **Auto-Play (Radio Mode):** Tự động phát bài liên quan tiếp theo: ${trackLabel}`,
+              allowedMentions: { parse: [] },
+            }).catch(() => null);
             await player.play();
             return;
           }

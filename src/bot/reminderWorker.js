@@ -20,6 +20,7 @@ import { resolveEmojiNames } from './emojiMap.js';
 import { withRedisLock } from '../distributedLock.js';
 import { isGuildInaccessible, setGuildLifecycle } from '../guildLifecycle.js';
 import { parseRedisImageRef, getReminderImage, deleteReminderImage } from '../reminderImageStore.js';
+import { sanitizeAllMentions } from '../commandAccess.js';
 
 export function isValidImageUrl(url) {
   if (!url || typeof url !== 'string') return false;
@@ -884,8 +885,12 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
   const roleMentions = roleIds.map((id) => `<@&${id}>`).join(' ');
 
   const mentions = [userMentions, roleMentions].filter(Boolean).join(' ');
-  const resolvedMsg = resolveEmojiNames(reminder.message, guild);
+  const resolvedMsg = sanitizeAllMentions(resolveEmojiNames(reminder.message, guild));
   const finalText = mentions ? `${mentions} ${resolvedMsg}` : resolvedMsg;
+  const hasExplicitMentions = ids.length > 0 || roleIds.length > 0;
+  const allowedMentions = hasExplicitMentions
+    ? { parse: [], users: ids.map(String), roles: roleIds.map(String) }
+    : { parse: [] };
   // Backward-compatible footprint token kept strictly for legacy Oracle message matching (not appended to outgoing text)
   const legacyFootprint = `\u200B[rid:${reminder.id}:${scheduledTimeMs}]\u200B`;
 
@@ -1091,7 +1096,9 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
 
     logReminderEvent('DISPATCH_STARTED', { occurrenceId, reminderId: reminder.id, token: leaseToken });
     
-    let sendPayload = finalText;
+    let sendPayload = hasExplicitMentions
+      ? { content: finalText, allowedMentions }
+      : finalText;
     const cleanImageUrl = typeof reminder.imageUrl === 'string' ? reminder.imageUrl.trim() : '';
     const redisImgId = parseRedisImageRef(cleanImageUrl);
     if (redisImgId) {
@@ -1108,6 +1115,7 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
             content: finalText,
             embeds: [embed],
             files: [attachment],
+            allowedMentions,
           };
         } else {
           console.warn(`[reminder] Image ref ${cleanImageUrl} missing for ${reminder.id} in guild ${guild.id}; sending text-only.`);
@@ -1123,17 +1131,18 @@ export async function processOneReminder(reminder, guild, referenceNow = Date.no
       sendPayload = {
         content: finalText,
         embeds: [embed],
+        allowedMentions,
       };
     }
 
     let sendPromise = channel.send(sendPayload);
-    if (typeof sendPayload !== 'string') {
+    if (typeof sendPayload !== 'string' && Array.isArray(sendPayload.embeds) && sendPayload.embeds.length > 0) {
       sendPromise = sendPromise.catch(async (embedErr) => {
         const isPerm = embedErr?.status === 403 || embedErr?.code === 50013 || embedErr?.code === 50001;
         const isBadEmbed = embedErr?.code === 50035;
         if (isPerm || isBadEmbed) {
           console.warn(`[reminder] Embed send failed (${embedErr.message}) for ${reminder.id}. Falling back to plain text send.`);
-          return channel.send(finalText);
+          return channel.send(hasExplicitMentions ? { content: finalText, allowedMentions } : finalText);
         }
         throw embedErr;
       });
