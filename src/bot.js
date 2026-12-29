@@ -402,7 +402,12 @@ export function createBot(configStore, stateStore, redis = null) {
           writeGuildMetaCache,
           updatePresence: _updatePresence,
         });
-        if (typeof stopQueue === 'function') cleanupCallbacks.add(stopQueue);
+        if (typeof stopQueue === 'function') {
+          if (typeof stopQueue.wake === 'function') {
+            readyClient.wakeEventQueue = stopQueue.wake;
+          }
+          cleanupCallbacks.add(stopQueue);
+        }
       }
 
     })().catch((err) => console.error('[bot] Startup error:', err));

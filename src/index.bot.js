@@ -28,6 +28,7 @@ import { validateBotEnvironment } from './env.js';
 import { createUpstashFromEnv } from './upstash.js';
 import { cleanupQuizTempDir } from './bot/lolQuiz.js';
 import { createLogger } from './logger.js';
+import { WAKE_PATH, verifyWakeRequest } from './utils/internalWake.js';
 
 const log = createLogger('bot-boot');
 
@@ -79,11 +80,27 @@ const botClient   = createBot(configStore, stateStore, sharedRedis);
 let isShuttingDown = false;
 
 const healthServer = http.createServer(async (req, res) => {
+  const reqUrl = String(req.url || '/');
+  const reqPath = reqUrl.split('?')[0];
+
+  // Allow POST strictly on /internal/wake only (HMAC-protected with derived key + timestamp)
+  if (req.method === 'POST' && reqPath === WAKE_PATH) {
+    const verdict = verifyWakeRequest(req.headers?.['x-wake-ts'], req.headers?.['x-wake-sig']);
+    if (!verdict.ok) {
+      res.writeHead(verdict.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: verdict.error }));
+      return;
+    }
+    botClient?.wakeEventQueue?.();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405).end();
     return;
   }
-  const reqPath = String(req.url || '/');
   const isHealth = reqPath.startsWith('/health');
   const isReady = reqPath.startsWith('/ready');
   if (process.env.NODE_ENV === 'production' && !isHealth && !isReady) {

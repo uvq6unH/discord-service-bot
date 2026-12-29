@@ -217,6 +217,10 @@ export class UpstashClient {
   lpush(key, ...values)             { return this._request(['LPUSH', key, ...values]); }
   blpop(key, timeoutSeconds = 1)    { return this._request(['BLPOP', key, String(timeoutSeconds)]); }
   rpush(key, ...values)             { return this._request(['RPUSH', key, ...values]); }
+  lmove(source, destination, whereFrom = 'LEFT', whereTo = 'RIGHT') {
+    return this._request(['LMOVE', source, destination, whereFrom, whereTo]);
+  }
+  lrem(key, count, value)           { return this._request(['LREM', key, String(count), value]); }
   lrange(key, start, stop)          { return this._request(['LRANGE', key, String(start), String(stop)]); }
   ltrim(key, start, stop)           { return this._request(['LTRIM', key, String(start), String(stop)]); }
   llen(key)                         { return this._request(['LLEN', key]); }

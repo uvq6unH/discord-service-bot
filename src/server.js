@@ -10,6 +10,7 @@ import { createAuthRouter } from './auth.js';
 import { createCsrfProtection } from './csrf.js';
 import { createGuildService } from './guildService.js';
 import { buildBotInviteUrl } from './utils/inviteUrl.js';
+import { notifyBotWake } from './utils/internalWake.js';
 import { GUILD_LIFECYCLE_KEY, getGuildLifecycle } from './guildLifecycle.js';
 import { safeJsonParse } from './safeJson.js';
 import { createLogger } from './logger.js';
@@ -128,7 +129,11 @@ function isValidHttpUrl(raw) {
  */
 async function pushEventQueue(redis, job) {
   if (!redis) return;
-  await redis.rpush('event_queue', JSON.stringify(job));
+  const envelope = job && typeof job === 'object'
+    ? { ...job, _jobId: job._jobId || crypto.randomUUID() }
+    : job;
+  await redis.rpush('event_queue', JSON.stringify(envelope));
+  notifyBotWake();
 }
 
 function requireGuildId(req, res, next) {

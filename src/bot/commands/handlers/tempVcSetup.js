@@ -11,7 +11,31 @@ async function executeSetupDefault(guild, configStore, options = {}) {
     throw new Error('ConfigStore not available.');
   }
 
-  const { categoryId, channelName = '➕ Join to Create' } = options;
+  const { categoryId, channelName = '➕ Join to Create', forceCreate = false } = options;
+
+  // Idempotent guard: reuse existing valid Master channel when already configured
+  if (!forceCreate && typeof store.getGuildConfig === 'function') {
+    const existingCfg = await store.getGuildConfig(guild.id, { fresh: true }).catch(() => null);
+    if (existingCfg?.tempVcMasterChannelId) {
+      const existingMaster = guild.channels.cache.get(existingCfg.tempVcMasterChannelId)
+        || await guild.channels.fetch(existingCfg.tempVcMasterChannelId).catch(() => null);
+      if (existingMaster) {
+        const existingCategory = existingCfg.tempVcCategoryId
+          ? (guild.channels.cache.get(existingCfg.tempVcCategoryId)
+            || await guild.channels.fetch(existingCfg.tempVcCategoryId).catch(() => null))
+          : null;
+        if (!existingCfg.tempVcEnabled) {
+          await store.updateGuildConfig(guild.id, {
+            tempVcEnabled: true,
+            tempVcMasterChannelId: existingMaster.id,
+            tempVcCategoryId: existingCategory?.id || existingCfg.tempVcCategoryId || '',
+            tempVcControlChannelId: existingCfg.tempVcControlChannelId || '',
+          });
+        }
+        return { category: existingCategory, masterChannel: existingMaster, reused: true };
+      }
+    }
+  }
 
   // Resolve or create category
   let category = null;

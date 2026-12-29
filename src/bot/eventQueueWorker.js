@@ -11,8 +11,93 @@ import { ChannelType } from 'discord.js';
 import { applyBotProfileUpdate } from './botProfile.js';
 import { isBotOwnedChannel, unmarkBotOwnedChannel } from '../roleSafety.js';
 
+export const EVENT_QUEUE = 'event_queue';
+export const EVENT_QUEUE_PROCESSING = 'event_queue:processing';
+export const EVENT_QUEUE_DLQ = 'event_queue:dlq';
+export const EVENT_QUEUE_LEASE_PREFIX = 'event_queue:lease:';
 export const EVENT_QUEUE_SLOW_POLL_MS = 60_000;
 export const EVENT_QUEUE_FAST_POLL_MS = 2_000;
+export const EVENT_QUEUE_JOB_TIMEOUT_MS = 45_000;
+export const EVENT_QUEUE_HUNG_ABANDON_MS = 300_000;
+export const EVENT_QUEUE_LEASE_TTL_S = 120;
+export const EVENT_QUEUE_MAX_RETRIES = 3;
+
+async function pushToDlq(redis, job, errorMsg, extra = {}) {
+  if (typeof redis?.lpush !== 'function') return;
+  await redis.lpush(EVENT_QUEUE_DLQ, JSON.stringify({
+    ...job,
+    _error: String(errorMsg),
+    _failedAt: new Date().toISOString(),
+    ...extra,
+  })).catch(() => null);
+  if (typeof redis.ltrim === 'function') {
+    await redis.ltrim(EVENT_QUEUE_DLQ, 0, 99).catch(() => null);
+  }
+}
+
+/**
+ * Recover unleased orphaned jobs left in event_queue:processing after a crash/restart.
+ * Jobs with an active Redis lease belong to another live instance (e.g. rolling deploy) and are left untouched.
+ * Each recovered job increments _retries; once _retries >= maxRetries it is moved to event_queue:dlq.
+ */
+export async function recoverProcessingQueue(redis, { maxRetries = EVENT_QUEUE_MAX_RETRIES } = {}) {
+  if (!redis || typeof redis.lrange !== 'function') {
+    return { recovered: 0, dlq: 0, skippedLeased: 0 };
+  }
+  const items = await redis.lrange(EVENT_QUEUE_PROCESSING, 0, -1).catch(() => []);
+  if (!Array.isArray(items) || items.length === 0) {
+    return { recovered: 0, dlq: 0, skippedLeased: 0 };
+  }
+
+  let recovered = 0;
+  let dlq = 0;
+  let skippedLeased = 0;
+
+  for (const raw of items) {
+    let job;
+    try {
+      job = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+      if (typeof redis.lrem === 'function') await redis.lrem(EVENT_QUEUE_PROCESSING, 1, raw).catch(() => null);
+      await pushToDlq(redis, { raw: String(raw).slice(0, 500) }, 'Corrupt JSON in processing queue');
+      dlq += 1;
+      continue;
+    }
+
+    const jobId = job?._jobId ? String(job._jobId) : '';
+    if (jobId && typeof redis.get === 'function') {
+      const activeLease = await redis.get(`${EVENT_QUEUE_LEASE_PREFIX}${jobId}`).catch(() => null);
+      if (activeLease) {
+        skippedLeased += 1;
+        continue;
+      }
+    }
+
+    if (typeof redis.lrem === 'function') {
+      await redis.lrem(EVENT_QUEUE_PROCESSING, 1, raw).catch(() => null);
+    }
+
+    const nextRetries = Number(job?._retries ?? job?.retries ?? 0) + 1;
+    const updatedJob = {
+      ...job,
+      _retries: nextRetries,
+      _recoveredAt: new Date().toISOString(),
+    };
+
+    if (nextRetries >= maxRetries) {
+      await pushToDlq(redis, updatedJob, 'Exceeded max retries during crash recovery');
+      dlq += 1;
+    } else if (typeof redis.rpush === 'function') {
+      await redis.rpush(EVENT_QUEUE, JSON.stringify(updatedJob)).catch(() => null);
+      recovered += 1;
+    }
+  }
+
+  if (recovered > 0 || dlq > 0 || skippedLeased > 0) {
+    console.log(`[event-queue] Startup recovery: recovered=${recovered}, dlq=${dlq}, skippedLeased=${skippedLeased}`);
+  }
+  return { recovered, dlq, skippedLeased };
+}
 
 export function startEventQueueWorker(client, configStore, redis, deps = {}) {
   if (!redis) return null;
@@ -21,11 +106,41 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
     writeGuildCache,
     writeGuildMetaCache,
     updatePresence,
+    slowPollMs = EVENT_QUEUE_SLOW_POLL_MS,
+    fastPollMs = EVENT_QUEUE_FAST_POLL_MS,
+    jobTimeoutMs = EVENT_QUEUE_JOB_TIMEOUT_MS,
+    hungAbandonMs = EVENT_QUEUE_HUNG_ABANDON_MS,
+    maxRetries = EVENT_QUEUE_MAX_RETRIES,
   } = deps;
 
-  const EVENT_QUEUE = 'event_queue';
-  const MAX_RETRIES = 3;
+  const MAX_RETRIES = maxRetries;
   let isRunning = true;
+  let sleepTimer = null;
+  let resolveSleep = null;
+  let lastActiveAt = 0;
+  const inFlightJobs = new Map();
+
+  const sleepInterruptible = (ms) => new Promise((resolve) => {
+    resolveSleep = () => {
+      resolveSleep = null;
+      if (sleepTimer) {
+        clearTimeout(sleepTimer);
+        sleepTimer = null;
+      }
+      resolve();
+    };
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null;
+      resolveSleep = null;
+      resolve();
+    }, ms);
+    sleepTimer.unref?.();
+  });
+
+  const triggerWake = () => {
+    lastActiveAt = Date.now();
+    resolveSleep?.();
+  };
 
   const processJob = async (job) => {
     if (!job || typeof job !== 'object') return;
@@ -41,7 +156,7 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
 
     if (type === 'sync_commands') {
       if (!guildId) return;
-      const config = await configStore.getGuildConfig(guildId).catch(() => null);
+      const config = await configStore.getGuildConfig(guildId);
       if (!config) return;
 
       try {
@@ -215,16 +330,28 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         if (panel.imageUrl) {
           embed.setImage(panel.imageUrl);
         }
-        const msg = await channel.send({ embeds: [embed] });
-        if (panel.id && msg?.id) {
-          const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
-          await configStore.updateGuildConfig(guildId, { selfRolePanels: updatedPanels }).catch(() => null);
+        // Idempotent: edit existing panel message if it still exists instead of double-posting
+        let msg = null;
+        if (panel.messageId && typeof channel.messages?.fetch === 'function') {
+          const existingMsg = await channel.messages.fetch(panel.messageId).catch(() => null);
+          if (existingMsg && typeof existingMsg.edit === 'function') {
+            await existingMsg.edit({ embeds: [embed] });
+            msg = existingMsg;
+            console.log(`[event-queue] Updated existing reaction self-role panel "${panel.title}" (${panel.messageId}) in ${panel.channelId}`);
+          }
         }
-        console.log(`[event-queue] Posted reaction self-role panel "${panel.title}" to ${panel.channelId}`);
+        if (!msg) {
+          msg = await channel.send({ embeds: [embed] });
+          if (panel.id && msg?.id) {
+            const updatedPanels = panels.map((p) => (p.id === panel.id ? { ...p, messageId: msg.id } : p));
+            await configStore.updateGuildConfig(guildId, { selfRolePanels: updatedPanels }).catch(() => null);
+          }
+          console.log(`[event-queue] Posted reaction self-role panel "${panel.title}" to ${panel.channelId}`);
 
-        for (const r of panel.roles) {
-          if (r.emoji && r.emoji.trim()) {
-            await msg.react(r.emoji.trim()).catch((err) => console.warn(`[reaction-role] Failed to react ${r.emoji}:`, err.message));
+          for (const r of panel.roles) {
+            if (r.emoji && r.emoji.trim()) {
+              await msg.react(r.emoji.trim()).catch((err) => console.warn(`[reaction-role] Failed to react ${r.emoji}:`, err.message));
+            }
           }
         }
       } catch (err) {
@@ -284,14 +411,40 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
     }
   };
 
-  const SLOW_POLL_MS = EVENT_QUEUE_SLOW_POLL_MS;
-  const FAST_POLL_MS = EVENT_QUEUE_FAST_POLL_MS;
-  let lastActiveAt = 0;
+  const finalizeProcessingItem = async (raw, jobId) => {
+    if (raw != null && typeof redis.lrem === 'function') {
+      await redis.lrem(EVENT_QUEUE_PROCESSING, 1, raw).catch(() => null);
+    }
+    if (jobId && typeof redis.del === 'function') {
+      await redis.del(`${EVENT_QUEUE_LEASE_PREFIX}${jobId}`).catch(() => null);
+    }
+  };
+
+  const handleJobFailure = async (job, errMsg) => {
+    const retries = Number(job?._retries ?? job?.retries ?? 0);
+    if (retries + 1 < MAX_RETRIES && typeof redis.rpush === 'function') {
+      await redis.rpush(EVENT_QUEUE, JSON.stringify({
+        ...job,
+        _retries: retries + 1,
+        _lastError: String(errMsg),
+        _retriedAt: new Date().toISOString(),
+      })).catch(() => null);
+    } else {
+      await pushToDlq(redis, { ...job, _retries: retries + 1 }, errMsg);
+    }
+  };
 
   const loop = async () => {
+    await recoverProcessingQueue(redis, { maxRetries: MAX_RETRIES }).catch((err) => {
+      console.warn('[event-queue] Startup recovery failed:', err?.message ?? err);
+    });
+
     while (isRunning) {
       try {
-        const raw = await redis.lpop(EVENT_QUEUE).catch(() => null);
+        const useLmove = typeof redis.lmove === 'function';
+        const raw = useLmove
+          ? await redis.lmove(EVENT_QUEUE, EVENT_QUEUE_PROCESSING, 'LEFT', 'RIGHT').catch(() => null)
+          : await redis.lpop(EVENT_QUEUE).catch(() => null);
 
         if (raw) {
           lastActiveAt = Date.now();
@@ -300,54 +453,106 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
             job = typeof raw === 'string' ? JSON.parse(raw) : raw;
           } catch {
             job = null;
+            if (useLmove) await finalizeProcessingItem(raw, '');
           }
+
           if (job) {
-            let jobTimer = null;
-            const jobPromise = Promise.resolve().then(() => processJob(job));
-            // Prevent unhandledRejection if the timeout wins before jobPromise rejects.
-            jobPromise.catch(() => null);
-            try {
-              await Promise.race([
-                jobPromise,
-                new Promise((_, reject) => {
-                  jobTimer = setTimeout(() => reject(new Error(`Job ${job.type || 'unknown'} timed out after 45s`)), 45_000);
-                  jobTimer.unref?.();
-                }),
-              ]);
-            } catch (jobErr) {
-              const retries = Number(job._retries || 0);
-              console.error(`[event-queue] Job ${job.type || 'unknown'} failed (attempt ${retries + 1}):`, jobErr?.message || jobErr);
-              if (retries < 2 && typeof redis.rpush === 'function') {
-                await redis.rpush(EVENT_QUEUE, JSON.stringify({ ...job, _retries: retries + 1 })).catch(() => null);
-              } else if (typeof redis.lpush === 'function') {
-                await redis.lpush('event_queue:dlq', JSON.stringify({
-                  ...job,
-                  _error: String(jobErr?.message || jobErr),
-                  _failedAt: new Date().toISOString(),
-                })).catch(() => null);
-                if (typeof redis.ltrim === 'function') {
-                  await redis.ltrim('event_queue:dlq', 0, 99).catch(() => null);
-                }
+            const jobId = String(job._jobId || '');
+            const jobKey = jobId || `${job.type || 'unknown'}:${job.guildId || 'global'}`;
+
+            // Do not execute a duplicate concurrently while an earlier invocation is still running
+            if (inFlightJobs.has(jobKey)) {
+              if (useLmove) await finalizeProcessingItem(raw, '');
+              if (typeof redis.rpush === 'function') {
+                await redis.rpush(EVENT_QUEUE, typeof raw === 'string' ? raw : JSON.stringify(job)).catch(() => null);
               }
-            } finally {
-              if (jobTimer) clearTimeout(jobTimer);
+              await sleepInterruptible(fastPollMs);
+              continue;
+            }
+
+            if (jobId && typeof redis.set === 'function') {
+              await redis.set(`${EVENT_QUEUE_LEASE_PREFIX}${jobId}`, '1', 'EX', EVENT_QUEUE_LEASE_TTL_S).catch(() => null);
+            }
+
+            let settled = false;
+            let timedOut = false;
+            let abandoned = false;
+            let jobTimer = null;
+            let abandonTimer = null;
+
+            const jobPromise = Promise.resolve().then(() => processJob(job));
+            inFlightJobs.set(jobKey, jobPromise);
+
+            const cleanupAfterSettle = async (err) => {
+              if (abandoned) return;
+              settled = true;
+              if (jobTimer) { clearTimeout(jobTimer); jobTimer = null; }
+              if (abandonTimer) { clearTimeout(abandonTimer); abandonTimer = null; }
+              inFlightJobs.delete(jobKey);
+              await finalizeProcessingItem(useLmove ? raw : null, jobId);
+              if (err) {
+                const retries = Number(job?._retries ?? job?.retries ?? 0);
+                console.error(`[event-queue] Job ${job.type || 'unknown'} failed (attempt ${retries + 1}):`, err?.message || err);
+                await handleJobFailure(job, err?.message || err);
+              }
+            };
+
+            const settlePromise = jobPromise.then(
+              () => cleanupAfterSettle(null),
+              (err) => cleanupAfterSettle(err)
+            );
+
+            await Promise.race([
+              settlePromise,
+              new Promise((resolve) => {
+                jobTimer = setTimeout(() => {
+                  if (settled) { resolve(); return; }
+                  timedOut = true;
+                  console.warn(`[event-queue] Job ${job.type || 'unknown'} timed out after ${jobTimeoutMs}ms; skipping concurrent retry while still running.`);
+                  // Hung job abandon watchdog — prevents permanent slot leak if promise never settles
+                  abandonTimer = setTimeout(async () => {
+                    if (settled || abandoned) return;
+                    abandoned = true;
+                    inFlightJobs.delete(jobKey);
+                    await finalizeProcessingItem(useLmove ? raw : null, jobId);
+                    await pushToDlq(redis, job, `Job hung past abandon threshold (${hungAbandonMs}ms)`, {
+                      _abandonedAt: new Date().toISOString(),
+                    });
+                    console.error(`[event-queue] Abandoned permanently hung job ${job.type || 'unknown'} (${jobKey}) to DLQ.`);
+                  }, hungAbandonMs);
+                  abandonTimer.unref?.();
+                  resolve();
+                }, jobTimeoutMs);
+                jobTimer.unref?.();
+              }),
+            ]);
+
+            if (timedOut) {
+              // Move on to other jobs without re-enqueueing this one concurrently
+              await new Promise((resolve) => setImmediate(resolve));
+              continue;
             }
           }
           await new Promise((resolve) => setImmediate(resolve));
         } else {
           const inBurst = Date.now() - lastActiveAt < 30_000;
-          const waitMs = inBurst ? FAST_POLL_MS : SLOW_POLL_MS;
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          const waitMs = inBurst ? fastPollMs : slowPollMs;
+          await sleepInterruptible(waitMs);
         }
       } catch (err) {
         console.error('[event-queue] Worker error:', err.message);
-        await new Promise((resolve) => setTimeout(resolve, SLOW_POLL_MS));
+        await sleepInterruptible(slowPollMs);
       }
     }
   };
 
   loop();
-  console.log('[event-queue] Unified Real-time IPC Worker started (BLPOP / Fast-drain active)');
+  console.log('[event-queue] Unified IPC Worker started (LMOVE reliable queue / 60s idle poll + HTTP wake-up)');
 
-  return () => { isRunning = false; };
+  const stopFn = () => {
+    isRunning = false;
+    resolveSleep?.();
+  };
+  stopFn.wake = triggerWake;
+  return stopFn;
 }
