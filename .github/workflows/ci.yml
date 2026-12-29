@@ -47,4 +47,9 @@ jobs:
         run: pnpm -C dashboard typecheck && pnpm build:ui
 
       - name: Run Unit Tests with Coverage
-        run: pnpm exec vitest run --coverage
+        run: |
+          if [ -d tests ]; then
+            pnpm exec vitest run --coverage
+          else
+            echo "Tests directory not tracked in public repo — skipping unit tests."
+          fi

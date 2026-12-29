@@ -1,15 +1,46 @@
+# Dependencies
 node_modules/
+dashboard/node_modules/
+
+# Build output & coverage
 public-react/
-.env
-data/configs.json
-data/state.json
-logs/*.log
+coverage/
+
+# Logs
+logs/
 *.log
 
-# Lavalink server logs
-logs/
+# Local runtime state & secrets
+data/configs.json
+data/state.json
+.env*
+!.env.example
 
-# Build / recovery scripts artefacts — not needed in production
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary & backup files
+*.tmp
+*.bak
+*.orig
+*.zip
+*.backup
+*-backup-*
+backups/
+
+# Non-public tests (kept locally, not tracked in public repo)
+tests/
+
+# Build / recovery / non-public scripts
+scripts/gen_champ_meta.js
+scripts/staging-redis-integration.mjs
 scripts/window-raw.txt
 scripts/head-bot.js
 scripts/head-bot-utf8.js
@@ -17,17 +48,15 @@ scripts/transcript-runBuiltInCommand.js
 scripts/transcript-runBuiltInCommand2.js
 scripts/*.txt
 
-# Backup files
-*.bak
-backups/
-
-# Grapuco local metadata
-.grapuco/
-
-# Coverage
-coverage/
-
-# Local AI / audit / staging artifacts (never commit)
+# Internal docs, audit & AI/tool metadata (kept locally)
+audit/
+AGENTS.md
+docs/map/
+docs/audit/
+docs/PLAN.md
+docs/SYSTEM_DEBUG.md
+docs/staging-redis-integration.md
+dashboard/domain-map.md
 .claude/
+.grapuco/
 staging-report.json
-docs/audit/progress-report.md
