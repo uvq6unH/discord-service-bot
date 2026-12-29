@@ -13,7 +13,7 @@
 | **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | `295d6ed` |
 | **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | **ĐÃ SỬA** | `f19a545` |
 | **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | **ĐÃ SỬA** | `cf47da3` |
-| **H-01** | Đo & tối ưu quota Upstash Redis (phương án A–F đã duyệt) | **ĐÃ SỬA** | `f7d6319` + (commit H-01) |
+| **H-01** | Đo & tối ưu quota Upstash Redis (phương án A–F đã duyệt) | **ĐÃ SỬA** | `f7d6319`, `080d0dd` |
 
 ---
 
@@ -280,10 +280,19 @@
 - **Output SAU khi sửa:**
   - `pnpm check`: PASS (`Syntax check passed for 92 files.`)
   - `pnpm lint`: PASS (0 warnings)
-  - `pnpm exec vitest run --reporter=dot --maxWorkers=4`: PASS (`61 passed (61)`, `619 passed (619)`, 16.92s)
-  - *Ghi chú minh bạch:* Ở chế độ mặc định (full parallel workers), `tests/wave3Scalability.test.js:318` chạm ngưỡng `5000ms` (do socket keep-alive của undici trên `server.close(resolve)`); chạy standalone pass `11/11` (`2693ms`) và chạy toàn bộ suite với `--maxWorkers=4` pass `61/61` (`619/619`).
+  - `pnpm exec vitest run --reporter=dot` (chế độ mặc định, sau khi sửa nguyên nhân gốc trong `tests/wave3Scalability.test.js`): PASS (`63 passed (63)`, `628 passed (628)`, `6.34s` & `6.30s` 2 lần liên tiếp)
 - **Rủi ro hồi quy:** Thấp–trung bình theo đúng đánh đổi đã duyệt (IPC khi idle trễ tối đa `60s`, cache guild nền cập nhật `4h`, telemetry/analytics trễ `60s`/`5m` và có thể mất tối đa `60s` số liệu nếu process crash đột ngột, Live Console split-mode trễ tối đa `15s`).
 - **Việc bạn cần thử tay:**
   1. Đổi cấu hình bất kỳ trên Dashboard (ví dụ prefix hoặc reminder) → kiểm tra bot vẫn nhận cập nhật và tạo reminder sát giờ (`< 5 phút`) vẫn bắn đúng giờ.
   2. Chạy vài lệnh Discord → kiểm tra số liệu Analytics xuất hiện sau `~60s` và `pushLiveLog` không còn ghi spam mỗi lệnh.
   3. Theo dõi biểu đồ Upstash Command Usage trên Upstash Console sau 24h deploy để xác nhận mức giảm thực tế (~68% ở Baseline).
+
+---
+
+## Bổ sung sau review (`fix/audit-high`)
+
+| Commit | Nội dung | Kiểm chứng |
+| --- | --- | --- |
+| `178c0e6` | Chặn ping role không `mentionable` trong `/remind create` khi thiếu quyền `MentionEveryone`/`Administrator` (fail-closed nếu thiếu trường `mentionable`); `reminderWorker` lọc bỏ `guild.id` khỏi `reminder.roleIds` | `tests/fixH04RemindRoleMentionable.test.js` (FAIL Cases B/C/F trước khi sửa → PASS 6/6) |
+| `f3a91c6` | Thêm test cấu hình production thật (`NODE_ENV=production`, không override env/option) cho batch telemetry `60s` (gồm flush shutdown, bỏ `pushLiveLog`, bỏ `EXPIRE` lặp) và cache analytics `5m` (cả `fetchAnalytics` lẫn `GET /api/analytics`) | `tests/fixH01ProductionConfig.test.js` (PASS 3/3) |
+| `5b1e052` | Sửa nguyên nhân gốc timeout `5000ms` của `tests/wave3Scalability.test.js:318`: cô lập và khôi phục `UPSTASH_EMAIL`/`UPSTASH_API_KEY`/`UPTIMEROBOT_API_KEY` (Vitest nạp `.env` khiến `GET /api/status` gọi HTTP thật ra ngoài) + `server.closeAllConnections?.()` | Test giảm `5020ms → 38ms`; `pnpm exec vitest run --reporter=dot` mặc định pass 2 lần liên tiếp (`63/63`, `628/628`, `~6.3s`) |
