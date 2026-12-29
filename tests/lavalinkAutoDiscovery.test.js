@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import * as lavalinkMod from '../src/bot/music/lavalink.js';
@@ -34,6 +36,9 @@ describe('Hybrid Lavalink v4 Auto-Discovery & Self-Healing', () => {
     expect(resolveLavalinkMode({ LAVALINK_HOST: '' })).toBe('auto_public');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'auto' })).toBe('auto_public');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'AUTO' })).toBe('auto_public');
+    expect(resolveLavalinkMode({ LAVALINK_PUBLIC_FALLBACK: 'true' })).toBe('auto_public');
+    expect(resolveLavalinkMode({ LAVALINK_HOST: '', LAVALINK_PUBLIC_FALLBACK: 'true' })).toBe('auto_public');
+    expect(resolveLavalinkMode({ LAVALINK_HOST: 'auto', LAVALINK_PUBLIC_FALLBACK: 'true' })).toBe('auto_public');
     expect(resolveLavalinkMode({ LAVALINK_PUBLIC_FALLBACK: 'false' })).toBe('disabled');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'auto', LAVALINK_PUBLIC_FALLBACK: 'false' })).toBe('disabled');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'localhost' })).toBe('local');
@@ -41,6 +46,14 @@ describe('Hybrid Lavalink v4 Auto-Discovery & Self-Healing', () => {
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'lava.my-vps.com' })).toBe('private');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'lava.my-vps.com', LAVALINK_PUBLIC_FALLBACK: 'false' })).toBe('private');
     expect(resolveLavalinkMode({ LAVALINK_HOST: 'lava.my-vps.com', LAVALINK_PUBLIC_FALLBACK: 'true' })).toBe('hybrid');
+  });
+
+  it('render.yaml and .env.example enable LAVALINK_PUBLIC_FALLBACK=true while no private node is configured', () => {
+    const renderYaml = fs.readFileSync(path.resolve('render.yaml'), 'utf8');
+    expect(renderYaml).toMatch(/^\s*-\s*key:\s*LAVALINK_PUBLIC_FALLBACK\s*\r?\n\s*value:\s*"true"/m);
+
+    const envExample = fs.readFileSync(path.resolve('.env.example'), 'utf8');
+    expect(envExample).toMatch(/^LAVALINK_PUBLIC_FALLBACK=true\b/m);
   });
 
   it('ensureLavalinkNodes never calls public directory in private or disabled mode even with 0 connected nodes', async () => {

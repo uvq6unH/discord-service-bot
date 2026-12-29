@@ -49,7 +49,7 @@
 | `LAVALINK_PORT` | tùy | Port Lavalink (mặc định: `443` nếu secure, `2333` nếu http) |
 | `LAVALINK_PASSWORD` | tùy | Mật khẩu kết nối Lavalink |
 | `LAVALINK_SECURE` | tùy | `true` / `false` (mặc định `false`; bật `true` nếu dùng WSS/HTTPS 443) |
-| `LAVALINK_PUBLIC_FALLBACK` | tùy | Mặc định `false` khi đã đặt `LAVALINK_HOST` (chỉ đặt `true` nếu muốn bật fallback sang node public; đặt `false` khi bỏ trống host để tắt hẳn `auto_public`) |
+| `LAVALINK_PUBLIC_FALLBACK` | tùy | Hiện đang đặt `true` trong `render.yaml`/`.env.example` (chưa có node riêng). Khi đã triển khai `LAVALINK_HOST` riêng ổn định, hãy đổi sang `false` |
 | `CONFIG_ENCRYPTION_KEY` | ✅ (Split Mode) | Chuỗi bí mật dùng chung giữa Bot và Dashboard để mã hóa/giải mã Riot/TFT key theo guild |
 | `NODE_ENV` | ✅ | Luôn `production` |
 | `PORT` | ✅ | Port cho HTTP health server (`10000`) |
@@ -107,12 +107,13 @@
 ## Lavalink Configuration
 
 Hệ thống hỗ trợ cơ chế **Lavalink v4 Pool** (`src/bot/music/lavalink.js`):
-- Nếu `LAVALINK_HOST` được thiết lập (khác `localhost`/`auto`), bot chạy ở chế độ **`private`** (chỉ kết nối node riêng `main`, **không** tự dò hay fallback sang node public). Nếu muốn cho phép fallback sang node public, phải đặt rõ `LAVALINK_PUBLIC_FALLBACK=true` (`hybrid` mode).
+- **Trạng thái cấu hình hiện tại:** `render.yaml` và `.env.example` đang đặt `LAVALINK_PUBLIC_FALLBACK=true` vì chưa có node Lavalink riêng.
+- Khi đã cấu hình `LAVALINK_HOST` riêng (khác `localhost`/`auto`), code mặc định chạy ở chế độ **`private`** (chỉ kết nối node riêng `main`, không tự dò hay fallback sang node public) trừ khi `LAVALINK_PUBLIC_FALLBACK=true` (`hybrid` mode).
 - Nếu bỏ trống `LAVALINK_HOST` (hoặc đặt `auto`), bot chạy ở chế độ `auto_public` (hoặc `disabled` nếu đặt `LAVALINK_PUBLIC_FALLBACK=false`).
 - Nếu đặt `LAVALINK_HOST=localhost`/`127.0.0.1`, bot chạy ở chế độ `local` (chỉ kết nối node cục bộ).
 - Thử kết nối lại với `retryAmount: 5`, `retryDelay: 10000ms`.
 
-> **Lưu ý production:** Khi cấu hình `LAVALINK_HOST` riêng, hãy đảm bảo node riêng đang hoạt động ổn định trước khi deploy vì fallback sang node public đã bị tắt theo mặc định.
+> **Lưu ý production:** Khi sau này bạn tự host node Lavalink riêng ổn định, hãy đặt `LAVALINK_HOST` và đổi `LAVALINK_PUBLIC_FALLBACK=false` để không gửi voice token tới node công cộng.
 
 ---
 

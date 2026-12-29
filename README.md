@@ -14,7 +14,7 @@
 [![Discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
 [![React](https://img.shields.io/badge/React-18%20%2B%20Vite-20232A?logo=react&logoColor=61DAFB)](https://react.dev/)
 [![Redis](https://img.shields.io/badge/Upstash-Redis%20Lua-00E9A3?logo=redis&logoColor=black)](https://upstash.com/)
-[![Tests](https://img.shields.io/badge/Vitest-665%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
+[![Tests](https://img.shields.io/badge/Vitest-666%20passing-6E9F18?logo=vitest&logoColor=white)](./tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 [Live Dashboard](https://discord-dashboard-g3xb.onrender.com) · [Architecture](#-system-architecture) · [Engineering Highlights](#-engineering-highlights) · [Commands](#-command-reference) · [Quick Start](#-quick-start) · [Security](./SECURITY.md) · [Changelog](./CHANGELOG.md)
@@ -64,7 +64,7 @@ flowchart LR
 | **Fenced Reminder Delivery** | Atomic per-reminder mutations (`mutateReminder`), short-lived distributed Redis leases (`ACQUIRE_LEASE_LUA`) with fencing tokens, and a Delivery Oracle that prevents duplicate sends across ambiguous timeouts and worker restarts. |
 | **Optimistic Concurrency (OCC)** | `PUT /api/config` and per-reminder `POST`/`PATCH`/`DELETE` enforce version matching (`428 VERSION_REQUIRED` / `409 CONFLICT`) with Dashboard partial-save recovery to eliminate multi-admin lost updates. |
 | **Split-Mode Security** | OAuth2 state session binding, session regeneration on login, CSRF verification on all mutating routes (passive session read), pre-auth IP rate limiting, privilege-escalation role/channel guards, per-guild **`v2:` AES-256-GCM + AAD** secret encryption (`CONFIG_ENCRYPTION_KEY`), and `BotAdminGuard` on host telemetry. |
-| **Hybrid Lavalink v4 Pool** | Connects exclusively to dedicated `LAVALINK_HOST` nodes by default (`private` mode — no public fallback unless `LAVALINK_PUBLIC_FALLBACK=true`); keeps TLS-only, DNS-validated `auto_public` discovery when `LAVALINK_HOST` is unset (unless `LAVALINK_PUBLIC_FALLBACK=false`), with live player migration, 3-error circuit breaker, and Redis-persisted playback queues. |
+| **Hybrid Lavalink v4 Pool** | Connects exclusively to dedicated `LAVALINK_HOST` nodes by default (`private` mode — no public fallback unless `LAVALINK_PUBLIC_FALLBACK=true`). Current `render.yaml` and `.env.example` set `LAVALINK_PUBLIC_FALLBACK=true` (no private node deployed yet); switch to `false` once you configure a private node. Includes live player migration, 3-error circuit breaker, and Redis-persisted playback queues. |
 | **Riot & TFT v1 Pipeline** | Dedicated `/tft/*` v1 and LoL endpoints with per-API-key PUUID cache isolation, exponential 429 backoff, versioned Data Dragon avatars, and CommunityDragon Set 18 localization. |
 
 ---
@@ -104,7 +104,7 @@ flowchart LR
 - **Persistence & Messaging**: Upstash Redis REST API (custom fetch + Lua `EVAL` client), AES-256-GCM crypto
 - **Media & Graphics**: Lavalink Client (`lavalink-client`), Jimp `^1.7.0`
 - **Frontend**: React `18`, React Router `v7`, TanStack Query `v5`, Vite `v7`, Lucide Icons, TypeScript (`checkJs`)
-- **Testing & Tooling**: Vitest (`69` suites / `665` tests + coverage thresholds), ESLint (`0` warnings across `src`, `scripts`, `cloudflare-worker`, `dashboard/src`), GitHub Actions CI (`pnpm audit --prod --audit-level=high`)
+- **Testing & Tooling**: Vitest (`69` suites / `666` tests + coverage thresholds), ESLint (`0` warnings across `src`, `scripts`, `cloudflare-worker`, `dashboard/src`), GitHub Actions CI (`pnpm audit --prod --audit-level=high`)
 
 ---
 
@@ -163,7 +163,7 @@ pnpm check                  # Syntax & environment guard check across all JS/MJS
 pnpm lint                   # ESLint static analysis (--max-warnings=0)
 pnpm -C dashboard typecheck # TypeScript type checking across React SPA
 pnpm build:ui               # Vite production build verification
-pnpm test                   # Vitest unit & integration suite (69 suites, 665 tests)
+pnpm test                   # Vitest unit & integration suite (69 suites, 666 tests)
 pnpm backup:redis           # Non-blocking SCAN Redis snapshot (excludes sess:*/oauth:state:*)
 pnpm restore:redis -- --in backups/<snapshot>.json --dry-run
 ```
