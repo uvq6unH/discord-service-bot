@@ -110,7 +110,7 @@ export default function SystemPage() {
     setClearAvatar(false);
     setClearBanner(false);
     setProfileBio(profileScope === 'guild' ? (preset.defaultGuildBio || '') : (preset.defaultGlobalBio || ''));
-    notify.success(t('Loaded Cyber Tactical preset into preview.'), { id: 'bot-profile-preset' });
+    notify.success(t('Loaded Cyber Tribal preset into preview.'), { id: 'bot-profile-preset' });
   };
 
   const handleProfileImageSelect = (kind, event) => {
@@ -771,7 +771,7 @@ export default function SystemPage() {
                       value={profileBio}
                       onChange={(e) => setProfileBio(e.target.value.slice(0, maxBioLength))}
                       maxLength={maxBioLength}
-                      placeholder={t("Supports Discord Markdown, emojis, spoilers ||text||, and links [Title](https://...)...")}
+                      placeholder={t("Supports Discord Markdown (`code`, **bold**, emojis, spoilers ||text||) and plain URLs (https://...)...")}
                       style={{ width: '100%', padding: 'var(--space-3)', background: 'var(--surface-1)', border: '1px solid var(--border)', color: 'var(--text-1)', outline: 'none', fontFamily: 'var(--font-mono)', resize: 'vertical' }}
                     />
                   </div>

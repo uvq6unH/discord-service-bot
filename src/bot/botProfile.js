@@ -21,17 +21,20 @@ export const BOT_PROFILE_MAX_IMAGE_BYTES = 750 * 1024;
 export const BOT_PROFILE_PRESETS = {
   'cyber-tactical': {
     id: 'cyber-tactical',
-    name: 'Cyber Tactical // Mission Control',
-    description: 'Pure black & white monochrome obsidian avatar with circular HUD reticle + Mission Control banner.',
+    name: 'Cyber Tribal // U6',
+    description: 'Layered monochrome cybersigilism relief + authentic Sectra Chrome U6/UVQ6UNH fused with built-in Alit Design PUA cybersigilism ornaments.',
     avatarFile: 'assets/branding/bot-avatar-cyber.png',
     bannerFile: 'assets/branding/bot-banner-cyber.png',
     avatarPreviewUrl: '/branding/bot-avatar-cyber.png',
     bannerPreviewUrl: '/branding/bot-banner-cyber.png',
     defaultGlobalBio: [
-      '`u/6` — quiet utility.',
-      '[panel](https://discord-dashboard-g3xb.onrender.com/) · uvq6unH',
+      '✦ `u6`',
+      'quiet utility · uvq6unH',
     ].join('\n'),
-    defaultGuildBio: '`u/6` — quiet utility. · uvq6unH',
+    defaultGuildBio: [
+      '✦ `u6`',
+      'quiet utility · uvq6unH',
+    ].join('\n'),
   },
 };
 
