@@ -177,7 +177,9 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
   };
   app.locals.auditLogMetrics = auditLogMetrics;
   const activeSseResponses = new Set();
+  const activeSseByUser = new Map();
   app.locals._activeSseResponses = activeSseResponses;
+  app.locals._activeSseByUser = activeSseByUser;
   let dashboardHeartbeatTimer = null;
   app.locals.stopBackgroundTasks = () => {
     if (dashboardHeartbeatTimer) {
@@ -192,6 +194,7 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
       }
     }
     activeSseResponses.clear();
+    activeSseByUser.clear();
   };
   const addAuditLog = (r, gid, entry) => writeAuditLog(r, gid, entry, auditLogMetrics);
   const isProduction = process.env.NODE_ENV === 'production';
@@ -388,6 +391,7 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     isValidHttpUrl,
     safeJsonParse,
     activeSseResponses,
+    activeSseByUser,
   });
 
   registerConfigRoutes(app, {

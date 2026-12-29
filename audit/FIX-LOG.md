@@ -10,8 +10,8 @@
 | --- | --- | --- | --- |
 | **H-04** | Tiêm mention (`@everyone`, `@here`, `<@&roleId>`) | **ĐÃ SỬA** | `e2ddee7` |
 | **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | `7044193` |
-| **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | (commit H-03) |
-| **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | CHỜ | — |
+| **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | **ĐÃ SỬA** | `295d6ed` |
+| **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | **ĐÃ SỬA** | (commit H-02) |
 | **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | CHỜ | — |
 | **H-01** | Đo quota Upstash Redis bằng mock & đề xuất giảm (dừng chờ duyệt) | CHỜ | — |
 
@@ -112,3 +112,33 @@
   1. Upload 1 ảnh nhắc nhở bình thường → kiểm tra Redis key `reminder:img:global_bytes` được tạo và tăng đúng.
   2. Xóa ảnh đó → kiểm tra `reminder:img:global_bytes` giảm về đúng giá trị cũ.
   3. (Tùy chọn trên staging) Tạm set `reminder:img:global_bytes` = `52428800` → upload qua Dashboard phải nhận lỗi HTTP `507` và ảnh cũ còn nguyên.
+
+---
+
+## H-02 — SSE `/api/system/logs/stream` rò timer & giới hạn stream — **ĐÃ SỬA**
+
+- **Kiểm tra trước khi sửa:**
+  - `src/routes/systemRoutes.js`: Handler `/api/system/logs/stream` thêm `res` vào `activeSseResponses`, nhưng chỉ đăng ký `req.on('close', cleanupStream)` **sau** `await import('../bot/logging.js')` và `await getLiveLogs(redis)`. Nếu client ngắt kết nối sớm trong lúc chờ Redis, `cleanupStream` không bao giờ chạy → rò `activeSseResponses`, `subscribeLiveLogs` listener, `sseHeartbeatTimer` và `pollTimer` (`lrange` mỗi `5s`).
+  - Không có giới hạn số stream SSE đồng thời theo user hay toàn server.
+- **Test đã thêm:** `tests/fixH02SseLeakAndCaps.test.js` (3 test cases).
+- **Output TRƯỚC khi sửa:** FAIL 3/3:
+  - Client ngắt kết nối khi `redis.lrange` đang treo → sau khi `lrange` resolve, `activeSseResponses.size` vẫn là `1` (thay vì `0`).
+  - Mở stream thứ 4 cùng 1 Admin → HTTP `200` (thay vì `429 SSE_USER_LIMIT`).
+  - Mở stream thứ 6 toàn server → HTTP `200` (thay vì `429 SSE_SERVER_LIMIT`).
+- **Thay đổi tối thiểu:**
+  - `src/server.js`: Thêm `activeSseByUser = new Map()`, gắn `app.locals._activeSseByUser`, dọn trong `stopBackgroundTasks()`, truyền vào `registerSystemRoutes`.
+  - `src/routes/systemRoutes.js`:
+    - Export `MAX_SSE_STREAMS_GLOBAL = 5`, `MAX_SSE_STREAMS_PER_USER = 3`.
+    - Kiểm tra giới hạn global (`5`) và per-user (`3`) **trước** `res.setHeader` và **trước** mọi `await` → trả HTTP `429` với code `SSE_SERVER_LIMIT` / `SSE_USER_LIMIT`.
+    - Gọi `res.flushHeaders?.()`, đăng ký `req.on('close', cleanupStream)` và `res.on('close', cleanupStream)` **trước** `await import(...)` / `await getLiveLogs(redis)`.
+    - Guard idempotent `if (closed) return; closed = true;` trong `cleanupStream`; xóa cả key trong `activeSseByUser` khi set của user rỗng.
+    - Kiểm tra `closed || res.writableEnded || res.destroyed` ngay sau mỗi `await`, trong `emitLog`, và trong cả 2 timer (`sseHeartbeatTimer`, `pollTimer`).
+- **Output SAU khi sửa:**
+  - `pnpm check`: PASS (`Syntax check passed for 92 files.`)
+  - `pnpm lint`: PASS (0 warnings)
+  - `pnpm exec vitest run --reporter=dot`: PASS (`58 passed (58)`, `606 passed (606)`, 5.83s)
+- **Rủi ro hồi quy:** Thấp — mọi client SSE hợp lệ (`<= 3` tab/user, `<= 5` toàn server) hoạt động như cũ; `fullApiExhaustive.test.js` vẫn pass.
+- **Việc bạn cần thử tay:**
+  1. Mở 3 tab Live Console trên Dashboard cùng 1 tài khoản Bot Admin → cả 3 stream hoạt động; mở tab thứ 4 → nhận lỗi `429 SSE_USER_LIMIT`.
+  2. Đóng 1 tab rồi mở lại → kết nối được bình thường.
+  3. (Tùy chọn) Mở Live Console rồi đóng tab ngay khi mạng chậm → kiểm tra log không còn poll `/api/system/logs` nền thừa.
