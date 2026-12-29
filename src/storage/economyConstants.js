@@ -11,6 +11,8 @@ export const GAME_SESSION_STALE_MS = 2 * 60 * 60 * 1000;
 export const GAME_REFUND_CLAIM_TTL_S = 7 * 24 * 60 * 60;
 export const GAME_TX_STALE_MS = 60 * 1000;
 export const ECON_OPS_MAX_KEYS = 64;
+export const MAX_ECONOMY_AMOUNT = 10_000_000;
+export const ALLOWED_CURRENCIES = new Set(['silver', 'gold', 'diamond']);
 
 export const DEFAULT_ECONOMY_USER = () => ({
   silver: 0,

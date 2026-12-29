@@ -4,14 +4,34 @@ import { createMutexPool } from '../../../asyncMutex.js';
 import { sendLog } from '../../logging.js';
 import { resolveMentionedUser } from '../../embeds.js';
 import { validateAutomatableRole } from '../../../roleSafety.js';
+import { MAX_ECONOMY_AMOUNT } from '../../../storage/economyConstants.js';
 
 const shopPurchaseMutex = createMutexPool();
 import {
   CURRENCIES, GAME_CURRENCY, blackjackSessions, pokerSessions, createDeck, createShoe, createBlackjackPlayer,
-  validateGameBet, parseBetCommand, parseBet, formatCurrency, currencyMeta, normalizeCurrency,
+  validateGameBet, parseBet, parseBetCommand, formatCurrency, currencyMeta, normalizeCurrency,
   isCurrencyToken, playCoinflip, playDice, playSlots, buildBlackjackPayload, buildPokerPayload,
   persistGameSession, scheduleSessionExpiry, expireSession, serializeSession
 } from '../../games.js';
+
+function extractPrefixAmount(parts, targetUserId) {
+  let skippedTarget = false;
+  for (const part of parts) {
+    if (/^<@!?\d{17,20}>$/.test(part)) {
+      if (targetUserId && part.includes(targetUserId)) skippedTarget = true;
+      continue;
+    }
+    if (!skippedTarget && targetUserId && part === targetUserId) {
+      skippedTarget = true;
+      continue;
+    }
+    if (/^\d+$/.test(part)) {
+      const n = Number(part);
+      return Number.isSafeInteger(n) ? n : NaN;
+    }
+  }
+  return NaN;
+}
 
 async function startDurableGameBet({ client, guildId, userId, config, currency, bet, game, disabledMessage, reply, isInteraction, source }) {
   const store = client.stateStore;
@@ -391,9 +411,10 @@ export async function handleEconomy(ctx) {
     );
     const amount = isInteraction
       ? source.options.getInteger('amount')
-      : parseBet(parts.find((part) => /^\d+$/.test(part)));
-    if (!Number.isInteger(amount) || amount <= 0) {
-      return reply(isInteraction ? { content: '❌ Số tiền chuyển phải là số nguyên dương.', ephemeral: true } : '❌ Số tiền chuyển phải là số nguyên dương.');
+      : extractPrefixAmount(parts, target.user.id);
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_ECONOMY_AMOUNT) {
+      const msg = `❌ Số tiền chuyển phải là số nguyên dương (1–${MAX_ECONOMY_AMOUNT.toLocaleString('vi-VN')}).`;
+      return reply(isInteraction ? { content: msg, ephemeral: true } : msg);
     }
 
     const res = await client.stateStore.transferBalance(guild.id, user.id, target.user.id, currency, amount, {
@@ -550,9 +571,11 @@ export async function handleEconomy(ctx) {
       ? { user: targetUser, member: await guild.members.fetch(targetUser.id).catch(() => null) }
       : await resolveMentionedUser(client, guild, args, user);
     const currency = normalizeCurrency(isInteraction ? source.options.getString('currency') : parts.find(isCurrencyToken) ?? 'silver');
-    const amount = isInteraction ? source.options.getInteger('amount') : parseBet(parts.find((part) => /^\d+$/.test(part)));
-    if (!Number.isInteger(amount) || amount < 0) {
-      return reply(isInteraction ? { content: 'Amount must be a positive number.', ephemeral: true } : 'Amount must be a positive number.');
+    const amount = isInteraction ? source.options.getInteger('amount') : extractPrefixAmount(parts, target?.user?.id);
+    const minAmount = command.type === 'ecoset' ? 0 : 1;
+    if (!Number.isSafeInteger(amount) || amount < minAmount || amount > MAX_ECONOMY_AMOUNT) {
+      const msg = `Amount must be a safe integer between ${minAmount} and ${MAX_ECONOMY_AMOUNT.toLocaleString('en-US')}.`;
+      return reply(isInteraction ? { content: msg, ephemeral: true } : msg);
     }
     const next = command.type === 'ecoset'
       ? await client.stateStore.setBalance(guild.id, target.user.id, currency, amount)

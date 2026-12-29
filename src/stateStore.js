@@ -54,6 +54,8 @@ import {
   GAME_REFUND_CLAIM_TTL_S,
   GAME_TX_STALE_MS,
   ECON_OPS_MAX_KEYS,
+  MAX_ECONOMY_AMOUNT,
+  ALLOWED_CURRENCIES,
   DEFAULT_ECONOMY_USER,
   DEFAULT_LEVELS_USER,
   sanitizePublicBalance,
@@ -420,6 +422,13 @@ export class StateStore {
   static RECONCILE_NEW_KEY_LUA = RECONCILE_NEW_KEY_LUA;
 
   async adjustBalance(guildId, userId, currency, amount, options = {}) {
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      throw new Error(`Invalid currency: ${currency}`);
+    }
+    const numAmount = Number(amount);
+    if (!Number.isSafeInteger(numAmount) || Math.abs(numAmount) > MAX_ECONOMY_AMOUNT) {
+      throw new Error(`INVALID_AMOUNT: adjustBalance must be a safe integer within ±${MAX_ECONOMY_AMOUNT}`);
+    }
     await this._assertEconomyWriteAllowed();
     if (this._useRedis) {
       await this._registerGuild(guildId);
@@ -483,7 +492,7 @@ export class StateStore {
 
   async tryDebitBalance(guildId, userId, currency, amount, options = {}) {
     const debit = Math.floor(amount);
-    if (!Number.isFinite(debit) || debit <= 0) {
+    if (!ALLOWED_CURRENCIES.has(currency) || !Number.isSafeInteger(debit) || debit <= 0 || debit > MAX_ECONOMY_AMOUNT) {
       return { ok: false, balance: await this.getBalance(guildId, userId) };
     }
     await this._assertEconomyWriteAllowed();
@@ -555,7 +564,10 @@ export class StateStore {
 
   async transferBalance(guildId, fromUserId, toUserId, currency, amount, options = {}) {
     const val = Math.floor(Number(amount));
-    if (!Number.isFinite(val) || val <= 0) {
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      return { ok: false, error: 'INVALID_CURRENCY' };
+    }
+    if (!Number.isSafeInteger(val) || val <= 0 || val > MAX_ECONOMY_AMOUNT) {
       return { ok: false, error: 'INVALID_AMOUNT' };
     }
     if (fromUserId === toUserId) {
@@ -712,10 +724,14 @@ export class StateStore {
   static CLAIM_DAILY_LUA = CLAIM_DAILY_LUA;
 
   async setBalance(guildId, userId, currency, amount) {
-    const val = Math.max(0, Math.floor(Number(amount)));
-    if (!Number.isFinite(val)) {
-      return this.getBalance(guildId, userId);
+    if (!ALLOWED_CURRENCIES.has(currency)) {
+      throw new Error(`Invalid currency: ${currency}`);
     }
+    const rawVal = Number(amount);
+    if (!Number.isSafeInteger(rawVal) || rawVal < 0 || rawVal > MAX_ECONOMY_AMOUNT) {
+      throw new Error(`INVALID_AMOUNT: setBalance must be a safe integer between 0 and ${MAX_ECONOMY_AMOUNT}`);
+    }
+    const val = rawVal;
     await this._assertEconomyWriteAllowed();
 
     if (this._useRedis) {

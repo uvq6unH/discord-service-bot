@@ -543,8 +543,11 @@ local userId = tostring(ARGV[3] or '')
 local opId = tostring(ARGV[4] or '')
 local nowMs = tonumber(ARGV[5]) or 0
 
-if not debit or debit ~= debit or debit <= 0 or debit == math.huge or debit ~= math.floor(debit) then
+if not debit or debit ~= debit or debit <= 0 or debit == math.huge or debit ~= math.floor(debit) or debit > 10000000 then
     return cjson.encode({ ok = false, error = 'INVALID_AMOUNT', user = user })
+end
+if currency ~= 'silver' and currency ~= 'gold' and currency ~= 'diamond' then
+    return cjson.encode({ ok = false, error = 'INVALID_CURRENCY', user = user })
 end
 
 local ops = (type(user._ops) == 'table' and user._ops) or {}
@@ -594,8 +597,11 @@ local userId = tostring(ARGV[3] or '')
 local opId = tostring(ARGV[4] or '')
 local nowMs = tonumber(ARGV[5]) or 0
 
-if not amount or amount ~= amount or amount == math.huge or amount == -math.huge then
+if not amount or amount ~= amount or amount == math.huge or amount == -math.huge or math.abs(amount) > 10000000 then
     return cjson.encode({ error = 'INVALID_AMOUNT' })
+end
+if currency ~= 'silver' and currency ~= 'gold' and currency ~= 'diamond' then
+    return cjson.encode({ error = 'INVALID_CURRENCY' })
 end
 
 local ops = (type(user._ops) == 'table' and user._ops) or {}
@@ -667,8 +673,11 @@ local toId = tostring(ARGV[4] or '')
 local opId = tostring(ARGV[5] or '')
 local nowMs = tonumber(ARGV[6]) or 0
 
-if not amount or amount ~= amount or amount <= 0 or amount == math.huge or amount ~= math.floor(amount) then
+if not amount or amount ~= amount or amount <= 0 or amount == math.huge or amount ~= math.floor(amount) or amount > 10000000 then
     return cjson.encode({ ok = false, error = 'INVALID_AMOUNT' })
+end
+if currency ~= 'silver' and currency ~= 'gold' and currency ~= 'diamond' then
+    return cjson.encode({ ok = false, error = 'INVALID_CURRENCY' })
 end
 
 local outKey = (opId ~= '' and ('tx_out:' .. opId)) or ''
@@ -736,7 +745,10 @@ if raw and raw ~= '' then
 end
 local currency = ARGV[1]
 local amount = tonumber(ARGV[2])
-if not amount or amount ~= amount or amount < 0 or amount == math.huge then
+if not amount or amount ~= amount or amount < 0 or amount == math.huge or amount > 10000000 then
+    return nil
+end
+if currency ~= 'silver' and currency ~= 'gold' and currency ~= 'diamond' then
     return nil
 end
 user[currency] = math.max(0, math.floor(amount))

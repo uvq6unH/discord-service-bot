@@ -170,7 +170,8 @@ function buildSlashOptions(command) {
         name: 'amount',
         description: 'Amount',
         type: ApplicationCommandOptionType.Integer,
-        minValue: 0,
+        minValue: command.type === 'ecoset' ? 0 : 1,
+        maxValue: 10_000_000,
         required: true
       }
     ];
@@ -189,6 +190,7 @@ function buildSlashOptions(command) {
         description: 'Số tiền muốn chuyển',
         type: ApplicationCommandOptionType.Integer,
         minValue: 1,
+        maxValue: 10_000_000,
         required: true
       },
       {

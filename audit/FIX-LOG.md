@@ -8,8 +8,8 @@
 
 | ID | Mô tả | Trạng thái | Commit |
 | --- | --- | --- | --- |
-| **H-04** | Tiêm mention (`@everyone`, `@here`, `<@&roleId>`) | **ĐÃ SỬA** | (commit H-04) |
-| **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | ĐANG LÀM | — |
+| **H-04** | Tiêm mention (`@everyone`, `@here`, `<@&roleId>`) | **ĐÃ SỬA** | `e2ddee7` |
+| **H-05** | Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` | **ĐÃ SỬA** | (commit H-05) |
 | **H-03** | Ảnh reminder làm đầy Redis (trần toàn hệ thống `50 MB`) | CHỜ | — |
 | **H-02** | SSE `/api/system/logs/stream` rò timer & giới hạn stream | CHỜ | — |
 | **H-06** | Giới hạn playlist (50) / queue (200) & `redirect: 'manual'` Lavalink | CHỜ | — |
@@ -44,3 +44,38 @@
   1. Tạo reminder bằng tài khoản thường chứa `@everyone <@&roleId>` → xác nhận bot gửi ra không ping ai.
   2. Tạo reminder bằng Admin có chọn `@role` hợp lệ → xác nhận vẫn ping đúng role đó (kể cả có ảnh đính kèm).
   3. Gọi custom command có `{args}` với `@everyone` → xác nhận không ping.
+
+---
+
+## H-05 — Discord Snowflake ID bị đọc thành số tiền & trần `10_000_000` — **ĐÃ SỬA**
+
+- **Kiểm tra trước khi sửa:**
+  - `!ecoadd <userId> 500 silver` / `!pay <userId> 100 silver` lấy token số đầu tiên làm số tiền → nuốt Snowflake ID 17–20 chữ số.
+  - Không có trần `10_000_000` ở handler, slash schema (`slash.js`), `StateStore`, hay Lua scripts (`economyLuaScripts.js`).
+  - `ecoset` hiện tại cho phép đặt về `0` (`minValue: 0` trong `src/bot/slash.js` và `>= 0` trong `SET_LUA`) để reset số dư → **giữ nguyên `0` cho `ecoset`**, chặn `0` ở `ecoadd`/`ecoremove`/`pay`.
+- **Test đã thêm:** `tests/fixH05EconomyAmount.test.js` (4 test cases).
+- **Output TRƯỚC khi sửa:** FAIL 4/4:
+  - `!ecoadd 333333333333333333 500 silver` gọi `adjustBalance` với `333333333333333300` thay vì `500`.
+  - `!ecoadd <@333333333333333333> 0 silver` vẫn gọi `adjustBalance`.
+  - `!ecoadd <@333333333333333333> 10000001 silver` vẫn gọi `adjustBalance`.
+  - `DEBIT_LUA`/`ADJUST_LUA`/`TRANSFER_LUA`/`SET_LUA` thiếu trần `10000000` và allowlist tiền tệ.
+- **Thay đổi tối thiểu:**
+  - `src/storage/economyConstants.js`: Export `MAX_ECONOMY_AMOUNT = 10_000_000` và `ALLOWED_CURRENCIES = new Set(['silver', 'gold', 'diamond'])`.
+  - `src/bot/commands/handlers/economy.js`: Thêm `extractPrefixAmount(parts, targetUserId)` bỏ qua mention `<@!?\d{17,20}>` và token `targetUserId` trần đầu tiên; giữ import `parseBet` cho `coinflip` (sửa lỗi `no-undef` khi chạy `pnpm lint`); ép phạm vi `1..10_000_000` cho `pay`/`ecoadd`/`ecoremove` và `0..10_000_000` cho `ecoset`.
+  - `src/bot/slash.js`: Đặt `minValue: command.type === 'ecoset' ? 0 : 1, maxValue: 10_000_000` cho `ecoadd`/`ecoset`/`ecoremove` và `maxValue: 10_000_000` cho `pay`.
+  - `src/storage/economyLuaScripts.js`: Bổ sung trần `10000000` và kiểm tra allowlist `silver`/`gold`/`diamond` trong `DEBIT_LUA`, `ADJUST_LUA`, `TRANSFER_LUA`, `SET_LUA`.
+  - `src/stateStore.js`: Kiểm tra `MAX_ECONOMY_AMOUNT` & `ALLOWED_CURRENCIES` trong `adjustBalance`, `tryDebitBalance`, `transferBalance`, `setBalance`.
+- **Output SAU khi sửa:**
+  - `pnpm check`: PASS (`Syntax check passed for 92 files.`)
+  - `pnpm lint`: PASS (0 warnings — sau khi khôi phục import `parseBet` ở dòng 12 `economy.js` cho `coinflip`)
+  - `pnpm exec vitest run --reporter=dot`: PASS (`56 passed (56)`, `598 passed (598)`, 5.60s)
+- **Rủi ro hồi quy:** Thấp — `ecoset 0` vẫn hoạt động; `coinflip` giữ nguyên `parseBet`. Nếu có admin từng cộng/đặt số dư > `10_000_000` mỗi lệnh, nay sẽ bị từ chối rõ ràng.
+- **Cách phát hiện số dư đã bị hỏng trên Redis (CHỈ ĐỌC, KHÔNG tự sửa dữ liệu):**
+  - Quét key theo cursor (KHÔNG dùng `KEYS *`): `SCAN <cursor> MATCH {guild:*}:economy:* COUNT 200` (hoặc tương ứng prefix thực tế của Redis).
+  - Với mỗi key JSON/hash user balance, kiểm tra từng trường `silver`, `gold`, `diamond`:
+    - Giá trị không phải số nguyên an toàn (`!Number.isSafeInteger(v)`), âm (`v < 0`), hoặc bất thường (`v > 10_000_000` hoặc `v > Number.MAX_SAFE_INTEGER` / dạng `1e17` do nuốt Snowflake ID).
+  - Ghi log danh sách `(guildId, userId, currency, value)` ra báo cáo kiểm tra để Admin tự quyết định reset bằng `!ecoset <user> <giá_trị> <currency>`.
+- **Việc bạn cần thử tay:**
+  1. Thử `!ecoadd <userId_trần> 500 silver` → xác nhận cộng đúng `500`, không nuốt ID.
+  2. Thử `!ecoadd @user 0 silver` và `!ecoadd @user 10000001 silver` → bị từ chối.
+  3. Thử `!ecoset @user 0 silver` → vẫn reset về `0` bình thường.
