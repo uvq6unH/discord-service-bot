@@ -322,6 +322,9 @@ describe('Wave 3 Scalability & Security Fixes', () => {
       const prevClientSecret = process.env.DISCORD_CLIENT_SECRET;
       const prevRedirectUri = process.env.DISCORD_REDIRECT_URI;
       const prevAllowDevAuth = process.env.ALLOW_DEV_AUTH;
+      const prevUpstashEmail = process.env.UPSTASH_EMAIL;
+      const prevUpstashApiKey = process.env.UPSTASH_API_KEY;
+      const prevUptimeRobotKey = process.env.UPTIMEROBOT_API_KEY;
 
       process.env.SESSION_SECRET = 'test-session-secret-wave3-1234567890';
       process.env.ADMIN_USER_IDS = 'u_admin';
@@ -329,6 +332,9 @@ describe('Wave 3 Scalability & Security Fixes', () => {
       process.env.DISCORD_CLIENT_SECRET = 'test-client-secret-wave3';
       process.env.DISCORD_REDIRECT_URI = 'http://127.0.0.1/auth/callback';
       delete process.env.ALLOW_DEV_AUTH;
+      delete process.env.UPSTASH_EMAIL;
+      delete process.env.UPSTASH_API_KEY;
+      delete process.env.UPTIMEROBOT_API_KEY;
 
       const redis = makeMockRedis();
       const configStore = new ConfigStore(null, redis);
@@ -434,7 +440,10 @@ describe('Wave 3 Scalability & Security Fixes', () => {
         expect(bodyLegacy.members[0].id).toBe('leg1');
       } finally {
         app.locals.stopBackgroundTasks?.();
-        await new Promise((resolve) => server.close(resolve));
+        await new Promise((resolve) => {
+          server.close(resolve);
+          server.closeAllConnections?.();
+        });
         if (prevSecret === undefined) delete process.env.SESSION_SECRET;
         else process.env.SESSION_SECRET = prevSecret;
         if (prevAdmin === undefined) delete process.env.ADMIN_USER_IDS;
@@ -447,6 +456,12 @@ describe('Wave 3 Scalability & Security Fixes', () => {
         else process.env.DISCORD_REDIRECT_URI = prevRedirectUri;
         if (prevAllowDevAuth === undefined) delete process.env.ALLOW_DEV_AUTH;
         else process.env.ALLOW_DEV_AUTH = prevAllowDevAuth;
+        if (prevUpstashEmail === undefined) delete process.env.UPSTASH_EMAIL;
+        else process.env.UPSTASH_EMAIL = prevUpstashEmail;
+        if (prevUpstashApiKey === undefined) delete process.env.UPSTASH_API_KEY;
+        else process.env.UPSTASH_API_KEY = prevUpstashApiKey;
+        if (prevUptimeRobotKey === undefined) delete process.env.UPTIMEROBOT_API_KEY;
+        else process.env.UPTIMEROBOT_API_KEY = prevUptimeRobotKey;
       }
     });
 
