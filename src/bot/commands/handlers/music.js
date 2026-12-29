@@ -7,6 +7,7 @@ import { EmbedBuilder } from 'discord.js';
 import { memberCanUseCommand } from '../../../commandAccess.js';
 import {
   getLavalinkManager,
+  resolveLavalinkMode,
   ensureLavalinkNodes,
   selectBestLavalinkNode,
   buildLavalinkQuery,
@@ -188,16 +189,23 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
       return message.reply('❌ Bot đang phát nhạc ở **Voice Channel** khác. Hãy vào cùng kênh thoại với Bot!');
     }
 
-    // Check Lavalink node is actually connected; trigger on-demand discovery/recovery if none connected
+    // Check Lavalink node is actually connected; trigger on-demand discovery only when public discovery is allowed
     // manager.nodes là MiniMap (extends Map) — dùng .values() thay .filter()
+    const lavalinkMode = resolveLavalinkMode();
     let allNodes = [...(manager.nodeManager?.nodes?.values() ?? [])];
     let hasConnected = allNodes.some(n => n.connected);
-    if (!hasConnected) {
+    if (!hasConnected && (lavalinkMode === 'auto_public' || lavalinkMode === 'hybrid')) {
       await ensureLavalinkNodes({ force: true }).catch(() => 0);
       allNodes = [...(manager.nodeManager?.nodes?.values() ?? [])];
       hasConnected = allNodes.some(n => n.connected);
     }
     if (!hasConnected) {
+      if (lavalinkMode === 'disabled') {
+        return message.reply('⚠️ Hệ thống nhạc hiện đang tắt (chưa cấu hình node Lavalink riêng và `LAVALINK_PUBLIC_FALLBACK=false`).');
+      }
+      if (lavalinkMode === 'private' || lavalinkMode === 'local') {
+        return message.reply('⚠️ Máy chủ nhạc riêng (Lavalink) hiện không kết nối được. Vui lòng thử lại sau hoặc kiểm tra cấu hình node riêng.');
+      }
       return message.reply('⚠️ Lavalink server chưa kết nối. Đang thử tìm & kết nối tự động — vui lòng thử lại sau 10 giây.');
     }
 

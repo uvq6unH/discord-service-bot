@@ -45,10 +45,11 @@
 | `UPSTASH_REDIS_REST_TOKEN` | ✅ | Upstash → REST API → Read/Write token |
 | `RIOT_API_KEY` | tùy | Cần nếu dùng lệnh `/lol-*` |
 | `TFT_API_KEY` | tùy | Cần nếu dùng lệnh `/tft-*` |
-| `LAVALINK_HOST` | tùy | Host Lavalink chính |
+| `LAVALINK_HOST` | tùy | Host Lavalink chính (bỏ trống/`auto` = `auto_public`; đặt host riêng = `private`, **không** tự fallback public) |
 | `LAVALINK_PORT` | tùy | Port Lavalink (mặc định: `443` nếu secure, `2333` nếu http) |
 | `LAVALINK_PASSWORD` | tùy | Mật khẩu kết nối Lavalink |
 | `LAVALINK_SECURE` | tùy | `true` / `false` (mặc định `false`; bật `true` nếu dùng WSS/HTTPS 443) |
+| `LAVALINK_PUBLIC_FALLBACK` | tùy | Mặc định `false` khi đã đặt `LAVALINK_HOST` (chỉ đặt `true` nếu muốn bật fallback sang node public; đặt `false` khi bỏ trống host để tắt hẳn `auto_public`) |
 | `CONFIG_ENCRYPTION_KEY` | ✅ (Split Mode) | Chuỗi bí mật dùng chung giữa Bot và Dashboard để mã hóa/giải mã Riot/TFT key theo guild |
 | `NODE_ENV` | ✅ | Luôn `production` |
 | `PORT` | ✅ | Port cho HTTP health server (`10000`) |
@@ -105,10 +106,13 @@
 
 ## Lavalink Configuration
 
-Hệ thống hỗ trợ cơ chế **Hybrid Lavalink v4 Auto-Discovery & Self-Healing Pool** (`src/bot/music/lavalink.js`):
-- Nếu `LAVALINK_HOST` được thiết lập (khác `localhost`), kết nối node `main` (`LAVALINK_HOST`, `LAVALINK_PORT`, `LAVALINK_PASSWORD`, `LAVALINK_SECURE`).
-- Hỗ trợ tự động dò và xoay vòng sang các public Lavalink v4 nodes khả dụng (nếu cấu hình / bật auto-discovery) hoặc fallback `local` (`localhost:2333`).
+Hệ thống hỗ trợ cơ chế **Lavalink v4 Pool** (`src/bot/music/lavalink.js`):
+- Nếu `LAVALINK_HOST` được thiết lập (khác `localhost`/`auto`), bot chạy ở chế độ **`private`** (chỉ kết nối node riêng `main`, **không** tự dò hay fallback sang node public). Nếu muốn cho phép fallback sang node public, phải đặt rõ `LAVALINK_PUBLIC_FALLBACK=true` (`hybrid` mode).
+- Nếu bỏ trống `LAVALINK_HOST` (hoặc đặt `auto`), bot chạy ở chế độ `auto_public` (hoặc `disabled` nếu đặt `LAVALINK_PUBLIC_FALLBACK=false`).
+- Nếu đặt `LAVALINK_HOST=localhost`/`127.0.0.1`, bot chạy ở chế độ `local` (chỉ kết nối node cục bộ).
 - Thử kết nối lại với `retryAmount: 5`, `retryDelay: 10000ms`.
+
+> **Lưu ý production:** Khi cấu hình `LAVALINK_HOST` riêng, hãy đảm bảo node riêng đang hoạt động ổn định trước khi deploy vì fallback sang node public đã bị tắt theo mặc định.
 
 ---
 

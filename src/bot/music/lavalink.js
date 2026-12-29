@@ -6,13 +6,16 @@
 //                                        youtube-source / LavaSrc
 //
 // Modes (resolved automatically from environment):
-//   1. auto_public (default when LAVALINK_HOST is unset or "auto"):
+//   1. auto_public (when LAVALINK_HOST is unset or "auto", unless LAVALINK_PUBLIC_FALLBACK="false"):
 //      Auto-discovers, probes (/v4/info + ytsearch/scsearch), and maintains up
-//      to 3 healthy public Lavalink v4 nodes from distinct providers. Zero Render config needed.
-//   2. hybrid (when LAVALINK_HOST is set to a private host/IP):
-//      Connects private "main" node with highest priority and falls back to public pool
-//      unless LAVALINK_PUBLIC_FALLBACK="false".
-//   3. local (when LAVALINK_HOST is "localhost" or "127.0.0.1"):
+//      to 3 healthy public Lavalink v4 nodes from distinct providers.
+//   2. disabled (when LAVALINK_HOST is unset or "auto" and LAVALINK_PUBLIC_FALLBACK="false"):
+//      No Lavalink nodes connected; music commands reply gracefully.
+//   3. private (default when LAVALINK_HOST is set to a private host/IP):
+//      Connects private "main" node only — NO public directory requests or fallback.
+//   4. hybrid (when LAVALINK_HOST is set to a private host/IP AND LAVALINK_PUBLIC_FALLBACK="true"):
+//      Connects private "main" node with highest priority and falls back to public pool.
+//   5. local (when LAVALINK_HOST is "localhost" or "127.0.0.1"):
 //      Connects local node only (no external directory requests).
 
 import dns from 'node:dns';
@@ -96,8 +99,12 @@ export function getDirectoryUrls(env = process.env) {
 export function resolveLavalinkMode(env = process.env) {
   const host = String(env?.LAVALINK_HOST ?? '').trim();
   const lower = host.toLowerCase();
+  const publicFallback = String(env?.LAVALINK_PUBLIC_FALLBACK ?? '').trim().toLowerCase();
   if (lower === 'localhost' || lower === '127.0.0.1') return 'local';
-  if (host && lower !== 'auto') return 'hybrid';
+  if (host && lower !== 'auto') {
+    return publicFallback === 'true' ? 'hybrid' : 'private';
+  }
+  if (publicFallback === 'false') return 'disabled';
   return 'auto_public';
 }
 
@@ -585,7 +592,7 @@ export async function migratePlayersFromNode(deadNodeId) {
 
 function buildInitialNodeConfigs(env = process.env) {
   const mode = resolveLavalinkMode(env);
-  if (mode === 'auto_public') return [];
+  if (mode === 'auto_public' || mode === 'disabled') return [];
 
   const password = String(env.LAVALINK_PASSWORD ?? '').trim();
   if (!password) {
@@ -696,11 +703,13 @@ export async function ensureLavalinkNodes({
     const mode = resolveLavalinkMode(env);
     const connectedBefore = getConnectedNodes();
 
-    if (mode === 'local') return connectedBefore.length;
+    if (mode === 'local' || mode === 'private' || mode === 'disabled') return connectedBefore.length;
     if (mode === 'hybrid') {
       const privateConnected = connectedBefore.some((n) => _nodeMeta.get(getNodeId(n))?.isPrivate);
       if (privateConnected) return connectedBefore.length;
-      if (env?.LAVALINK_PUBLIC_FALLBACK === 'false') return connectedBefore.length;
+      if (String(env?.LAVALINK_PUBLIC_FALLBACK ?? '').trim().toLowerCase() !== 'true') {
+        return connectedBefore.length;
+      }
     }
 
     if (!force && connectedBefore.length >= MIN_HEALTHY_NODES) {
@@ -1044,7 +1053,7 @@ export async function initLavalink(client) {
         console.warn('[lavalink] Hybrid public fallback failed:', err?.message ?? err)
       );
     }
-  } else {
+  } else if (mode === 'auto_public') {
     console.log('[lavalink] Manager initialised in auto_public mode. Discovering healthy nodes in background…');
     try {
       await _manager.init({
@@ -1057,9 +1066,13 @@ export async function initLavalink(client) {
     ensureLavalinkNodes({ force: false }).catch((err) =>
       console.warn('[lavalink] Background auto-discovery failed:', err?.message ?? err)
     );
+  } else if (mode === 'disabled') {
+    console.log('[lavalink] Music disabled (LAVALINK_HOST unset and LAVALINK_PUBLIC_FALLBACK=false).');
+  } else {
+    console.warn(`[lavalink] Manager started in ${mode} mode with 0 configured nodes (check LAVALINK_PASSWORD).`);
   }
 
-  if (!_maintenanceTimer && mode !== 'local') {
+  if (!_maintenanceTimer && (mode === 'auto_public' || mode === 'hybrid')) {
     _maintenanceTimer = setInterval(() => {
       if (getConnectedNodes().length < MIN_HEALTHY_NODES) {
         ensureLavalinkNodes({ force: false }).catch(() => null);

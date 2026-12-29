@@ -58,7 +58,10 @@ services:
         sync: false
       - key: DASHBOARD_URL
         sync: false
-      # Optional private Lavalink/NodeLink override (omit or set to "auto" for built-in Public v4 Auto-Discovery)
+      # Optional private Lavalink/NodeLink override.
+      # When LAVALINK_HOST is set, public fallback is DISABLED by default (private mode).
+      # Set LAVALINK_PUBLIC_FALLBACK=true only if you explicitly want public fallback.
+      # Ensure your private node is healthy on production before deploying!
       # - key: LAVALINK_HOST
       #   sync: false
       # - key: LAVALINK_PORT
@@ -66,6 +69,8 @@ services:
       # - key: LAVALINK_PASSWORD
       #   sync: false
       # - key: LAVALINK_SECURE
+      #   value: "false"
+      # - key: LAVALINK_PUBLIC_FALLBACK
       #   value: "false"
 
   # ── Dashboard (Web — React SPA + Express API + OAuth2) ────────────────────

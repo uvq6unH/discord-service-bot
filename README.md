@@ -63,7 +63,7 @@ flowchart LR
 | **Fenced Reminder Delivery** | Atomic per-reminder mutations (`mutateReminder`), short-lived distributed Redis leases (`ACQUIRE_LEASE_LUA`) with fencing tokens, and a Delivery Oracle that prevents duplicate sends across ambiguous timeouts and worker restarts. |
 | **Optimistic Concurrency (OCC)** | `PUT /api/config` and per-reminder `POST`/`PATCH`/`DELETE` enforce version matching (`428 VERSION_REQUIRED` / `409 CONFLICT`) with Dashboard partial-save recovery to eliminate multi-admin lost updates. |
 | **Split-Mode Security** | OAuth2 state session binding, session regeneration on login, CSRF verification on all mutating routes (passive session read), pre-auth IP rate limiting, privilege-escalation role/channel guards, per-guild **`v2:` AES-256-GCM + AAD** secret encryption (`CONFIG_ENCRYPTION_KEY`), and `BotAdminGuard` on host telemetry. |
-| **Hybrid Lavalink v4 Pool** | Connects to dedicated `LAVALINK_HOST` nodes with TLS-only, DNS-validated fallback discovery, live player migration on disconnect/destroy, 3-error circuit breaker, and Redis-persisted playback queues. |
+| **Hybrid Lavalink v4 Pool** | Connects exclusively to dedicated `LAVALINK_HOST` nodes by default (`private` mode — no public fallback unless `LAVALINK_PUBLIC_FALLBACK=true`); keeps TLS-only, DNS-validated `auto_public` discovery when `LAVALINK_HOST` is unset (unless `LAVALINK_PUBLIC_FALLBACK=false`), with live player migration, 3-error circuit breaker, and Redis-persisted playback queues. |
 | **Riot & TFT v1 Pipeline** | Dedicated `/tft/*` v1 and LoL endpoints with per-API-key PUUID cache isolation, exponential 429 backoff, versioned Data Dragon avatars, and CommunityDragon Set 18 localization. |
 
 ---
