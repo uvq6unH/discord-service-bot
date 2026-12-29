@@ -3,6 +3,7 @@
  * atomic per-reminder CRUD, and reminder image library routes.
  */
 
+import express from 'express';
 import {
   isValidReminderImageUrl,
   listReminderImages,
@@ -75,6 +76,8 @@ export function registerConfigRoutes(app, deps) {
     auth,
     readRateLimit,
     writeRateLimit,
+    csrfValidate = (_req, _res, next) => next(),
+    json3mb = express.json({ limit: '3mb' }),
     requireGuildId,
     configStore,
     redis,
@@ -677,7 +680,7 @@ export function registerConfigRoutes(app, deps) {
     }
   });
 
-  app.post('/api/guilds/:guildId/reminder-images', auth.requireAuth, writeRateLimit, requireGuildId, auth.requireGuildAccess, async (req, res) => {
+  app.post('/api/guilds/:guildId/reminder-images', auth.requireAuth, writeRateLimit, csrfValidate, requireGuildId, auth.requireGuildAccess, json3mb, async (req, res) => {
     try {
       const rawData = req.body?.dataBase64 ?? req.body?.dataUri;
       const rawName = req.body?.name ?? '';

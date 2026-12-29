@@ -5,7 +5,8 @@ export default [
   {
     ignores: [
       'node_modules/**',
-      'dashboard/**',
+      'dashboard/node_modules/**',
+      'dashboard/dist/**',
       'public-react/**',
       'coverage/**',
       'data/**',
@@ -58,6 +59,30 @@ export default [
         varsIgnorePattern: '^_',
         caughtErrorsIgnorePattern: '^_',
       }],
+    },
+  },
+  {
+    files: ['dashboard/src/**/*.{js,jsx}'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      parserOptions: {
+        ecmaFeatures: { jsx: true },
+      },
+      globals: {
+        ...globals.browser,
+      },
+    },
+    rules: {
+      ...js.configs.recommended.rules,
+      'no-undef': 'error',
+      'no-unused-vars': ['warn', {
+        argsIgnorePattern: '^_',
+        varsIgnorePattern: '^(_|[A-Z])',
+        caughtErrorsIgnorePattern: '^_',
+      }],
+      'no-empty': ['warn', { allowEmptyCatch: true }],
+      'no-useless-assignment': 'off',
     },
   },
 ];

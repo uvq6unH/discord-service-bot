@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import Workspace, { HeaderZone, StatusZone, KpiTile } from '../../../shared/layouts/Workspace.jsx';
 import Panel from '../../../shared/primitives/Panel.jsx';
 import DataSlab from '../../../shared/primitives/DataSlab.jsx';
@@ -11,7 +11,6 @@ import PermissionGuard from '../../core/components/PermissionGuard.jsx';
 export default function RiotServicesPage() {
   const { config, loading, updateConfig, handleApiKeyChange } = useRiot();
   const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
-  const channels = guildData?.channels ?? [];
   const roles = guildData?.roles ?? [];
   const { t } = useLanguage();
 

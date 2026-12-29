@@ -38,7 +38,7 @@
     "build": "pnpm build:ui",
     "test": "vitest run",
     "check": "node scripts/check-syntax.mjs",
-    "lint": "eslint src scripts cloudflare-worker --max-warnings=0",
+    "lint": "eslint src scripts cloudflare-worker dashboard/src --max-warnings=0",
     "backup:redis": "node scripts/backup-redis.mjs",
     "restore:redis": "node scripts/restore-redis.mjs"
   },

@@ -4,6 +4,7 @@
  */
 
 import crypto from 'node:crypto';
+import express from 'express';
 import {
   BOT_PROFILE_PRESETS,
   BOT_PROFILE_MAX_IMAGE_BYTES,
@@ -22,6 +23,8 @@ export function registerSystemRoutes(app, deps) {
     auth,
     readRateLimit,
     writeRateLimit,
+    csrfValidate = (_req, _res, next) => next(),
+    json2mb = express.json({ limit: '2mb' }),
     configStore,
     redis,
     addAuditLog,
@@ -432,7 +435,7 @@ export function registerSystemRoutes(app, deps) {
     res.json({ presets: getPublicBotProfilePresets() });
   });
 
-  app.post('/api/system/bot-profile', auth.requireAuth, auth.requireBotAdmin, writeRateLimit, async (req, res) => {
+  app.post('/api/system/bot-profile', auth.requireAuth, auth.requireBotAdmin, writeRateLimit, csrfValidate, json2mb, async (req, res) => {
     try {
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return res.status(400).json({ error: 'Request body must be a JSON object.' });

@@ -191,7 +191,7 @@ export default function DomainRail({ selectedGuild }) {
               <NavLink
                 key={item.to}
                 to={item.to}
-                className={({ isActive }) => `btn`}
+                className="btn"
                 style={({ isActive }) => ({
                   display: 'flex',
                   alignItems: 'center',

@@ -280,9 +280,6 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     },
   }));
 
-  app.use('/api/guilds/:guildId/reminder-images', express.json({ limit: '3mb' }));
-  app.use('/api/system/bot-profile', express.json({ limit: '2mb' }));
-  app.use(express.json({ limit: '128kb' }));
   const writeRateLimit = createRateLimiter({
     windowMs: 60_000,
     max: 20,
@@ -308,11 +305,23 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     redis,
   });
 
-  // Redis guild_cache TTL — imported from bot/guildCache.js to stay in sync with refresh interval
+  const isLargeBodyPost = (req) => {
+    if (req.method !== 'POST') return false;
+    const p = String(req.originalUrl || req.path || '').split('?')[0];
+    return p === '/api/system/bot-profile' || /^\/api\/guilds\/[^/]+\/reminder-images\/?$/.test(p);
+  };
+  const jsonDefault = express.json({ limit: '128kb' });
+  const json2mb = express.json({ limit: '2mb' });
+  const json3mb = express.json({ limit: '3mb' });
 
-  const guildService = createGuildService(redis);
-
+  // Rate limit BEFORE body parsers (each request passes each limiter strictly once)
   app.use('/auth', preAuthRateLimit);
+  app.use('/api', preAuthApiRateLimit);
+  app.use((req, res, next) => {
+    if (isLargeBodyPost(req)) return next();
+    return jsonDefault(req, res, next);
+  });
+  const guildService = createGuildService(redis);
   const auth = createAuthRouter(redis, guildService, { writeRateLimit, csrfValidate: csrf.validate });
   if (auth.attachTo) auth.attachTo(app);
 
@@ -375,7 +384,11 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     }
   });
 
-  app.use('/api', preAuthApiRateLimit, csrf.validate);
+  // CSRF validation for normal /api routes; large-body POSTs run auth + writeRateLimit + CSRF before 2-3MB parser
+  app.use('/api', (req, res, next) => {
+    if (isLargeBodyPost(req)) return next();
+    return csrf.validate(req, res, next);
+  });
 
   app.get('/api/csrf-token', auth.requireAuth, (req, res) => csrf.issueToken(req, res));
 
@@ -383,6 +396,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     auth,
     readRateLimit,
     writeRateLimit,
+    csrfValidate: csrf.validate,
+    json2mb,
     configStore,
     redis,
     addAuditLog,
@@ -398,6 +413,8 @@ export function createServer({ configStore, stateStore, redis = null, isShutting
     auth,
     readRateLimit,
     writeRateLimit,
+    csrfValidate: csrf.validate,
+    json3mb,
     requireGuildId,
     configStore,
     redis,
