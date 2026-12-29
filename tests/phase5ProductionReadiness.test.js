@@ -1,9 +1,11 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import React from '../dashboard/node_modules/react/index.js';
 import { renderToStaticMarkup } from '../dashboard/node_modules/react-dom/server.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer } from '../src/server.js';
+import { createBotHealthRequestHandler } from '../src/utils/internalWake.js';
 import discordProxyWorker from '../cloudflare-worker/discord-proxy.js';
 import { LanguageProvider } from '../dashboard/src/shared/context/LanguageContext.jsx';
 import { isValidAppPath } from '../dashboard/src/app/router/routeUtils.js';
@@ -142,7 +144,7 @@ describe('Phase 5 Production Readiness & Honest Widgets', () => {
     expect(lavalinkSrc).not.toContain('youshallnotpass');
 
     const botEntrySrc = fs.readFileSync(path.join(process.cwd(), 'src/index.bot.js'), 'utf8');
-    expect(botEntrySrc).toContain('!isShuttingDown && botReady && redisOk');
+    expect(botEntrySrc).toContain('createBotHealthRequestHandler');
 
     const stagingSrc = fs.readFileSync(path.join(process.cwd(), 'scripts/staging-redis-integration.mjs'), 'utf8');
     expect(stagingSrc).toContain('REGISTER_CONFIG_INDEX_LUA');
@@ -152,5 +154,65 @@ describe('Phase 5 Production Readiness & Honest Widgets', () => {
     expect(stagingSrc).not.toContain('snapshot.data');
     expect(stagingSrc).toContain('restoreRes.restoredCount');
     expect(stagingSrc).not.toContain('restoreRes.restored >= 3');
+  });
+
+  it('createBotHealthRequestHandler (used by index.bot.js) reports /ready and /health states accurately', async () => {
+    let shuttingDown = false;
+    let botReady = true;
+    const sharedRedis = {
+      ping: vi.fn(async () => 'PONG'),
+    };
+    const botClient = {
+      user: { tag: 'Bot#0001' },
+      guilds: { cache: new Map([['g1', {}]]) },
+      isReady: () => botReady,
+    };
+
+    const server = http.createServer(
+      createBotHealthRequestHandler({
+        botClient,
+        sharedRedis,
+        isShuttingDown: () => shuttingDown,
+      })
+    );
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const base = `http://127.0.0.1:${server.address().port}`;
+
+      // Healthy
+      const okHealth = await fetch(`${base}/health`);
+      expect(okHealth.status).toBe(200);
+      expect(await okHealth.json()).toMatchObject({ status: 'ok', bot: 'Bot#0001', guilds: 1 });
+      expect((await fetch(`${base}/health`, { method: 'POST' })).status).toBe(405);
+
+      const okReady = await fetch(`${base}/ready`);
+      expect(okReady.status).toBe(200);
+      expect(await okReady.json()).toMatchObject({ status: 'ready', botReady: true, shuttingDown: false, redis: 'ok' });
+
+      // Shutting down
+      shuttingDown = true;
+      const downReady = await fetch(`${base}/ready`);
+      expect(downReady.status).toBe(503);
+      expect(await downReady.json()).toMatchObject({ status: 'not_ready', shuttingDown: true });
+      shuttingDown = false;
+
+      // Bot not ready
+      botReady = false;
+      const notReady = await fetch(`${base}/ready`);
+      expect(notReady.status).toBe(503);
+      expect(await notReady.json()).toMatchObject({ status: 'not_ready', botReady: false });
+      botReady = true;
+
+      // Redis ping error
+      sharedRedis.ping.mockRejectedValueOnce(new Error('redis down'));
+      const redisErr = await fetch(`${base}/ready`);
+      expect(redisErr.status).toBe(503);
+      expect(await redisErr.json()).toMatchObject({ status: 'not_ready', redis: 'error' });
+    } finally {
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+      });
+    }
   });
 });

@@ -122,7 +122,9 @@ export function createBotHealthRequestHandler({ botClient, sharedRedis, isShutti
     }
 
     if (isReady) {
-      const botReady = Boolean(botClient?.isReady?.() || botClient?.user);
+      const botReady = typeof botClient?.isReady === 'function'
+        ? Boolean(botClient.isReady())
+        : Boolean(botClient?.user);
       let redisStatus = 'disabled';
       let redisOk = true;
       if (sharedRedis) {

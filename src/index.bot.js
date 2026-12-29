@@ -28,7 +28,7 @@ import { validateBotEnvironment } from './env.js';
 import { createUpstashFromEnv } from './upstash.js';
 import { cleanupQuizTempDir } from './bot/lolQuiz.js';
 import { createLogger } from './logger.js';
-import { WAKE_PATH, verifyWakeRequest } from './utils/internalWake.js';
+import { createBotHealthRequestHandler } from './utils/internalWake.js';
 
 const log = createLogger('bot-boot');
 
@@ -79,72 +79,13 @@ const botClient   = createBot(configStore, stateStore, sharedRedis);
 // Trước khi login: bot: null, guilds: 0 — vẫn trả 200 để Render pass health check.
 let isShuttingDown = false;
 
-const healthServer = http.createServer(async (req, res) => {
-  const reqUrl = String(req.url || '/');
-  const reqPath = reqUrl.split('?')[0];
-
-  // Allow POST strictly on /internal/wake only (HMAC-protected with derived key + timestamp)
-  if (req.method === 'POST' && reqPath === WAKE_PATH) {
-    const verdict = verifyWakeRequest(req.headers?.['x-wake-ts'], req.headers?.['x-wake-sig']);
-    if (!verdict.ok) {
-      res.writeHead(verdict.status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: verdict.error }));
-      return;
-    }
-    botClient?.wakeEventQueue?.();
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
-    return;
-  }
-
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405).end();
-    return;
-  }
-  const isHealth = reqPath.startsWith('/health');
-  const isReady = reqPath.startsWith('/ready');
-  if (process.env.NODE_ENV === 'production' && !isHealth && !isReady) {
-    res.writeHead(404).end();
-    return;
-  }
-  if (isReady) {
-    const botReady = Boolean(botClient?.isReady?.() || botClient?.user);
-    let redisStatus = 'disabled';
-    let redisOk = true;
-    if (sharedRedis) {
-      try {
-        if (typeof sharedRedis.ping === 'function') {
-          await sharedRedis.ping();
-        } else {
-          await sharedRedis.get('heartbeat:bot');
-        }
-        redisStatus = 'ok';
-      } catch {
-        redisOk = false;
-        redisStatus = 'error';
-      }
-    }
-    const ready = !isShuttingDown && botReady && redisOk;
-    res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json' });
-    if (req.method === 'HEAD') {
-      res.end();
-      return;
-    }
-    res.end(JSON.stringify({ status: ready ? 'ready' : 'not_ready', botReady, shuttingDown: isShuttingDown, redis: redisStatus }));
-    return;
-  }
-  if (req.method === 'HEAD') {
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end();
-    return;
-  }
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({
-    status: 'ok',
-    bot:    botClient?.user?.tag   ?? null,
-    guilds: botClient?.guilds?.cache?.size ?? 0,
-    uptime: Math.floor(process.uptime()),
-  }));
-}).listen(botPort, '0.0.0.0', () => {
+const healthServer = http.createServer(
+  createBotHealthRequestHandler({
+    botClient,
+    sharedRedis,
+    isShuttingDown: () => isShuttingDown,
+  })
+).listen(botPort, '0.0.0.0', () => {
   console.log(`[bot:health] HTTP health server listening on 0.0.0.0:${botPort}`);
 });
 
