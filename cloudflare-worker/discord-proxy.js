@@ -12,7 +12,255 @@
  * 5. Trên Render Dashboard (cho cả web service dashboard và bot):
  *    Thêm biến môi trường (Environment Variable):
  *    DISCORD_API_BASE_URL = https://<worker-name>.<subdomain>.workers.dev/api/v10
+ *
+ * Keep-Alive Cron & Discord Alert (tùy chọn — thay thế UptimeRobot):
+ * 1. Vào Worker -> Settings -> Variables and Secrets:
+ *    - KEEP_ALIVE_URLS (Plain text): bot=https://discord-bot-sn8v.onrender.com/health,dashboard=https://discord-dashboard-g3xb.onrender.com/health
+ *    - ALERT_WEBHOOK_URL (Secret): https://discord.com/api/webhooks/<id>/<token> (tùy chọn, nhận embed đỏ khi ping lỗi 2 lần liên tiếp)
+ *    - ALERT_WEBHOOK_USERNAME (Plain text, tùy chọn): tên hiển thị của webhook
+ *    - KEEP_ALIVE_TIMEOUT_MS (tùy chọn, mặc định 20000, giới hạn 3000..45000)
+ *    - KEEP_ALIVE_RETRY_DELAY_MS (tùy chọn, mặc định 5000, giới hạn 0..15000)
+ * 2. Vào Worker -> Settings -> Triggers -> Cron Triggers -> Add: `0,10,20,30,40,50 * * * *` (hoặc mỗi 10 phút)
  */
+
+const ALLOWED_DISCORD_WEBHOOK_HOSTS = new Set([
+  'discord.com',
+  'discordapp.com',
+  'canary.discord.com',
+  'ptb.discord.com',
+]);
+
+const MAX_KEEP_ALIVE_TARGETS = 10;
+const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 20_000;
+const DEFAULT_KEEP_ALIVE_RETRY_DELAY_MS = 5_000;
+const ALERT_WEBHOOK_TIMEOUT_MS = 10_000;
+
+function clampNumber(raw, fallback, min, max) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(num)));
+}
+
+function sleep(ms) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function parseKeepAliveTargets(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const entries = raw.split(/[\r\n,;]+/);
+  const seen = new Set();
+  const targets = [];
+
+  for (const entryRaw of entries) {
+    if (targets.length >= MAX_KEEP_ALIVE_TARGETS) break;
+    const entry = entryRaw.trim();
+    if (!entry) continue;
+
+    let explicitLabel = null;
+    let urlCandidate = entry;
+    const pairMatch = /^([^=\s][^=]{0,48})=(https?:\/\/.+)$/i.exec(entry);
+    if (pairMatch) {
+      explicitLabel = pairMatch[1].trim();
+      urlCandidate = pairMatch[2].trim();
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(urlCandidate);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+
+    const normalizedUrl = parsed.toString();
+    if (seen.has(normalizedUrl)) continue;
+    seen.add(normalizedUrl);
+
+    const defaultLabel = parsed.hostname.split('.')[0] || parsed.hostname;
+    targets.push({
+      label: explicitLabel || defaultLabel,
+      url: normalizedUrl,
+    });
+  }
+
+  return targets;
+}
+
+export function isValidDiscordWebhookUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (!ALLOWED_DISCORD_WEBHOOK_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  return /^\/api\/webhooks\/\d+\/[A-Za-z0-9._-]+$/.test(parsed.pathname);
+}
+
+export function buildKeepAliveAlertPayload(target, failure, env = {}) {
+  const payload = {
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      title: '⚠️ Keep-Alive Alert: Service Unreachable / Health Failure',
+      description: `Service **${target.label}** (${target.url}) failed with code **${failure.code}**:\n${failure.detail}`,
+      color: 0xff0000,
+      timestamp: new Date().toISOString(),
+    }],
+  };
+
+  const customUsername = typeof env?.ALERT_WEBHOOK_USERNAME === 'string'
+    ? env.ALERT_WEBHOOK_USERNAME.trim()
+    : '';
+  if (customUsername && customUsername.length <= 80) {
+    payload.username = customUsername;
+  }
+
+  return payload;
+}
+
+async function fetchWithTimeout(url, init, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pingOnce(target, timeoutMs) {
+  try {
+    const res = await fetchWithTimeout(target.url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'discord-service-bot-keepalive/1.0',
+        'Cache-Control': 'no-cache',
+      },
+    }, timeoutMs);
+    res.body?.cancel?.().catch(() => {});
+
+    if (res.status >= 200 && res.status < 300) {
+      return { ok: true, status: res.status };
+    }
+    const statusText = res.statusText ? ` ${res.statusText}` : '';
+    const retryable = !(res.status >= 400 && res.status < 500);
+    return {
+      ok: false,
+      status: res.status,
+      retryable,
+      code: `HTTP_${res.status}`,
+      detail: `Health endpoint returned HTTP ${res.status}${statusText} (GET request).`,
+    };
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError';
+    const message = typeof err?.message === 'string' && err.message.trim()
+      ? err.message.trim().slice(0, 300)
+      : (isAbort ? 'Request aborted on timeout' : 'Network fetch error');
+    return {
+      ok: false,
+      status: null,
+      retryable: true,
+      code: isAbort ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+      detail: isAbort
+        ? `Timed out after ${timeoutMs}ms waiting for GET response.`
+        : `Failed to reach health endpoint: ${message}`,
+    };
+  }
+}
+
+async function sendDiscordWebhookAlert(webhookUrl, payload) {
+  try {
+    const res = await fetchWithTimeout(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }, ALERT_WEBHOOK_TIMEOUT_MS);
+    res.body?.cancel?.().catch(() => {});
+    if (!res.ok) {
+      console.error(`[keep-alive] Alert webhook returned HTTP ${res.status}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error(`[keep-alive] Alert webhook failed: ${err?.message || err}`);
+    return false;
+  }
+}
+
+export async function runKeepAlive(env = {}) {
+  const targets = parseKeepAliveTargets(env?.KEEP_ALIVE_URLS);
+  if (targets.length === 0) {
+    return { targets: 0, ok: 0, failed: 0, alerted: 0, results: [] };
+  }
+
+  const timeoutMs = clampNumber(
+    env?.KEEP_ALIVE_TIMEOUT_MS,
+    DEFAULT_KEEP_ALIVE_TIMEOUT_MS,
+    3_000,
+    45_000
+  );
+  const retryDelayMs = clampNumber(
+    env?.KEEP_ALIVE_RETRY_DELAY_MS,
+    DEFAULT_KEEP_ALIVE_RETRY_DELAY_MS,
+    0,
+    15_000
+  );
+
+  const webhookUrl = typeof env?.ALERT_WEBHOOK_URL === 'string' ? env.ALERT_WEBHOOK_URL.trim() : '';
+  const canAlert = isValidDiscordWebhookUrl(webhookUrl);
+
+  const results = await Promise.all(targets.map(async (target) => {
+    let attempts = 1;
+    let outcome = await pingOnce(target, timeoutMs);
+
+    if (!outcome.ok && outcome.retryable) {
+      await sleep(retryDelayMs);
+      attempts = 2;
+      outcome = await pingOnce(target, timeoutMs);
+    }
+
+    if (outcome.ok) {
+      return {
+        label: target.label,
+        url: target.url,
+        ok: true,
+        status: outcome.status,
+        attempts,
+        alerted: false,
+      };
+    }
+
+    let alerted = false;
+    if (canAlert) {
+      const payload = buildKeepAliveAlertPayload(target, {
+        code: outcome.code,
+        detail: outcome.detail,
+      }, env);
+      alerted = await sendDiscordWebhookAlert(webhookUrl, payload);
+    }
+
+    return {
+      label: target.label,
+      url: target.url,
+      ok: false,
+      status: outcome.status,
+      code: outcome.code,
+      detail: outcome.detail,
+      attempts,
+      alerted,
+    };
+  }));
+
+  const ok = results.filter((r) => r.ok).length;
+  const failed = results.length - ok;
+  const alerted = results.filter((r) => r.alerted).length;
+  return { targets: results.length, ok, failed, alerted, results };
+}
 
 function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -40,6 +288,8 @@ export default {
         status: 'ok',
         proxy: 'discord-service-bot-proxy',
         authConfigured: Boolean(env?.PROXY_SECRET),
+        keepAliveConfigured: parseKeepAliveTargets(env?.KEEP_ALIVE_URLS).length > 0,
+        alertWebhookConfigured: isValidDiscordWebhookUrl(env?.ALERT_WEBHOOK_URL),
       }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -143,5 +393,9 @@ export default {
     });
 
     return response;
+  },
+
+  async scheduled(_controller, env, _ctx) {
+    return await runKeepAlive(env);
   },
 };
