@@ -22,6 +22,8 @@ import {
   prepareVoiceHandoffForLavalink,
   destroyPlayerPreserving247,
   syncGuildVoice247,
+  getCachedVoiceSession,
+  attachLavalinkPlayerInPlace,
 } from '../../music/voice247.js';
 
 // ── Limits ────────────────────────────────────────────────────────────────────
@@ -324,6 +326,35 @@ export async function handleMusicCommand({ message, subcommand, args, config, co
           ? Math.max(0, Math.min(100, Number(config.music.defaultVolume)))
           : 70;
         let currentPlayer = manager.getPlayer(guildId);
+
+        // Seamless attach: replay cached VOICE_STATE_UPDATE -> VOICE_SERVER_UPDATE
+        // when bot is already seated in target channel so it never leaves on /play.
+        const currentBotChId = message.guild?.members?.me?.voice?.channelId ?? null;
+        if (!currentPlayer && currentBotChId === voiceChannel.id && getCachedVoiceSession(guildId, voiceChannel.id)) {
+          let inPlacePlayer = null;
+          try {
+            const bestNode = selectBestLavalinkNode();
+            inPlacePlayer = await manager.createPlayer({
+              guildId,
+              voiceChannelId: voiceChannel.id,
+              textChannelId:  message.channel.id,
+              selfDeaf:       true,
+              volume:         defaultVolume,
+              ...(bestNode ? { node: bestNode } : {}),
+            });
+            inPlacePlayer.set('textChannel', message.channel);
+            const attached = await attachLavalinkPlayerInPlace(manager, inPlacePlayer, guildId, voiceChannel.id);
+            if (attached.attached) {
+              return inPlacePlayer;
+            }
+            await inPlacePlayer.destroy?.('attach_in_place_empty', false)?.catch?.(() => null);
+          } catch (attachErr) {
+            console.warn('[voice247] Seamless attach failed, falling back to reconnect:', attachErr?.message ?? attachErr);
+            await inPlacePlayer?.destroy?.('attach_in_place_failed', false)?.catch?.(() => null);
+          }
+          currentPlayer = manager.getPlayer(guildId);
+        }
+
         let handoff = null;
         const needsFreshConnect = !currentPlayer || !currentPlayer.connected || currentPlayer.voiceChannelId !== voiceChannel.id;
 

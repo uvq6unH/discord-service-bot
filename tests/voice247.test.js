@@ -10,6 +10,9 @@ import {
   handleVoice247StateUpdate,
   markShardUnhealthy,
   markShardHealthy,
+  recordRawVoicePacket,
+  getCachedVoiceSession,
+  attachLavalinkPlayerInPlace,
   _resetVoice247ForTest,
 } from '../src/bot/music/voice247.js';
 import { handleVoiceStateUpdate, setTempChannelOwner, cleanupDeletedTempChannel } from '../src/bot/tempVoice.js';
@@ -299,7 +302,47 @@ describe('Voice 24/7 core & edge cases', () => {
     expect(configStore.getState().music.stay247ChannelId).toBe(CH_A);
   });
 
-  it('destroyPlayerPreserving247 destroys player and returns to Channel A without triggering external disconnect', async () => {
+  it('recordRawVoicePacket + attachLavalinkPlayerInPlace replays cached packets in order with 0 OP 4 calls and clears cache on leave/move', async () => {
+    const statePacket = {
+      t: 'VOICE_STATE_UPDATE',
+      d: { guild_id: GUILD_ID, user_id: BOT_ID, channel_id: CH_A, session_id: 'sess-123' },
+    };
+    const serverPacket = {
+      t: 'VOICE_SERVER_UPDATE',
+      d: { guild_id: GUILD_ID, token: 'tok-xyz', endpoint: 'seas.discord.media:443' },
+    };
+
+    recordRawVoicePacket(statePacket, BOT_ID);
+    recordRawVoicePacket(serverPacket, BOT_ID);
+    expect(getCachedVoiceSession(GUILD_ID, CH_A)).not.toBeNull();
+    expect(getCachedVoiceSession(GUILD_ID, CH_B)).toBeNull();
+
+    const replayOrder = [];
+    const manager = {
+      sendRawData: vi.fn(async (pkt) => { replayOrder.push(pkt.t); }),
+    };
+    const player = { guildId: GUILD_ID, voiceChannelId: null, voice: {} };
+    const attachRes = await attachLavalinkPlayerInPlace(manager, player, GUILD_ID, CH_A);
+    expect(attachRes).toEqual({ attached: true });
+    expect(replayOrder).toEqual(['VOICE_STATE_UPDATE', 'VOICE_SERVER_UPDATE']);
+    expect(player.voice).toEqual({
+      channelId: CH_A,
+      sessionId: 'sess-123',
+      token: 'tok-xyz',
+      endpoint: 'seas.discord.media:443',
+    });
+
+    // Moving channel invalidates previous server token
+    recordRawVoicePacket({ t: 'VOICE_STATE_UPDATE', d: { guild_id: GUILD_ID, user_id: BOT_ID, channel_id: CH_B, session_id: 'sess-123' } }, BOT_ID);
+    expect(getCachedVoiceSession(GUILD_ID, CH_A)).toBeNull();
+    expect(getCachedVoiceSession(GUILD_ID, CH_B)).toBeNull();
+
+    // Leaving channel clears entire cache
+    recordRawVoicePacket({ t: 'VOICE_STATE_UPDATE', d: { guild_id: GUILD_ID, user_id: BOT_ID, channel_id: null, session_id: 'sess-123' } }, BOT_ID);
+    expect(getCachedVoiceSession(GUILD_ID)).toBeNull();
+  });
+
+  it('destroyPlayerPreserving247 destroys player seamlessly (disconnect=false, 0 OP 4 calls) when already in Channel A', async () => {
     const chA = makeVoiceChannel(CH_A);
     const { guild, me, shardSend } = makeGuild({ botChannelId: CH_A, channels: [chA] });
     const client = { user: { id: BOT_ID }, guilds: { cache: new Map([[GUILD_ID, guild]]) } };
@@ -308,16 +351,32 @@ describe('Voice 24/7 core & edge cases', () => {
     const player = {
       guildId: GUILD_ID,
       voiceChannelId: CH_A,
-      destroy: vi.fn(async () => {
-        me.voice.channelId = null;
-        await handleVoice247StateUpdate(
-          { guild, client, id: BOT_ID, channelId: CH_A },
-          { guild, client, id: BOT_ID, channelId: null },
-          { configStore }
-        );
-      }),
+      destroy: vi.fn(async () => undefined),
     };
+
+    const res = await destroyPlayerPreserving247(client, player, { configStore, reason: 'stop_command' });
+    expect(res).toEqual({ destroyed: true, returnedTo247: true, seamless: true, channelId: CH_A });
+    expect(player.destroy).toHaveBeenCalledWith('stop_command', false);
+    expect(shardSend).not.toHaveBeenCalled();
+    expect(me.voice.channelId).toBe(CH_A);
+    expect(configStore.getState().music.stay247Enabled).toBe(true);
+  });
+
+  it('destroyPlayerPreserving247 moves directly B -> A without going through null when stopping in temp Channel B', async () => {
+    const chA = makeVoiceChannel(CH_A);
+    const chB = makeVoiceChannel(CH_B);
+    const { guild, me, shardSend } = makeGuild({ botChannelId: CH_B, channels: [chA, chB] });
+    const client = { user: { id: BOT_ID }, guilds: { cache: new Map([[GUILD_ID, guild]]) } };
+    const configStore = makeConfigStore(baseConfig({ stay247Enabled: true, stay247ChannelId: CH_A }));
+
+    const player = {
+      guildId: GUILD_ID,
+      voiceChannelId: CH_B,
+      destroy: vi.fn(async () => undefined),
+    };
+    const sentChannels = [];
     shardSend.mockImplementation((payload) => {
+      sentChannels.push(payload.d.channel_id);
       const prev = me.voice.channelId;
       me.voice.channelId = payload.d.channel_id;
       consumeVoiceTransition(GUILD_ID, prev, payload.d.channel_id);
@@ -326,8 +385,9 @@ describe('Voice 24/7 core & edge cases', () => {
     const res = await destroyPlayerPreserving247(client, player, { configStore, reason: 'stop_command' });
     expect(res.destroyed).toBe(true);
     expect(res.returnedTo247).toBe(true);
+    expect(player.destroy).toHaveBeenCalledWith('stop_command', false);
+    expect(sentChannels).toEqual([CH_A]);
     expect(me.voice.channelId).toBe(CH_A);
-    expect(configStore.getState().music.stay247Enabled).toBe(true);
   });
 
   it('TempVC only excludes our own bot (not other bots) and protects 24/7 when deleted with our bot inside', async () => {

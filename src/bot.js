@@ -39,6 +39,8 @@ import {
   markShardUnhealthy,
   markShardHealthy,
   cleanupVoice247,
+  recordRawVoicePacket,
+  clearAllCachedVoiceSessions,
 } from './bot/music/voice247.js';
 import { startReminderWorker, stopReminderWorker } from './bot/reminderWorker.js';
 import { startEsportsWorker }                  from './bot/esportsWorker.js';
@@ -449,6 +451,7 @@ export function createBot(configStore, stateStore, redis = null) {
   });
   client.on(Events.ShardReady,        (id) => {
     markShardHealthy(id);
+    clearAllCachedVoiceSessions();
     restoreAllVoice247(client, {
       configStore,
       redis,
@@ -484,6 +487,7 @@ export function createBot(configStore, stateStore, redis = null) {
   // Lavalink cần VOICE_STATE_UPDATE / VOICE_SERVER_UPDATE từ raw packet stream
   client.on(Events.Raw, (packet) => {
     if (packet.t === 'VOICE_STATE_UPDATE' || packet.t === 'VOICE_SERVER_UPDATE') {
+      recordRawVoicePacket(packet, client.user?.id);
       forwardVoiceEvent(packet, 0);
     }
   });

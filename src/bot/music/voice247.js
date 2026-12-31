@@ -17,6 +17,89 @@ const _moveBackTimers = new Map();     // guildId -> Timeout
 const _emptyIdleTimers = new Map();    // guildId -> Timeout
 const _moveReturnHistory = new Map();  // guildId -> number[] (timestamps)
 const _unhealthyShards = new Set();    // shardId
+const _voiceSessionCache = new Map();  // guildId -> { channelId, voiceState, voiceServer, updatedAt }
+
+/**
+ * Cache bot's raw VOICE_STATE_UPDATE & VOICE_SERVER_UPDATE packets so a new
+ * Lavalink player can attach in-place without leaving the voice channel.
+ */
+export function recordRawVoicePacket(packet, botUserId = null) {
+  const type = packet?.t;
+  const d = packet?.d;
+  if (!d?.guild_id) return;
+  const guildId = String(d.guild_id);
+
+  if (type === 'VOICE_STATE_UPDATE') {
+    if (botUserId && String(d.user_id) !== String(botUserId)) return;
+    if (!d.channel_id) {
+      _voiceSessionCache.delete(guildId);
+      return;
+    }
+    const existing = _voiceSessionCache.get(guildId);
+    const nextChannelId = String(d.channel_id);
+    const channelChanged = Boolean(existing?.channelId && existing.channelId !== nextChannelId);
+    _voiceSessionCache.set(guildId, {
+      channelId: nextChannelId,
+      voiceState: packet,
+      voiceServer: channelChanged ? null : (existing?.voiceServer ?? null),
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (type === 'VOICE_SERVER_UPDATE') {
+    const existing = _voiceSessionCache.get(guildId);
+    _voiceSessionCache.set(guildId, {
+      channelId: existing?.channelId ?? null,
+      voiceState: existing?.voiceState ?? null,
+      voiceServer: packet,
+      updatedAt: Date.now(),
+    });
+  }
+}
+
+export function getCachedVoiceSession(guildId, expectedChannelId = null) {
+  const cached = _voiceSessionCache.get(String(guildId));
+  if (!cached || !cached.voiceState || !cached.voiceServer) return null;
+  if (expectedChannelId && cached.channelId !== String(expectedChannelId)) return null;
+  if (!cached.voiceState.d?.session_id || !cached.voiceServer.d?.token || !cached.voiceServer.d?.endpoint) {
+    return null;
+  }
+  return cached;
+}
+
+export function clearCachedVoiceSession(guildId) {
+  _voiceSessionCache.delete(String(guildId));
+}
+
+export function clearAllCachedVoiceSessions() {
+  _voiceSessionCache.clear();
+}
+
+/**
+ * Attach a newly-created Lavalink player to the channel the bot is already sitting in
+ * by replaying cached VOICE_STATE_UPDATE -> VOICE_SERVER_UPDATE (0 OP 4 packets sent).
+ */
+export async function attachLavalinkPlayerInPlace(manager, player, guildId, targetChannelId) {
+  if (!manager || !player || typeof manager.sendRawData !== 'function') {
+    return { attached: false, reason: 'manager_unavailable' };
+  }
+  const cached = getCachedVoiceSession(guildId, targetChannelId);
+  if (!cached) {
+    return { attached: false, reason: 'no_cache' };
+  }
+  await manager.sendRawData(cached.voiceState);
+  await manager.sendRawData(cached.voiceServer);
+  player.voiceChannelId = String(targetChannelId);
+  player.voice = {
+    ...(player.voice ?? {}),
+    channelId: String(targetChannelId),
+    sessionId: cached.voiceState.d.session_id,
+    token: cached.voiceServer.d.token,
+    endpoint: cached.voiceServer.d.endpoint,
+  };
+  return { attached: true };
+}
 
 const sleep = (ms) => new Promise((resolve) => {
   const t = setTimeout(resolve, ms);
@@ -389,43 +472,62 @@ export async function destroyPlayerPreserving247(
     clearGuildTimers(guildId);
     const guild = client?.guilds?.cache?.get(guildId) ?? null;
     const currentChId = getBotMember(guild)?.voice?.channelId ?? player.voiceChannelId ?? null;
+    const effectiveConfigStore = configStore ?? client?.configStore ?? null;
+    const effectiveRedis = redis ?? client?.redis ?? null;
+
+    let stayEnabled = false;
+    let stayChannelId = '';
+    let cfg = null;
+    if (guild && effectiveConfigStore) {
+      cfg = await readFreshGuildConfig(effectiveConfigStore, guildId);
+      stayEnabled = Boolean(cfg?.music?.stay247Enabled);
+      stayChannelId = String(cfg?.music?.stay247ChannelId ?? '').trim();
+    }
+
+    if (guild && effectiveConfigStore && stayEnabled && stayChannelId) {
+      const validation = await validateVoice247Channel(guild, stayChannelId, { redis: effectiveRedis, config: cfg });
+      if (!validation.ok) {
+        await disableVoice247InConfig(effectiveConfigStore, guildId, validation.reason);
+        let leaveGuard = null;
+        if (currentChId) {
+          leaveGuard = expectVoiceTransition(guildId, {
+            expectedFrom: currentChId,
+            expectedTo: null,
+            reason: `destroy_disable_${reason}`,
+            timeoutMs,
+          });
+        }
+        await player.destroy?.(reason, true)?.catch?.(() => null);
+        if (leaveGuard) await leaveGuard.promise;
+        return { destroyed: true, returnedTo247: false, disabled: true, validationReason: validation.reason };
+      }
+
+      // Seamless destroy: drop Lavalink player WITHOUT sending OP 4 channel_id: null
+      await player.destroy?.(reason, false)?.catch?.(() => null);
+
+      if (currentChId === stayChannelId) {
+        return { destroyed: true, returnedTo247: true, seamless: true, channelId: stayChannelId };
+      }
+
+      // Direct move B -> A without going through null
+      const joined = await joinChannelViaOp4(guild, stayChannelId, `return_247_${reason}`, timeoutMs);
+      return { destroyed: true, returnedTo247: joined.ok, channelId: stayChannelId };
+    }
 
     let leaveGuard = null;
     if (currentChId) {
       leaveGuard = expectVoiceTransition(guildId, {
         expectedFrom: currentChId,
         expectedTo: null,
-        reason: `destroy_preserve_${reason}`,
+        reason: `destroy_${reason}`,
         timeoutMs,
       });
     }
-
-    await player.destroy?.().catch?.(() => null);
+    await player.destroy?.(reason, true)?.catch?.(() => null);
     if (leaveGuard) {
       await leaveGuard.promise;
     }
-
-    const effectiveConfigStore = configStore ?? client?.configStore ?? null;
-    const effectiveRedis = redis ?? client?.redis ?? null;
-    if (!guild || !effectiveConfigStore) {
-      return { destroyed: true, returnedTo247: false };
-    }
-
-    const cfg = await readFreshGuildConfig(effectiveConfigStore, guildId);
-    const stayEnabled = Boolean(cfg?.music?.stay247Enabled);
-    const stayChannelId = String(cfg?.music?.stay247ChannelId ?? '').trim();
-    if (!stayEnabled || !stayChannelId) {
-      return { destroyed: true, returnedTo247: false };
-    }
-
-    const validation = await validateVoice247Channel(guild, stayChannelId, { redis: effectiveRedis, config: cfg });
-    if (!validation.ok) {
-      await disableVoice247InConfig(effectiveConfigStore, guildId, validation.reason);
-      return { destroyed: true, returnedTo247: false, disabled: true, validationReason: validation.reason };
-    }
-
-    const joined = await joinChannelViaOp4(guild, stayChannelId, `return_247_${reason}`, timeoutMs);
-    return { destroyed: true, returnedTo247: joined.ok, channelId: stayChannelId };
+    return { destroyed: true, returnedTo247: false };
   });
 }
 
@@ -765,4 +867,5 @@ export function _resetVoice247ForTest() {
   cleanupVoice247();
   _moveReturnHistory.clear();
   _unhealthyShards.clear();
+  _voiceSessionCache.clear();
 }
