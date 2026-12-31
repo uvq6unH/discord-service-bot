@@ -260,7 +260,7 @@ export default function OverviewPage() {
               label={t("Text Invocation Prefix")} 
               value={config?.prefix ? `"${config.prefix}"` : '"!"'} 
               sub={t("Legacy command prefix")}
-              onClick={() => navigate('/commands', { state: { highlight: 'commands' } })}
+              onClick={() => navigate('/commands', { state: { highlight: 'prefix' } })}
             />
           </div>
         </Panel>

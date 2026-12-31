@@ -1,5 +1,5 @@
 import { useGuild } from '../../../shared/hooks/useGuild.js';
-import { commandService } from '../services/command.service.js';
+import { DEFAULT_PREFIX, commandService } from '../services/command.service.js';
 
 export function useCommands() {
   const { config, updateConfig, configLoading } = useGuild();
@@ -16,10 +16,23 @@ export function useCommands() {
     updateConfig({ commands: updated });
   };
 
+  const handlePrefixChange = (prefix) => {
+    const validated = commandService.validatePrefix(prefix);
+    updateConfig({ prefix: validated });
+  };
+
+  const handlePrefixBlur = () => {
+    if (!String(config?.prefix ?? '').trim()) {
+      updateConfig({ prefix: DEFAULT_PREFIX });
+    }
+  };
+
   return {
     config: config ?? null,
     loading: configLoading,
     updateConfig: handleUpdate,
     handleCommandNameChange,
+    handlePrefixChange,
+    handlePrefixBlur,
   };
 }

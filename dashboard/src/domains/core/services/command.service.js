@@ -1,3 +1,6 @@
+export const DEFAULT_PREFIX = '!';
+export const PREFIX_PRESETS = ['!', '?', '.', '$', '>'];
+
 export const commandService = {
   validateCommandName: (name) => {
     return (name || '')
@@ -7,5 +10,8 @@ export const commandService = {
   },
   validateKeyword: (kw) => {
     return (kw || '').trim().toLowerCase();
+  },
+  validatePrefix: (prefix) => {
+    return String(prefix ?? '').replace(/\s+/g, '').slice(0, 5);
   }
 };
