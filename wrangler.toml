@@ -1,3 +1,6 @@
 name = "discord-service-bot"
 main = "cloudflare-worker/discord-proxy.js"
 compatibility_date = "2024-09-23"
+
+[triggers]
+crons = ["*/10 * * * *"]
