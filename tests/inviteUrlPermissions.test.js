@@ -6,6 +6,7 @@ import {
   BOT_INVITE_PERMISSION_FLAGS,
   BOT_INVITE_PERMISSIONS,
   buildBotInviteUrl,
+  checkApplicationInstallConfig,
 } from '../src/utils/inviteUrl.js';
 import { createServer } from '../src/server.js';
 
@@ -113,5 +114,41 @@ describe('Bot Invite URL — Least-Privilege 17 Permissions', () => {
   it('dashboard/src/App.jsx contains no hardcoded permissions=8 fallback', () => {
     const appJsx = fs.readFileSync(path.resolve('dashboard/src/App.jsx'), 'utf8');
     expect(appJsx).not.toContain('permissions=8');
+  });
+
+  it('checkApplicationInstallConfig flags missing bot scope and zero permissions (snake_case & camelCase)', () => {
+    const restBroken = checkApplicationInstallConfig({
+      install_params: { scopes: ['applications.commands'], permissions: '0' },
+      integration_types_config: {
+        0: { oauth2_install_params: { scopes: ['applications.commands'], permissions: '0' } },
+        1: { oauth2_install_params: { scopes: ['applications.commands'], permissions: '0' } },
+      },
+    });
+    expect(restBroken.ok).toBe(false);
+    expect(restBroken.missingBotScope).toBe(true);
+    expect(restBroken.missingCommandsScope).toBe(false);
+    expect(restBroken.zeroPermissions).toBe(true);
+    expect(restBroken.warnings.length).toBeGreaterThanOrEqual(2);
+
+    const djsBroken = checkApplicationInstallConfig({
+      installParams: { scopes: ['bot'], permissions: { bitfield: 0n } },
+    });
+    expect(djsBroken.ok).toBe(false);
+    expect(djsBroken.missingBotScope).toBe(false);
+    expect(djsBroken.missingCommandsScope).toBe(true);
+    expect(djsBroken.zeroPermissions).toBe(true);
+
+    const healthy = checkApplicationInstallConfig({
+      integration_types_config: {
+        0: { oauth2_install_params: { scopes: ['applications.commands', 'bot'], permissions: BOT_INVITE_PERMISSIONS.toString() } },
+        1: { oauth2_install_params: { scopes: ['applications.commands'], permissions: '0' } },
+      },
+    });
+    expect(healthy.ok).toBe(true);
+    expect(healthy.missingBotScope).toBe(false);
+    expect(healthy.missingCommandsScope).toBe(false);
+    expect(healthy.zeroPermissions).toBe(false);
+    expect(healthy.permissions).toBe('1374678281302');
+    expect(healthy.warnings).toEqual([]);
   });
 });

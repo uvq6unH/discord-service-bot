@@ -53,6 +53,7 @@ import { activeQuizSessions, buildQuizEmbed }  from './bot/lolQuiz.js';
 import { defaultConfig }                       from './configDefaults.js';
 import { setGuildLifecycle }                   from './guildLifecycle.js';
 import { validateAutomatableRole }             from './roleSafety.js';
+import { checkApplicationInstallConfig }       from './utils/inviteUrl.js';
 import {
   GUILD_CACHE_MEMBER_CHUNK_SIZE,
   GUILD_CACHE_REFRESH_MS,
@@ -329,7 +330,13 @@ export function createBot(configStore, stateStore, redis = null) {
         cleanupCallbacks.add(() => clearInterval(guildCacheTimer));
       }
 
-      await readyClient.application?.fetch().catch(() => null);
+      const fetchedApp = await readyClient.application?.fetch().catch(() => null);
+      const installCheck = checkApplicationInstallConfig(fetchedApp || readyClient.application);
+      if (!installCheck.ok) {
+        for (const warning of installCheck.warnings) {
+          console.warn(`[bot:install] ⚠️ ${warning}`);
+        }
+      }
       if (redis) {
         const ownerIds = extractApplicationOwnerIds(readyClient);
         if (ownerIds.length > 0) {
