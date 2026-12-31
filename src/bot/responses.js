@@ -1,5 +1,5 @@
 export function buildCommandList(config) {
-  const prefix = config.prefix === '/' ? '/' : config.prefix || '!';
+  const prefix = config.prefix || '/';
   return config.commands
     .filter((command) => command.enabled)
     .map((command) => {
@@ -28,7 +28,7 @@ export function renderCommandResponse(template, { client, context, config, args 
     .replaceAll('{commandCount}', String(commandCount))
     .replaceAll('{commands}', buildCommandList(config))
     .replaceAll('{ping}', String(client.ws.ping))
-    .replaceAll('{prefix}', config.prefix || '!')
+    .replaceAll('{prefix}', config.prefix || '/')
     .replaceAll('{riotKeyStatus}', riotKeyStatus)
     .replaceAll('{tftKeyStatus}', tftKeyStatus)
     .replaceAll('{server}', getContextValue(context, 'guildName'))

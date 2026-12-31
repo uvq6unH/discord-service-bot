@@ -11,7 +11,7 @@ import { ConfigStore } from '../src/configStore.js';
 
 describe('Config Defaults & Patching', () => {
   it('should contain default values for prefix and disabledCommands', () => {
-    expect(defaultConfig.prefix).toBe('!');
+    expect(defaultConfig.prefix).toBe('/');
     expect(Array.isArray(defaultConfig.disabledCommands)).toBe(true);
     expect(defaultConfig.disabledCommands.length).toBe(0);
   });
@@ -88,7 +88,7 @@ describe('ConfigStore Implementation (src/configStore.js)', () => {
     await store.ready;
 
     const config = await store.getGuildConfig('guild_new');
-    expect(config.prefix).toBe('!');
+    expect(config.prefix).toBe('/');
     expect(config.welcomeEnabled).toBe(false);
     expect(config.autoReplyEnabled).toBe(true);
     expect(Array.isArray(config.commands)).toBe(true);

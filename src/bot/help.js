@@ -148,7 +148,7 @@ export async function buildHelpPayload(client, config, guild, userId, selectedGr
     cmdMap.set(cmd.name, cmd.id);
   }
 
-  const prefix = config.prefix || '!';
+  const prefix = config.prefix || '/';
 
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId(`help_select:${userId}`)

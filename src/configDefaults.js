@@ -2,7 +2,7 @@ export const defaultConfig = {
   enabled: true,
   archived: false,
   archivedAt: null,
-  prefix: '!',
+  prefix: '/',
   disabledCommands: [],
   commands: [],
   core: {

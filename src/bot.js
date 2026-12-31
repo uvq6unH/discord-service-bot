@@ -811,7 +811,7 @@ export function createBot(configStore, stateStore, redis = null) {
       if (!config.enabled) return;
 
       const content = message.content.trim();
-      const prefix  = config.prefix || '!';
+      const prefix  = config.prefix || '/';
 
       // 1. AutoMod — block nếu vi phạm
       const blocked = await runAutoMod(message, config, client);
@@ -1090,7 +1090,7 @@ function _updatePresence(client) {
       .replace(/\{members\}/gi, usersCount.toLocaleString())
       .replace(/\{ping\}/gi, `${ping}ms`)
       .replace(/\{uptime\}/gi, uptimeStr)
-      .replace(/\{prefix\}/gi, '!');
+      .replace(/\{prefix\}/gi, '/');
 
     const rawType = (process.env.BOT_STATUS_TYPE || 'PLAYING').toUpperCase();
     let activityType = ActivityType.Playing;

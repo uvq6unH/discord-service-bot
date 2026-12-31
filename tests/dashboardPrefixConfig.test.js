@@ -75,8 +75,8 @@ function createInMemoryRedis() {
 
 describe('Dashboard bot command prefix configuration', () => {
   it('commandService.validatePrefix strips whitespace, caps length at 5, and preserves symbols', () => {
-    expect(DEFAULT_PREFIX).toBe('!');
-    expect(PREFIX_PRESETS).toEqual(['!', '?', '.', '$', '>']);
+    expect(DEFAULT_PREFIX).toBe('/');
+    expect(PREFIX_PRESETS).toEqual(['/', '!', '?', '.', '$', '>']);
     expect(commandService.validatePrefix('  ?  ')).toBe('?');
     expect(commandService.validatePrefix('a b\tc')).toBe('abc');
     expect(commandService.validatePrefix('>>!!??')).toBe('>>!!?');
@@ -96,7 +96,7 @@ describe('Dashboard bot command prefix configuration', () => {
     expect(tooLong.prefix).toBe('!@#$%');
 
     const empty = await store.updateGuildConfig('guild_prefix_1', { prefix: '   ' });
-    expect(empty.prefix).toBe('!');
+    expect(empty.prefix).toBe('/');
   });
 
   it('Commands.jsx wires the editable prefix input and Overview.jsx links to highlight=prefix', () => {

@@ -133,7 +133,7 @@ export default function CommandsPage() {
             </div>
 
             <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginTop: 'var(--space-3)' }}>
-              &gt;&gt;&gt; {t("Up to 5 characters (no spaces). Leave blank to restore default (!). Slash commands (/) and Music prefix are configured separately.")}
+              &gt;&gt;&gt; {t("Up to 5 characters (no spaces). Leave blank to restore default (/). Music prefix is configured separately.")}
             </div>
           </div>
         </Panel>

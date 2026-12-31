@@ -1466,7 +1466,7 @@ export class ConfigStore {
       const next = {
         ...current,
         enabled: pickBoolean(patch, 'enabled', current),
-        prefix: String(patch.prefix ?? current.prefix).replace(/\s+/g, '').slice(0, 5) || '!',
+        prefix: String(patch.prefix ?? current.prefix).replace(/\s+/g, '').slice(0, 5) || defaultConfig.prefix,
         disabledCommands: nextDisabled,
         core: {
           ...(defaultConfig.core ?? {}),

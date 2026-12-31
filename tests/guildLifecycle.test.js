@@ -453,7 +453,7 @@ describe('Discord Guild Lifecycle & Reminder Worker Resilience', () => {
 
     // Verify config was reset to default
     const postResetConfig = await mockConfigStore.getGuildConfig(TEST_GUILD_ID);
-    expect(postResetConfig.prefix).toBe('!');
+    expect(postResetConfig.prefix).toBe('/');
     expect(postResetConfig.customField).toBeUndefined();
     expect(postResetConfig.archived).toBe(false);
   });

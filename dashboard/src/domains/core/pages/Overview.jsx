@@ -258,7 +258,7 @@ export default function OverviewPage() {
             />
             <DataSlab 
               label={t("Text Invocation Prefix")} 
-              value={config?.prefix ? `"${config.prefix}"` : '"!"'} 
+              value={config?.prefix ? `"${config.prefix}"` : '"/"'} 
               sub={t("Legacy command prefix")}
               onClick={() => navigate('/commands', { state: { highlight: 'prefix' } })}
             />

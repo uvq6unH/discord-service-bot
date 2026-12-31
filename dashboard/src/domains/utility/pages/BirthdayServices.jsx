@@ -259,7 +259,7 @@ export default function BirthdayServicesPage() {
                       key={c.type}
                       cmd={c}
                       roles={roles}
-                      displayPrefix={config.prefix || '!'}
+                      displayPrefix={config.prefix || '/'}
                       onUpdate={updatedCmd => {
                         const currentList = config.core?.commands ?? [];
                         const updatedList = currentList.map(x => x.type === c.type ? updatedCmd : x);

@@ -1,5 +1,5 @@
-export const DEFAULT_PREFIX = '!';
-export const PREFIX_PRESETS = ['!', '?', '.', '$', '>'];
+export const DEFAULT_PREFIX = '/';
+export const PREFIX_PRESETS = ['/', '!', '?', '.', '$', '>'];
 
 export const commandService = {
   validateCommandName: (name) => {
