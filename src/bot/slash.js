@@ -118,6 +118,50 @@ function buildSlashOptions(command) {
     ];
   }
 
+  if (command.type === 'taixiu') {
+    return [
+      {
+        name: 'bet',
+        description: 'Mức cược mặc định điền sẵn cho bàn (bỏ trống = mức tối thiểu)',
+        type: ApplicationCommandOptionType.Integer,
+        minValue: 1,
+        required: false
+      },
+      {
+        name: 'currency',
+        description: 'Loại tiền dùng chung cho cả bàn (mặc định: Bạc)',
+        type: ApplicationCommandOptionType.String,
+        required: false,
+        choices: [
+          { name: 'Bạc (Silver)', value: 'silver' },
+          { name: 'Vàng (Gold)', value: 'gold' },
+          { name: 'Kim cương (Diamond)', value: 'diamond' }
+        ]
+      },
+      {
+        name: 'duration',
+        description: 'Thời gian mở cược (15–60 giây, mặc định 30s)',
+        type: ApplicationCommandOptionType.Integer,
+        minValue: 15,
+        maxValue: 60,
+        required: false
+      },
+      {
+        name: 'side',
+        description: 'Chủ bàn đặt sẵn 1 cửa ngay khi mở sòng (tùy chọn)',
+        type: ApplicationCommandOptionType.String,
+        required: false,
+        choices: [
+          { name: '🔥 Tài (11–17 • 2x)', value: 'tai' },
+          { name: '❄️ Xỉu (4–10 • 2x)', value: 'xiu' },
+          { name: '2️⃣ Chẵn (2x)', value: 'chan' },
+          { name: '1️⃣ Lẻ (2x)', value: 'le' },
+          { name: '💥 Bão bất kỳ (30x)', value: 'bao' }
+        ]
+      }
+    ];
+  }
+
   if (command.type === 'dice') {
     return [
       {

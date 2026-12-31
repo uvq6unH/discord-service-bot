@@ -131,7 +131,7 @@ export const economyMigrationMethods = {
         }
       }
 
-      for (const type of ['blackjack', 'poker']) {
+      for (const type of ['blackjack', 'poker', 'taixiu']) {
         const sessKeys = (await this._scanKeys(`{guild:${guildId}}:game:${type}:*`)) ?? [];
         for (const sessKey of sessKeys) {
           const match = sessKey.match(/^(?:\{guild:[^}]+\}|guild:[^:]+):game:[^:]+:(.+)$/);
@@ -155,6 +155,11 @@ export const economyMigrationMethods = {
                 if (p?.userId) protectedOps.add(`settle:${type}:${msgId}:${p.userId}`);
               }
             }
+            if (sess.bets && typeof sess.bets === 'object') {
+              for (const uid of Object.keys(sess.bets)) {
+                protectedOps.add(`settle:${type}:${msgId}:${uid}`);
+              }
+            }
             if (Array.isArray(sess.outcomes)) {
               for (const o of sess.outcomes) {
                 if (o?.userId) protectedOps.add(`settle:${type}:${msgId}:${o.userId}`);
@@ -175,7 +180,7 @@ export const economyMigrationMethods = {
         protectedOps.add(`settle:${tx.type}:${tx.messageId}:${tx.userId}`);
       }
     }
-    for (const type of ['blackjack', 'poker']) {
+    for (const type of ['blackjack', 'poker', 'taixiu']) {
       for (const [msgId, sess] of Object.entries(guild.gameSessions?.[type] ?? {})) {
         if (!sess) continue;
         if (sess.opId) {
@@ -191,6 +196,11 @@ export const economyMigrationMethods = {
         if (sess.userId) protectedOps.add(`settle:${type}:${msgId}:${sess.userId}`);
         for (const p of (sess.players ?? [])) {
           if (p?.userId) protectedOps.add(`settle:${type}:${msgId}:${p.userId}`);
+        }
+        if (sess.bets && typeof sess.bets === 'object') {
+          for (const uid of Object.keys(sess.bets)) {
+            protectedOps.add(`settle:${type}:${msgId}:${uid}`);
+          }
         }
         for (const o of (sess.outcomes ?? [])) {
           if (o?.userId) protectedOps.add(`settle:${type}:${msgId}:${o.userId}`);
@@ -592,12 +602,12 @@ export const economyMigrationMethods = {
             pendingGameTransactions += 1;
           }
         }
-        for (const type of ['blackjack', 'poker']) {
+        for (const type of ['blackjack', 'poker', 'taixiu']) {
           for (const sess of Object.values(guild.gameSessions?.[type] ?? {})) {
-            const st = String(sess?.settlementState || '').toUpperCase();
-            if (st === 'SETTLEMENT_PENDING' || sess?.status === 'settlement_pending') {
+            const st = String(sess?.settlementState || sess?.state || '').toUpperCase();
+            if (st === 'SETTLEMENT_PENDING' || st === 'SETTLING' || sess?.status === 'settlement_pending' || sess?.status === 'settling') {
               pendingSettlements += 1;
-            } else if (sess?.status === 'active') {
+            } else if (sess?.status === 'active' || sess?.state === 'open') {
               activeGameSessions += 1;
             }
           }
@@ -617,7 +627,7 @@ export const economyMigrationMethods = {
       }
 
       const guildSet = new Set(guildId ? [guildId] : []);
-      for (const type of ['blackjack', 'poker']) {
+      for (const type of ['blackjack', 'poker', 'taixiu']) {
         const sessPattern = guildId ? `{guild:${guildId}}:game:${type}:*` : `{guild:*}:game:${type}:*`;
         const sessKeys = (await this._scanKeys(sessPattern).catch(() => [])) ?? [];
         for (const sk of sessKeys) {
@@ -625,10 +635,10 @@ export const economyMigrationMethods = {
           if (gm?.[1] || gm?.[2]) guildSet.add(gm[1] || gm[2]);
           const sess = await this._rGet(sk).catch(() => null);
           if (!sess) continue;
-          const st = String(sess.settlementState || '').toUpperCase();
-          if (st === 'SETTLEMENT_PENDING' || sess.status === 'settlement_pending') {
+          const st = String(sess.settlementState || sess.state || '').toUpperCase();
+          if (st === 'SETTLEMENT_PENDING' || st === 'SETTLING' || sess.status === 'settlement_pending' || sess.status === 'settling') {
             pendingSettlements += 1;
-          } else if (sess.status === 'active') {
+          } else if (sess.status === 'active' || sess.state === 'open') {
             activeGameSessions += 1;
           }
         }

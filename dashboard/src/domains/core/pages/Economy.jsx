@@ -588,6 +588,14 @@ export default function EconomyPage() {
               updateConfig={updateConfig} 
               economyEnabled={isEnabled}
             />
+            <CasinoGameRow 
+              title="Tai Xiu Module" 
+              prefix="taixiu" 
+              config={config} 
+              handleBetChange={handleBetChange} 
+              updateConfig={updateConfig} 
+              economyEnabled={isEnabled}
+            />
           </div>
         </Panel>
       </MasonryGrid>

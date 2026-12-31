@@ -14,6 +14,7 @@ import {
   buildCoinflipPayload, buildDicePayload, buildSlotsPayload,
   persistGameSession, scheduleSessionExpiry, expireSession, serializeSession
 } from '../../games.js';
+import { startTaixiuCommand } from '../../taixiu.js';
 
 function extractPrefixAmount(parts, targetUserId) {
   let skippedTarget = false;
@@ -75,7 +76,7 @@ export async function handleEconomy(ctx) {
     client, config, command, source, args, isInteraction, guild, user, permissions,
     reply
   } = ctx;
-  const _eco = new Set(['balance', 'daily', 'economyleaderboard', 'blackjack', 'poker', 'coinflip', 'dice', 'slots', 'pay', 'shop', 'ecoadd', 'ecoset', 'ecoremove']);
+  const _eco = new Set(['balance', 'daily', 'economyleaderboard', 'blackjack', 'poker', 'coinflip', 'dice', 'slots', 'taixiu', 'pay', 'shop', 'ecoadd', 'ecoset', 'ecoremove']);
   if (!_eco.has(command.type)) return;
 
   if (command.type === 'balance') {
@@ -364,6 +365,10 @@ export async function handleEconomy(ctx) {
       game,
       balanceAfter: nextBalance[currency] ?? balance[currency]
     }));
+  }
+
+  if (command.type === 'taixiu') {
+    return startTaixiuCommand(ctx);
   }
 
   if (command.type === 'pay') {

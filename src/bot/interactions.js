@@ -12,6 +12,7 @@ import {
 } from 'discord.js';
 import { buildHelpPayload } from './help.js';
 import { handleBlackjackButton, handlePokerButton } from './games.js';
+import { handleTaixiuInteraction } from './taixiu.js';
 import { sendTicketLog } from './logging.js';
 import { buildControlPanel, getTempChannelOwner, setTempChannelOwner } from './tempVoice.js';
 import { buildTicketTranscriptHtml, fetchTicketMessages } from './ticketTranscript.js';
@@ -49,6 +50,9 @@ export async function handleComponentInteraction(interaction, { client, config, 
   }
 
   if (interaction.isModalSubmit()) {
+    if (interaction.customId.startsWith('tx:modal:')) {
+      return handleTaixiuInteraction(interaction, { client, config });
+    }
     // ── VoiceMaster Modal handlers ────────────────────────────────────────
     if (interaction.customId.startsWith('vm:modal:')) {
       const parts = interaction.customId.split(':');
@@ -115,6 +119,9 @@ export async function handleComponentInteraction(interaction, { client, config, 
   }
 
   if (interaction.isStringSelectMenu()) {
+    if (interaction.customId === 'tx:total') {
+      return handleTaixiuInteraction(interaction, { client, config });
+    }
     if (interaction.customId.startsWith('runes:select_menu:')) {
       const targetUserId = interaction.customId.split(':')[2];
       if (interaction.user.id !== targetUserId) {
@@ -237,6 +244,10 @@ export async function handleComponentInteraction(interaction, { client, config, 
 
   if (interaction.customId.startsWith('vp:')) {
     return handlePokerButton(interaction, { client, config });
+  }
+
+  if (interaction.customId.startsWith('tx:')) {
+    return handleTaixiuInteraction(interaction, { client, config });
   }
 
   if (interaction.customId.startsWith('quiz:')) {

@@ -870,3 +870,260 @@ pcall(redis.call, 'SADD', KEYS[2], userId)
 
 return cjson.encode({ ok = true, alreadyReconciled = false, deltaSilver = deltaSilver, deltaGold = deltaGold, deltaDiamond = deltaDiamond })
 `;
+
+export const ATOMIC_TAIXIU_PLACE_BET_LUA = `
+local function check_type(key, expected)
+    local t = redis.call('TYPE', key)
+    local name = (type(t) == 'table' and t.ok) or tostring(t)
+    if name ~= 'none' and name ~= expected then
+        return false
+    end
+    return true
+end
+
+if not check_type(KEYS[1], 'string') then
+    return cjson.encode({ ok = false, error = 'WRONGTYPE_SESSION_KEY' })
+end
+if not check_type(KEYS[2], 'string') then
+    return cjson.encode({ ok = false, error = 'WRONGTYPE_ECON_KEY' })
+end
+if not check_type(KEYS[3], 'set') then
+    return cjson.encode({ ok = false, error = 'WRONGTYPE_INDEX_KEY' })
+end
+
+local rawSess = redis.call('GET', KEYS[1])
+if not rawSess or rawSess == '' then
+    return cjson.encode({ ok = false, error = 'SESSION_NOT_FOUND' })
+end
+local okSess, sess = pcall(cjson.decode, rawSess)
+if not okSess or type(sess) ~= 'table' then
+    return cjson.encode({ ok = false, error = 'CORRUPTED_SESSION_DATA' })
+end
+
+local userId = tostring(ARGV[1] or '')
+local betKey = tostring(ARGV[2] or '')
+local amount = tonumber(ARGV[3]) or 0
+local minBet = tonumber(ARGV[4]) or 1
+local maxBet = tonumber(ARGV[5]) or 1000000
+local maxSides = tonumber(ARGV[6]) or 3
+local opId = tostring(ARGV[7] or '')
+local nowMs = tonumber(ARGV[8]) or 0
+
+if amount <= 0 or amount ~= math.floor(amount) then
+    return cjson.encode({ ok = false, error = 'INVALID_AMOUNT' })
+end
+if amount < minBet then
+    return cjson.encode({ ok = false, error = 'BELOW_MIN_BET', minBet = minBet })
+end
+
+local rawEcon = redis.call('GET', KEYS[2])
+local user = { silver = 0, gold = 0, diamond = 0 }
+if rawEcon and rawEcon ~= '' then
+    local okEcon, parsed = pcall(cjson.decode, rawEcon)
+    if not okEcon or type(parsed) ~= 'table' then
+        return cjson.encode({ ok = false, error = 'CORRUPTED_USER_DATA' })
+    end
+    user = parsed
+end
+
+local ops = (type(user._ops) == 'table' and user._ops) or {}
+if opId ~= '' and ops[opId] ~= nil then
+    return cjson.encode({ ok = true, alreadyApplied = true, user = user, session = sess })
+end
+
+local state = tostring(sess.state or sess.status or '')
+local closesAt = tonumber(sess.closesAt) or 0
+if state ~= 'open' or (closesAt > 0 and nowMs >= closesAt) then
+    return cjson.encode({ ok = false, error = 'TABLE_CLOSED', state = state })
+end
+
+local currency = tostring(sess.currency or 'silver')
+local currentBal = tonumber(user[currency] or 0)
+if not currentBal or currentBal < amount then
+    return cjson.encode({ ok = false, error = 'INSUFFICIENT_FUNDS', user = user })
+end
+
+local bets = (type(sess.bets) == 'table' and sess.bets) or {}
+local userBets = (type(bets[userId]) == 'table' and bets[userId]) or {}
+
+local existingCount = 0
+local hasKey = false
+for k, v in pairs(userBets) do
+    local num = tonumber(v) or 0
+    if num > 0 then
+        existingCount = existingCount + 1
+        if tostring(k) == betKey then
+            hasKey = true
+        end
+    end
+end
+
+if not hasKey and existingCount >= maxSides then
+    return cjson.encode({ ok = false, error = 'MAX_SIDES_REACHED', maxSides = maxSides })
+end
+
+local prevDoorAmt = tonumber(userBets[betKey] or 0) or 0
+local nextDoorAmt = math.floor(prevDoorAmt + amount)
+if nextDoorAmt > maxBet then
+    return cjson.encode({ ok = false, error = 'EXCEEDS_MAX_BET', maxBet = maxBet, currentDoorAmount = prevDoorAmt })
+end
+
+user[currency] = math.max(0, math.floor(currentBal - amount))
+if opId ~= '' then
+    ops[opId] = { d = -math.floor(amount), c = currency, t = nowMs }
+end
+user._ops = ops
+
+userBets[betKey] = nextDoorAmt
+bets[userId] = userBets
+sess.bets = bets
+sess.updatedAt = nowMs
+
+local okEncUser, updatedEcon = pcall(cjson.encode, user)
+local okEncSess, updatedSess = pcall(cjson.encode, sess)
+if not okEncUser or not okEncSess then
+    return cjson.encode({ ok = false, error = 'ENCODE_FAILURE' })
+end
+
+local ok1, err1 = pcall(redis.call, 'SET', KEYS[2], updatedEcon)
+if not ok1 then
+    return cjson.encode({ ok = false, error = 'WRITE_FAILED_ECON', details = tostring(err1) })
+end
+local ok2, err2 = pcall(redis.call, 'SET', KEYS[1], updatedSess)
+if not ok2 then
+    -- Restore original econ balance immediately inside the same atomic Lua script
+    pcall(redis.call, 'SET', KEYS[2], rawEcon or '')
+    return cjson.encode({ ok = false, error = 'WRITE_FAILED_SESSION', details = tostring(err2) })
+end
+pcall(redis.call, 'SADD', KEYS[3], userId)
+
+return cjson.encode({
+    ok = true,
+    alreadyApplied = false,
+    doorAmount = nextDoorAmt,
+    user = user,
+    session = sess
+})
+`;
+
+export const ATOMIC_TAIXIU_CLAIM_SETTLE_LUA = `
+local function check_type(key, expected)
+    local t = redis.call('TYPE', key)
+    local name = (type(t) == 'table' and t.ok) or tostring(t)
+    if name ~= 'none' and name ~= expected then
+        return false
+    end
+    return true
+end
+
+if not check_type(KEYS[1], 'string') then
+    return cjson.encode({ ok = false, error = 'WRONGTYPE_SESSION_KEY' })
+end
+
+local rawSess = redis.call('GET', KEYS[1])
+if not rawSess or rawSess == '' then
+    return cjson.encode({ ok = false, error = 'SESSION_NOT_FOUND' })
+end
+local okSess, sess = pcall(cjson.decode, rawSess)
+if not okSess or type(sess) ~= 'table' then
+    return cjson.encode({ ok = false, error = 'CORRUPTED_SESSION_DATA' })
+end
+
+local reqMode = tostring(ARGV[1] or 'payout')
+local workerId = tostring(ARGV[2] or 'worker')
+local nowMs = tonumber(ARGV[3]) or 0
+local leaseMs = tonumber(ARGV[4]) or 30000
+local rollJson = tostring(ARGV[5] or '')
+local minRefundGraceMs = tonumber(ARGV[6]) or 20000
+local forceEarly = tostring(ARGV[7] or '0') == '1'
+
+local state = tostring(sess.state or sess.status or 'open')
+local closesAt = tonumber(sess.closesAt) or 0
+
+if state == 'settled' then
+    return cjson.encode({ claimed = false, reason = 'ALREADY_SETTLED', session = sess })
+end
+
+if state == 'open' then
+    if reqMode == 'refund' then
+        if closesAt > 0 and nowMs < (closesAt + minRefundGraceMs) then
+            return cjson.encode({ claimed = false, reason = 'STILL_ACTIVE_GRACE', session = sess })
+        end
+    else
+        if not forceEarly and closesAt > 0 and nowMs < closesAt then
+            return cjson.encode({ claimed = false, reason = 'NOT_YET_CLOSED', session = sess })
+        end
+        if rollJson ~= '' then
+            local okRoll, parsedRoll = pcall(cjson.decode, rollJson)
+            if okRoll and type(parsedRoll) == 'table' then
+                sess.roll = parsedRoll
+            end
+        end
+    end
+    sess.state = 'settling'
+    sess.status = 'settling'
+    sess.settleMode = reqMode
+    sess.settleOwner = workerId
+    sess.settleLeaseUntil = nowMs + leaseMs
+    sess.updatedAt = nowMs
+    local okEnc, updated = pcall(cjson.encode, sess)
+    if not okEnc then return cjson.encode({ claimed = false, reason = 'ENCODE_FAILURE' }) end
+    redis.call('SET', KEYS[1], updated)
+    return cjson.encode({ claimed = true, mode = reqMode, takeover = false, session = sess })
+end
+
+if state == 'settling' then
+    local leaseUntil = tonumber(sess.settleLeaseUntil) or 0
+    local owner = tostring(sess.settleOwner or '')
+    if owner == workerId or nowMs >= leaseUntil then
+        -- CRITICAL: never flip settleMode during takeover; resume exact frozen mode (payout or refund)
+        sess.settleOwner = workerId
+        sess.settleLeaseUntil = nowMs + leaseMs
+        sess.updatedAt = nowMs
+        local okEnc, updated = pcall(cjson.encode, sess)
+        if not okEnc then return cjson.encode({ claimed = false, reason = 'ENCODE_FAILURE' }) end
+        redis.call('SET', KEYS[1], updated)
+        return cjson.encode({ claimed = true, mode = tostring(sess.settleMode or 'refund'), takeover = (owner ~= workerId), session = sess })
+    end
+    return cjson.encode({ claimed = false, reason = 'LEASE_HELD', session = sess })
+end
+
+return cjson.encode({ claimed = false, reason = 'INVALID_STATE', state = state, session = sess })
+`;
+
+export const ATOMIC_TAIXIU_FINALIZE_LUA = `
+local rawSess = redis.call('GET', KEYS[1])
+if not rawSess or rawSess == '' then
+    return cjson.encode({ ok = false, error = 'SESSION_NOT_FOUND' })
+end
+local okSess, sess = pcall(cjson.decode, rawSess)
+if not okSess or type(sess) ~= 'table' then
+    return cjson.encode({ ok = false, error = 'CORRUPTED_SESSION_DATA' })
+end
+
+local workerId = tostring(ARGV[1] or '')
+local nowMs = tonumber(ARGV[2]) or 0
+local ttlSec = tonumber(ARGV[3]) or 86400
+
+if tostring(sess.state or '') == 'settled' then
+    if ttlSec > 0 then pcall(redis.call, 'EXPIRE', KEYS[1], ttlSec) end
+    return cjson.encode({ ok = true, alreadySettled = true, session = sess })
+end
+if tostring(sess.state or '') == 'settling' and tostring(sess.settleOwner or '') ~= '' and tostring(sess.settleOwner) ~= workerId and nowMs < (tonumber(sess.settleLeaseUntil) or 0) then
+    return cjson.encode({ ok = false, error = 'LEASE_HELD' })
+end
+
+sess.state = 'settled'
+sess.status = 'settled'
+sess.settledAt = sess.settledAt or nowMs
+sess.settleLeaseUntil = 0
+sess.updatedAt = nowMs
+
+local okEnc, updated = pcall(cjson.encode, sess)
+if not okEnc then return cjson.encode({ ok = false, error = 'ENCODE_FAILURE' }) end
+redis.call('SET', KEYS[1], updated)
+if ttlSec > 0 then
+    pcall(redis.call, 'EXPIRE', KEYS[1], ttlSec)
+end
+return cjson.encode({ ok = true, alreadySettled = false, session = sess })
+`;

@@ -259,6 +259,7 @@ export function registerConfigRoutes(app, deps) {
       ['coinflipMinBet', 'coinflipMaxBet'],
       ['diceMinBet', 'diceMaxBet'],
       ['slotsMinBet', 'slotsMaxBet'],
+      ['taixiuMinBet', 'taixiuMaxBet'],
     ];
     for (const [minKey, maxKey] of betPairs) {
       const minVal = body[minKey] !== undefined ? Number(body[minKey]) : undefined;

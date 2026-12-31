@@ -15,7 +15,18 @@ import {
   ATOMIC_ACTIVATE_GAME_SESSION_LUA,
   ATOMIC_IN_GAME_WAGER_SESSION_LUA,
   ATOMIC_REFUND_TX_LUA,
+  ATOMIC_TAIXIU_PLACE_BET_LUA,
+  ATOMIC_TAIXIU_CLAIM_SETTLE_LUA,
+  ATOMIC_TAIXIU_FINALIZE_LUA,
 } from './economyLuaScripts.js';
+import {
+  TAIXIU_REFUND_GRACE_MS,
+  TAIXIU_SETTLE_LEASE_MS,
+  TAIXIU_MAX_SIDES_PER_USER,
+  TAIXIU_HISTORY_LIMIT,
+  computeTaixiuPayouts,
+  computeTaixiuTotalStakes,
+} from '../bot/taixiuMath.js';
 
 export const gameSessionMethods = {
   async getGameSession(guildId, type, messageId) {
@@ -918,6 +929,10 @@ export const gameSessionMethods = {
       for (const guildId of Object.keys(this.cache.guilds ?? {})) {
         await this._expireRefundClaimTombstones(guildId, '', '', []);
       }
+      const txRecFile = await this.recoverStaleTaixiuSessions({ nowMs: Date.now() }).catch(() => ({ purged: 0, skipped: 0, failed: 1 }));
+      stats.purged += txRecFile.purged;
+      stats.skipped += txRecFile.skipped;
+      stats.failed += txRecFile.failed;
       return stats;
     }
 
@@ -1039,6 +1054,11 @@ export const gameSessionMethods = {
       }
     }
 
+    const txRecRedis = await this.recoverStaleTaixiuSessions({ nowMs: Date.now() }).catch(() => ({ purged: 0, skipped: 0, failed: 1 }));
+    stats.purged += txRecRedis.purged;
+    stats.skipped += txRecRedis.skipped;
+    stats.failed += txRecRedis.failed;
+
     if (stats.purged > 0) console.log(`[StateStore] Purged ${stats.purged} stale game session(s) from Redis.`);
 
     if (options.pruneCompletedOps === true || stats.purged > 0 || stats.txRecovered > 0 || stats.tombstonesExpired > 0) {
@@ -1046,6 +1066,406 @@ export const gameSessionMethods = {
         stats.failed++;
         console.warn('[StateStore] purge: _pruneGuildCompletedOps failed:', err.message);
       });
+    }
+
+    return stats;
+  },
+
+  async placeTaixiuBetAtomic({
+    guildId,
+    messageId,
+    userId,
+    betKey,
+    amount,
+    minBet = 1,
+    maxBet = 1_000_000,
+    maxSides = TAIXIU_MAX_SIDES_PER_USER,
+    opId = '',
+    nowMs = Date.now(),
+  }) {
+    const cleanAmount = Math.floor(Number(amount));
+    if (!guildId || !messageId || !userId || !betKey || !Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      return { ok: false, error: 'INVALID_AMOUNT' };
+    }
+    if (cleanAmount < minBet) {
+      return { ok: false, error: 'BELOW_MIN_BET', minBet };
+    }
+    await this._assertEconomyWriteAllowed();
+
+    if (this._useRedis) {
+      await this._registerGuild(guildId);
+      await this._ensureEconUserKeyMigrated(guildId, userId);
+      const sessKey = this._k.game(guildId, 'taixiu', messageId);
+      const econKey = this._k.economy(guildId, userId);
+      const memberIndexKey = this._k.economyMembers(guildId);
+      if (typeof this._redis.eval === 'function') {
+        const rawRes = await this._redis.eval(
+          ATOMIC_TAIXIU_PLACE_BET_LUA,
+          3,
+          sessKey,
+          econKey,
+          memberIndexKey,
+          String(userId),
+          String(betKey),
+          String(cleanAmount),
+          String(minBet),
+          String(maxBet),
+          String(maxSides),
+          String(opId || ''),
+          String(nowMs)
+        );
+        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+        if (!parsed || typeof parsed !== 'object') {
+          throw new Error('Invalid response from ATOMIC_TAIXIU_PLACE_BET_LUA');
+        }
+        return parsed.user ? { ...parsed, user: sanitizePublicBalance(parsed.user) } : parsed;
+      }
+      // Fallback for minimal mock Redis without eval (uses in-process lock)
+      return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+        const sess = await this.getGameSession(guildId, 'taixiu', messageId);
+        if (!sess) return { ok: false, error: 'SESSION_NOT_FOUND' };
+        const user = await this._redisGetEconUser(guildId, userId);
+        user._ops = (user._ops && typeof user._ops === 'object') ? user._ops : {};
+        if (opId && user._ops[opId] !== undefined) {
+          return { ok: true, alreadyApplied: true, user: sanitizePublicBalance(user), session: sess };
+        }
+        const state = String(sess.state || sess.status || '');
+        if (state !== 'open' || (sess.closesAt > 0 && nowMs >= sess.closesAt)) {
+          return { ok: false, error: 'TABLE_CLOSED', state };
+        }
+        const currency = sess.currency || 'silver';
+        const curBal = Number(user[currency] ?? 0);
+        if (curBal < cleanAmount) return { ok: false, error: 'INSUFFICIENT_FUNDS', user: sanitizePublicBalance(user) };
+        const bets = sess.bets && typeof sess.bets === 'object' ? { ...sess.bets } : {};
+        const userBets = bets[userId] && typeof bets[userId] === 'object' ? { ...bets[userId] } : {};
+        const activeKeys = Object.keys(userBets).filter((k) => Number(userBets[k]) > 0);
+        if (!activeKeys.includes(betKey) && activeKeys.length >= maxSides) {
+          return { ok: false, error: 'MAX_SIDES_REACHED', maxSides };
+        }
+        const nextDoorAmt = Math.floor((Number(userBets[betKey]) || 0) + cleanAmount);
+        if (nextDoorAmt > maxBet) {
+          return { ok: false, error: 'EXCEEDS_MAX_BET', maxBet, currentDoorAmount: Number(userBets[betKey]) || 0 };
+        }
+        user[currency] = Math.max(0, Math.floor(curBal - cleanAmount));
+        if (opId) user._ops[opId] = { d: -cleanAmount, c: currency, t: nowMs };
+        userBets[betKey] = nextDoorAmt;
+        bets[userId] = userBets;
+        const nextSess = { ...sess, bets, updatedAt: nowMs };
+        await this._redis.set(econKey, JSON.stringify(user));
+        await this._redis.set(sessKey, JSON.stringify(nextSess));
+        await this._redis.sadd(memberIndexKey, userId).catch(() => null);
+        return { ok: true, alreadyApplied: false, doorAmount: nextDoorAmt, user: sanitizePublicBalance(user), session: nextSess };
+      });
+    }
+
+    return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+      return this._withEconomyLock(guildId, userId, async () => {
+        const guild = await this._fileGetGuild(guildId);
+        const sess = guild.gameSessions?.taixiu?.[messageId];
+        if (!sess) return { ok: false, error: 'SESSION_NOT_FOUND' };
+        guild.economy.users[userId] ??= DEFAULT_ECONOMY_USER();
+        const user = guild.economy.users[userId];
+        user._ops = (user._ops && typeof user._ops === 'object') ? user._ops : {};
+        if (opId && user._ops[opId] !== undefined) {
+          return { ok: true, alreadyApplied: true, user: sanitizePublicBalance(user), session: structuredClone(sess) };
+        }
+        const state = String(sess.state || sess.status || '');
+        if (state !== 'open' || (sess.closesAt > 0 && nowMs >= sess.closesAt)) {
+          return { ok: false, error: 'TABLE_CLOSED', state };
+        }
+        const currency = sess.currency || 'silver';
+        const curBal = Number(user[currency] ?? 0);
+        if (curBal < cleanAmount) return { ok: false, error: 'INSUFFICIENT_FUNDS', user: sanitizePublicBalance(user) };
+        sess.bets = sess.bets && typeof sess.bets === 'object' ? sess.bets : {};
+        sess.bets[userId] = sess.bets[userId] && typeof sess.bets[userId] === 'object' ? sess.bets[userId] : {};
+        const activeKeys = Object.keys(sess.bets[userId]).filter((k) => Number(sess.bets[userId][k]) > 0);
+        if (!activeKeys.includes(betKey) && activeKeys.length >= maxSides) {
+          return { ok: false, error: 'MAX_SIDES_REACHED', maxSides };
+        }
+        const nextDoorAmt = Math.floor((Number(sess.bets[userId][betKey]) || 0) + cleanAmount);
+        if (nextDoorAmt > maxBet) {
+          return { ok: false, error: 'EXCEEDS_MAX_BET', maxBet, currentDoorAmount: Number(sess.bets[userId][betKey]) || 0 };
+        }
+        user[currency] = Math.max(0, Math.floor(curBal - cleanAmount));
+        if (opId) user._ops[opId] = { d: -cleanAmount, c: currency, t: nowMs };
+        sess.bets[userId][betKey] = nextDoorAmt;
+        sess.updatedAt = nowMs;
+        await this._saveStrict();
+        return { ok: true, alreadyApplied: false, doorAmount: nextDoorAmt, user: sanitizePublicBalance(user), session: structuredClone(sess) };
+      });
+    });
+  },
+
+  async claimTaixiuSettleAtomic({
+    guildId,
+    messageId,
+    mode = 'payout',
+    workerId = 'worker',
+    nowMs = Date.now(),
+    leaseMs = TAIXIU_SETTLE_LEASE_MS,
+    roll = null,
+    minRefundGraceMs = TAIXIU_REFUND_GRACE_MS,
+    forceEarly = false,
+  }) {
+    if (this._useRedis) {
+      const sessKey = this._k.game(guildId, 'taixiu', messageId);
+      if (typeof this._redis.eval === 'function') {
+        const rawRes = await this._redis.eval(
+          ATOMIC_TAIXIU_CLAIM_SETTLE_LUA,
+          1,
+          sessKey,
+          String(mode),
+          String(workerId),
+          String(nowMs),
+          String(leaseMs),
+          roll ? JSON.stringify(roll) : '',
+          String(minRefundGraceMs),
+          forceEarly ? '1' : '0'
+        );
+        return typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+      }
+      return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+        const sess = await this.getGameSession(guildId, 'taixiu', messageId);
+        if (!sess) return { claimed: false, reason: 'SESSION_NOT_FOUND' };
+        const state = String(sess.state || sess.status || 'open');
+        if (state === 'settled') return { claimed: false, reason: 'ALREADY_SETTLED', session: sess };
+        if (state === 'open') {
+          if (mode === 'refund' && sess.closesAt > 0 && nowMs < sess.closesAt + minRefundGraceMs) {
+            return { claimed: false, reason: 'STILL_ACTIVE_GRACE', session: sess };
+          }
+          if (mode !== 'refund' && !forceEarly && sess.closesAt > 0 && nowMs < sess.closesAt) {
+            return { claimed: false, reason: 'NOT_YET_CLOSED', session: sess };
+          }
+          const next = {
+            ...sess,
+            ...(mode !== 'refund' && Array.isArray(roll) ? { roll } : {}),
+            state: 'settling',
+            status: 'settling',
+            settleMode: mode,
+            settleOwner: workerId,
+            settleLeaseUntil: nowMs + leaseMs,
+            updatedAt: nowMs,
+          };
+          await this._redis.set(sessKey, JSON.stringify(next));
+          return { claimed: true, mode, takeover: false, session: next };
+        }
+        if (state === 'settling') {
+          if (sess.settleOwner === workerId || nowMs >= (Number(sess.settleLeaseUntil) || 0)) {
+            const next = { ...sess, settleOwner: workerId, settleLeaseUntil: nowMs + leaseMs, updatedAt: nowMs };
+            await this._redis.set(sessKey, JSON.stringify(next));
+            return { claimed: true, mode: next.settleMode || 'refund', takeover: sess.settleOwner !== workerId, session: next };
+          }
+          return { claimed: false, reason: 'LEASE_HELD', session: sess };
+        }
+        return { claimed: false, reason: 'INVALID_STATE', session: sess };
+      });
+    }
+
+    return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+      const guild = await this._fileGetGuild(guildId);
+      const sess = guild.gameSessions?.taixiu?.[messageId];
+      if (!sess) return { claimed: false, reason: 'SESSION_NOT_FOUND' };
+      const state = String(sess.state || sess.status || 'open');
+      if (state === 'settled') return { claimed: false, reason: 'ALREADY_SETTLED', session: structuredClone(sess) };
+      if (state === 'open') {
+        if (mode === 'refund' && sess.closesAt > 0 && nowMs < sess.closesAt + minRefundGraceMs) {
+          return { claimed: false, reason: 'STILL_ACTIVE_GRACE', session: structuredClone(sess) };
+        }
+        if (mode !== 'refund' && !forceEarly && sess.closesAt > 0 && nowMs < sess.closesAt) {
+          return { claimed: false, reason: 'NOT_YET_CLOSED', session: structuredClone(sess) };
+        }
+        if (mode !== 'refund' && Array.isArray(roll)) sess.roll = roll;
+        sess.state = 'settling';
+        sess.status = 'settling';
+        sess.settleMode = mode;
+        sess.settleOwner = workerId;
+        sess.settleLeaseUntil = nowMs + leaseMs;
+        sess.updatedAt = nowMs;
+        await this._saveStrict();
+        return { claimed: true, mode, takeover: false, session: structuredClone(sess) };
+      }
+      if (state === 'settling') {
+        if (sess.settleOwner === workerId || nowMs >= (Number(sess.settleLeaseUntil) || 0)) {
+          const takeover = sess.settleOwner !== workerId;
+          sess.settleOwner = workerId;
+          sess.settleLeaseUntil = nowMs + leaseMs;
+          sess.updatedAt = nowMs;
+          await this._saveStrict();
+          return { claimed: true, mode: sess.settleMode || 'refund', takeover, session: structuredClone(sess) };
+        }
+        return { claimed: false, reason: 'LEASE_HELD', session: structuredClone(sess) };
+      }
+      return { claimed: false, reason: 'INVALID_STATE', session: structuredClone(sess) };
+    });
+  },
+
+  async finalizeTaixiuSessionAtomic({ guildId, messageId, workerId = '', nowMs = Date.now(), ttlSeconds = 86_400 }) {
+    if (this._useRedis) {
+      const sessKey = this._k.game(guildId, 'taixiu', messageId);
+      if (typeof this._redis.eval === 'function') {
+        const rawRes = await this._redis.eval(
+          ATOMIC_TAIXIU_FINALIZE_LUA,
+          1,
+          sessKey,
+          String(workerId),
+          String(nowMs),
+          String(ttlSeconds)
+        );
+        return typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+      }
+      return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+        const sess = await this.getGameSession(guildId, 'taixiu', messageId);
+        if (!sess) return { ok: false, error: 'SESSION_NOT_FOUND' };
+        const next = { ...sess, state: 'settled', status: 'settled', settledAt: sess.settledAt ?? nowMs, settleLeaseUntil: 0, updatedAt: nowMs };
+        await this._redis.set(sessKey, JSON.stringify(next));
+        if (ttlSeconds > 0 && typeof this._redis.expire === 'function') {
+          await this._redis.expire(sessKey, ttlSeconds).catch(() => null);
+        }
+        return { ok: true, alreadySettled: sess.state === 'settled', session: next };
+      });
+    }
+
+    return this.withGameSessionLock(guildId, 'taixiu', messageId, async () => {
+      const guild = await this._fileGetGuild(guildId);
+      const sess = guild.gameSessions?.taixiu?.[messageId];
+      if (!sess) return { ok: false, error: 'SESSION_NOT_FOUND' };
+      const alreadySettled = sess.state === 'settled';
+      sess.state = 'settled';
+      sess.status = 'settled';
+      sess.settledAt = sess.settledAt ?? nowMs;
+      sess.settleLeaseUntil = 0;
+      sess.updatedAt = nowMs;
+      await this._saveStrict();
+      return { ok: true, alreadySettled, session: structuredClone(sess) };
+    });
+  },
+
+  async pushTaixiuHistory(guildId, entry, limit = TAIXIU_HISTORY_LIMIT) {
+    if (!guildId || !entry) return [];
+    const safeLimit = Math.max(1, Math.min(50, Number(limit) || TAIXIU_HISTORY_LIMIT));
+    if (this._useRedis) {
+      const key = this._k.taixiuHistory(guildId);
+      await this._redis.lpush(key, JSON.stringify(entry));
+      await this._redis.ltrim(key, 0, safeLimit - 1);
+      if (typeof this._redis.expire === 'function') {
+        await this._redis.expire(key, 30 * 86_400).catch(() => null);
+      }
+      return this.getTaixiuHistory(guildId, safeLimit);
+    }
+    const guild = await this._fileGetGuild(guildId);
+    guild.taixiuHistory = [entry, ...(Array.isArray(guild.taixiuHistory) ? guild.taixiuHistory : [])].slice(0, safeLimit);
+    await this._save();
+    return guild.taixiuHistory;
+  },
+
+  async getTaixiuHistory(guildId, limit = TAIXIU_HISTORY_LIMIT) {
+    if (!guildId) return [];
+    const safeLimit = Math.max(1, Math.min(50, Number(limit) || TAIXIU_HISTORY_LIMIT));
+    if (this._useRedis) {
+      const key = this._k.taixiuHistory(guildId);
+      if (typeof this._redis.lrange !== 'function') return [];
+      const raw = await this._redis.lrange(key, 0, safeLimit - 1).catch(() => []);
+      if (!Array.isArray(raw)) return [];
+      return raw.map((item) => {
+        if (item && typeof item === 'object') return item;
+        try { return JSON.parse(item); } catch { return null; }
+      }).filter(Boolean);
+    }
+    const guild = await this._fileGetGuild(guildId);
+    return (Array.isArray(guild.taixiuHistory) ? guild.taixiuHistory : []).slice(0, safeLimit);
+  },
+
+  async recoverStaleTaixiuSessions({
+    nowMs = Date.now(),
+    workerId = 'taixiu_recovery',
+    minRefundGraceMs = TAIXIU_REFUND_GRACE_MS,
+    leaseMs = TAIXIU_SETTLE_LEASE_MS,
+  } = {}) {
+    const stats = { purged: 0, skipped: 0, failed: 0 };
+    const targets = [];
+
+    if (!this._useRedis) {
+      await this.ready;
+      for (const [guildId, guild] of Object.entries(this.cache.guilds ?? {})) {
+        for (const msgId of Object.keys(guild.gameSessions?.taixiu ?? {})) {
+          targets.push([guildId, msgId]);
+        }
+      }
+    } else {
+      const keys = await this._scanKeys('{guild:*}:game:taixiu:*').catch(() => []);
+      for (const key of (keys ?? [])) {
+        const match = key.match(/^(?:\{guild:([^}]+)\}|guild:([^:]+)):game:taixiu:(.+)$/);
+        if (!match) continue;
+        targets.push([match[1] || match[2], match[3]]);
+      }
+    }
+
+    for (const [guildId, messageId] of targets) {
+      try {
+        const existing = await this.getGameSession(guildId, 'taixiu', messageId);
+        if (!existing) continue;
+        if (String(existing.state || '') === 'settled') {
+          if (this._useRedis && typeof this._redis.ttl === 'function' && typeof this._redis.expire === 'function') {
+            const key = this._k.game(guildId, 'taixiu', messageId);
+            const ttl = await this._redis.ttl(key).catch(() => null);
+            if (ttl === -1) await this._redis.expire(key, 86_400).catch(() => null);
+          }
+          stats.skipped += 1;
+          continue;
+        }
+
+        const claim = await this.claimTaixiuSettleAtomic({
+          guildId,
+          messageId,
+          mode: 'refund',
+          workerId,
+          nowMs,
+          leaseMs,
+          minRefundGraceMs,
+        });
+        if (!claim?.claimed) {
+          stats.skipped += 1;
+          continue;
+        }
+
+        const sess = claim.session;
+        const currency = sess.currency || 'silver';
+        let hadFailure = false;
+
+        if (claim.mode === 'payout' && Array.isArray(sess.roll)) {
+          const calc = computeTaixiuPayouts(sess.bets, sess.roll);
+          for (const u of calc.users) {
+            if (u.totalPayout <= 0) continue;
+            try {
+              await this.applyGameSettlementAtomic(guildId, 'taixiu', messageId, u.userId, currency, u.totalPayout);
+            } catch (err) {
+              hadFailure = true;
+              console.warn(`[StateStore] taixiu recovery payout failed ${guildId}:${messageId}:${u.userId}:`, err.message);
+            }
+          }
+        } else {
+          const refunds = computeTaixiuTotalStakes(sess.bets);
+          for (const r of refunds) {
+            try {
+              await this.applyGameSettlementAtomic(guildId, 'taixiu', messageId, r.userId, currency, r.amount);
+            } catch (err) {
+              hadFailure = true;
+              console.warn(`[StateStore] taixiu recovery refund failed ${guildId}:${messageId}:${r.userId}:`, err.message);
+            }
+          }
+        }
+
+        if (hadFailure) {
+          stats.failed += 1;
+          continue;
+        }
+
+        await this.finalizeTaixiuSessionAtomic({ guildId, messageId, workerId, nowMs, ttlSeconds: 86_400 });
+        stats.purged += 1;
+      } catch (err) {
+        stats.failed += 1;
+        console.warn(`[StateStore] taixiu recovery failed for ${guildId}:${messageId}:`, err.message);
+      }
     }
 
     return stats;

@@ -184,6 +184,7 @@ export class StateStore {
     warnings:          (gId, uId)                  => `{guild:${gId}}:warnings:${uId}`,
     ticketCounter:     (gId)                       => `{guild:${gId}}:tickets:nextNumber`,
     game:              (gId, type, msgId)           => `{guild:${gId}}:game:${type}:${msgId}`,
+    taixiuHistory:     (gId)                        => `{guild:${gId}}:taixiu:history`,
     gameRefundClaim:   (gId, type, msgId, uId)      => `{guild:${gId}}:game_refund:${type}:${msgId}:${uId}`,
     gameTx:            (gId, opId)                  => `{guild:${gId}}:game_tx:${opId}`,
     lolAccount:        (gId, uId)                  => `{guild:${gId}}:lolAccount:${uId}`,

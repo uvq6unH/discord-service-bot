@@ -146,6 +146,7 @@ export const defaultConfig = {
       { enabled: true, type: 'coinflip', name: 'coinflip', description: 'Flip a coin with a bet', response: 'Coinflip' },
       { enabled: true, type: 'dice', name: 'dice', description: 'Guess a dice roll with a bet', response: 'Dice' },
       { enabled: true, type: 'slots', name: 'slots', description: 'Spin slots with a bet', response: 'Slots' },
+      { enabled: true, type: 'taixiu', name: 'taixiu', description: 'Mở sòng Tài Xỉu 3 xúc xắc nhiều người chơi (Sic Bo)', response: 'TaiXiu' },
       { enabled: true, type: 'pay', name: 'pay', description: 'Chuyển tiền cho thành viên khác', response: 'Transfer' },
       { enabled: true, type: 'shop', name: 'shop', description: 'Xem hoặc mua Role trong cửa hàng Economy', response: 'Shop' }
     ]
@@ -169,6 +170,9 @@ export const defaultConfig = {
   slotsEnabled: true,
   slotsMinBet: 10,
   slotsMaxBet: 1000,
+  taixiuEnabled: true,
+  taixiuMinBet: 10,
+  taixiuMaxBet: 1000,
   announcementsEnabled: false,
   announcementChannelId: '',
   announcementMention: '',
@@ -264,6 +268,7 @@ export const COMMAND_TYPES = new Set([
   'coinflip',
   'dice',
   'slots',
+  'taixiu',
   'pay',
   'shop',
   'ecoadd',
