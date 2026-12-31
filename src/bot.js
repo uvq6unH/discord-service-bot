@@ -722,7 +722,7 @@ export function createBot(configStore, stateStore, redis = null) {
           await handleQuizModalSubmit(interaction);
           return;
         }
-        if (interaction.customId.startsWith('vm:modal:') && interaction.guild) {
+        if ((interaction.customId.startsWith('vm:modal:') || interaction.customId.startsWith('tx:modal:')) && interaction.guild) {
           const config = await configStore.getGuildConfig(interaction.guild.id);
           await handleComponentInteraction(interaction, { client, config, stateStore });
           return;

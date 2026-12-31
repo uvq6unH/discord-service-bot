@@ -262,7 +262,7 @@ export function buildTaixiuTablePayload(config, session, { history = [], phase =
         loserLines.push(`💸 <@${u.userId}>: -${formatCurrency(config, currency, u.totalBet)}`);
       }
     }
-    const resultText = [...winnerLines, ...loserLines].slice(0, 15).join('\n') || '*Không có người chơi.*';
+    const resultText = [...winnerLines, ...loserLines].slice(0, 15).join('\n') || '*Không có ai đặt cược ván này (chỉ lắc xem cầu).*';
     const color = rollEval.isTriple ? 0xFACC15 : (rollEval.category === 'tai' ? 0xEF4444 : 0x3B82F6);
 
     const embed = new EmbedBuilder()
@@ -347,15 +347,6 @@ export async function settleTaixiuTable(client, config, guildId, channelId, mess
     ub && typeof ub === 'object' && Object.values(ub).some((amt) => Number(amt) > 0)
   );
 
-  if (!hasAnyBet) {
-    const history = await store.getTaixiuHistory(guildId, TAIXIU_HISTORY_LIMIT).catch(() => []);
-    await store.finalizeTaixiuSessionAtomic({ guildId, messageId, workerId, nowMs: Date.now(), ttlSeconds: 86_400 });
-    if (msg?.edit) {
-      await msg.edit(buildTaixiuTablePayload(config, sess, { history, phase: 'empty' })).catch(() => null);
-    }
-    return { settled: true, empty: true };
-  }
-
   if (msg?.edit && delayMs > 0) {
     await msg.edit(buildTaixiuTablePayload(config, sess, { phase: 'shaking' })).catch(() => null);
     await new Promise((r) => setTimeout(r, delayMs));
@@ -392,7 +383,7 @@ export async function settleTaixiuTable(client, config, guildId, channelId, mess
   if (msg?.edit) {
     await msg.edit(buildTaixiuTablePayload(config, sess, { history, phase: 'settled', settlement })).catch(() => null);
   }
-  return { settled: true, empty: false, settlement };
+  return { settled: true, empty: !hasAnyBet, settlement };
 }
 
 function scheduleTaixiuAutoSettle(client, config, guildId, channelId, messageId, delayMs) {
@@ -558,56 +549,74 @@ export async function handleTaixiuInteraction(interaction, { client, config }) {
   }
 
   if (customId.startsWith('tx:modal:')) {
-    const [, , messageId, betKey] = customId.split(':');
-    if (!messageId || !isValidTaixiuBetKey(betKey)) {
-      return interaction.reply({ content: '❌ Dữ liệu cược không hợp lệ.', ephemeral: true });
+    let usedDefer = false;
+    if (typeof interaction.deferReply === 'function' && !interaction.deferred && !interaction.replied) {
+      await interaction.deferReply({ ephemeral: true }).catch(() => null);
+      usedDefer = Boolean(interaction.deferred);
     }
-    const rawVal = interaction.fields.getTextInputValue('amount')?.replace(/[.,\s]/g, '');
-    const amount = Number.parseInt(rawVal, 10);
-    if (!Number.isSafeInteger(amount) || amount <= 0) {
-      return interaction.reply({ content: '❌ Vui lòng nhập số tiền cược là số nguyên dương.', ephemeral: true });
-    }
+    const respondModal = async (payload) => {
+      if (usedDefer && typeof interaction.editReply === 'function') {
+        const { ephemeral: _ephemeral, ...editable } = typeof payload === 'string' ? { content: payload } : payload;
+        return interaction.editReply(editable);
+      }
+      return interaction.reply(payload);
+    };
 
-    const sessBefore = await store.getGameSession(interaction.guild.id, 'taixiu', messageId);
-    if (!sessBefore) {
-      return interaction.reply({ content: '❌ Bàn Tài Xỉu không còn tồn tại.', ephemeral: true });
-    }
-    const { minBet, maxBet } = getTaixiuLimits(config);
-    const currency = sessBefore.currency || 'silver';
-    const betRes = await store.placeTaixiuBetAtomic({
-      guildId: interaction.guild.id,
-      messageId,
-      userId: interaction.user.id,
-      betKey,
-      amount,
-      minBet: sessBefore.minBet ?? minBet,
-      maxBet: sessBefore.maxBet ?? maxBet,
-      maxSides: sessBefore.maxSides ?? TAIXIU_MAX_SIDES_PER_USER,
-      opId: `txbet:${interaction.id ?? crypto.randomUUID()}`,
-      nowMs: Date.now(),
-    });
+    try {
+      const [, , messageId, betKey] = customId.split(':');
+      if (!messageId || !isValidTaixiuBetKey(betKey)) {
+        return respondModal({ content: '❌ Dữ liệu cược không hợp lệ.', ephemeral: true });
+      }
+      const rawVal = interaction.fields.getTextInputValue('amount')?.replace(/[.,\s]/g, '');
+      const amount = Number.parseInt(rawVal, 10);
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
+        return respondModal({ content: '❌ Vui lòng nhập số tiền cược là số nguyên dương.', ephemeral: true });
+      }
 
-    if (!betRes.ok) {
-      return interaction.reply({
-        content: formatBetError(betRes.error, betRes, config, currency),
+      const sessBefore = await store.getGameSession(interaction.guild.id, 'taixiu', messageId);
+      if (!sessBefore) {
+        return respondModal({ content: '❌ Bàn Tài Xỉu không còn tồn tại.', ephemeral: true });
+      }
+      const { minBet, maxBet } = getTaixiuLimits(config);
+      const currency = sessBefore.currency || 'silver';
+      const betRes = await store.placeTaixiuBetAtomic({
+        guildId: interaction.guild.id,
+        messageId,
+        userId: interaction.user.id,
+        betKey,
+        amount,
+        minBet: sessBefore.minBet ?? minBet,
+        maxBet: sessBefore.maxBet ?? maxBet,
+        maxSides: sessBefore.maxSides ?? TAIXIU_MAX_SIDES_PER_USER,
+        opId: `txbet:${interaction.id ?? crypto.randomUUID()}`,
+        nowMs: Date.now(),
+      });
+
+      if (!betRes.ok) {
+        return respondModal({
+          content: formatBetError(betRes.error, betRes, config, currency),
+          ephemeral: true,
+        });
+      }
+
+      const label = TAIXIU_DOOR_LABELS[betKey] ?? betKey;
+      const replyRes = await respondModal({
+        content: `✅ Đã đặt **${formatCurrency(config, currency, amount)}** vào ${label} *(tổng cửa này: ${formatCurrency(config, currency, betRes.doorAmount ?? amount)})*.`,
         ephemeral: true,
       });
-    }
 
-    const label = TAIXIU_DOOR_LABELS[betKey] ?? betKey;
-    const replyPromise = interaction.reply({
-      content: `✅ Đã đặt **${formatCurrency(config, currency, amount)}** vào ${label} *(tổng cửa này: ${formatCurrency(config, currency, betRes.doorAmount ?? amount)})*.`,
-      ephemeral: true,
-    });
-
-    const history = await store.getTaixiuHistory(interaction.guild.id, TAIXIU_HISTORY_LIMIT).catch(() => []);
-    const targetMsg = interaction.message?.edit
-      ? interaction.message
-      : await interaction.channel?.messages?.fetch?.(messageId).catch(() => null);
-    if (targetMsg?.edit && betRes.session) {
-      await targetMsg.edit(buildTaixiuTablePayload(config, betRes.session, { history, phase: 'open' })).catch(() => null);
+      const history = await store.getTaixiuHistory(interaction.guild.id, TAIXIU_HISTORY_LIMIT).catch(() => []);
+      const targetMsg = interaction.message?.edit
+        ? interaction.message
+        : await interaction.channel?.messages?.fetch?.(messageId).catch(() => null);
+      if (targetMsg?.edit && betRes.session) {
+        await targetMsg.edit(buildTaixiuTablePayload(config, betRes.session, { history, phase: 'open' })).catch(() => null);
+      }
+      return replyRes;
+    } catch (err) {
+      console.error('[taixiu] Modal submit error:', err?.message ?? err);
+      return respondModal({ content: '❌ Đã xảy ra lỗi khi đặt cược, vui lòng thử lại.', ephemeral: true }).catch(() => null);
     }
-    return replyPromise;
   }
 
   if (customId === 'tx:reveal') {

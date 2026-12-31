@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { ApplicationCommandManager } from 'discord.js';
 import { defaultConfig } from '../src/configDefaults.js';
 import { buildSlashCommands } from '../src/bot/slash.js';
@@ -548,18 +550,72 @@ describe('Tai Xiu (Sic Bo) — Payouts, Atomic Lua Betting, Crash Recovery & UI'
     }, { client, config });
     expect(badReveal).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
 
-    // Settle empty table -> phase empty, 0 history entries
+    // Settle 0-bet table -> STILL rolls 3 dice, shows settled result embed, and records 1 soi cau entry
     const settleRes = await settleTaixiuTable(client, config, 'g_empty', 'ch_tx', 'msg_empty', { forceEarly: true, delayMs: 0 });
     expect(settleRes.settled).toBe(true);
     expect(settleRes.empty).toBe(true);
-    expect((await store.getTaixiuHistory('g_empty', 12)).length).toBe(0);
+    expect(settleRes.settlement?.rollEval?.dice?.length).toBe(3);
+    expect((await store.getTaixiuHistory('g_empty', 12)).length).toBe(1);
     expect(activeTaixiuChannels.has('ch_tx')).toBe(false);
     expect(edited[0].components).toEqual([]);
+    expect(edited[0].embeds[0].toJSON().title).toContain('KẾT QUẢ');
+    expect(edited[0].embeds[0].toJSON().fields.some((f) => f.value.includes('Không có ai đặt cược ván này'))).toBe(true);
 
     // Verify open table payload stays within Discord's 5-row limit (uses 3 rows)
     const openPayload = buildTaixiuTablePayload(config, {
       hostId: 'host1', currency: 'silver', defaultBet: 10, minBet: 10, maxBet: 1000, closesAt: Date.now() + 30_000, bets: {},
     }, { history: hist, phase: 'open' });
     expect(openPayload.components.length).toBe(3);
+  });
+
+  it('(7) routes tx:modal submissions in bot.js and handles deferred modal betting (success & late TABLE_CLOSED)', async () => {
+    const botSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/bot.js'), 'utf8');
+    expect(botSrc).toContain("tx:modal:");
+
+    const redis = createLuaEmulatedRedis();
+    const store = new StateStore(null, { redis });
+    await store.ready;
+    await store.setBalance('g_m', 'u_m', 'silver', 200);
+    const now = Date.now();
+    await store.setGameSession('g_m', 'taixiu', 'msg_m', {
+      type: 'taixiu', guildId: 'g_m', channelId: 'ch_m', hostId: 'u_m',
+      currency: 'silver', defaultBet: 10, minBet: 10, maxBet: 1000, maxSides: 3,
+      bets: {}, state: 'open', status: 'open', createdAt: now, closesAt: now + 30_000,
+    });
+
+    const editedMsg = vi.fn(async () => {});
+    const makeModalInteraction = (id, amountStr) => {
+      const ix = {
+        id,
+        customId: 'tx:modal:msg_m:chan',
+        guild: { id: 'g_m' },
+        channel: { id: 'ch_m', messages: { fetch: vi.fn(async () => ({ id: 'msg_m', edit: editedMsg })) } },
+        message: { id: 'msg_m', edit: editedMsg },
+        user: { id: 'u_m' },
+        deferred: false,
+        replied: false,
+        fields: { getTextInputValue: () => amountStr },
+        deferReply: vi.fn(async () => { ix.deferred = true; }),
+        editReply: vi.fn(async (p) => { ix.replied = true; return p; }),
+        reply: vi.fn(async (p) => { ix.replied = true; return p; }),
+      };
+      return ix;
+    };
+
+    const okIx = makeModalInteraction('ix_ok', '25');
+    await handleTaixiuInteraction(okIx, { client: { stateStore: store }, config: makeConfig() });
+    expect(okIx.deferReply).toHaveBeenCalledWith({ ephemeral: true });
+    expect(okIx.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('25') }));
+    expect(okIx.reply).not.toHaveBeenCalled();
+    expect((await store.getBalance('g_m', 'u_m')).silver).toBe(175);
+    expect(editedMsg).toHaveBeenCalledTimes(1);
+
+    // Close table -> late modal rejected without debiting
+    await store.claimTaixiuSettleAtomic({ guildId: 'g_m', messageId: 'msg_m', mode: 'payout', workerId: 'w', nowMs: now + 1000, roll: [2, 3, 4], forceEarly: true });
+    const lateIx = makeModalInteraction('ix_late', '50');
+    await handleTaixiuInteraction(lateIx, { client: { stateStore: store }, config: makeConfig() });
+    expect(lateIx.deferReply).toHaveBeenCalledWith({ ephemeral: true });
+    expect(lateIx.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('khóa cược') }));
+    expect((await store.getBalance('g_m', 'u_m')).silver).toBe(175);
   });
 });
