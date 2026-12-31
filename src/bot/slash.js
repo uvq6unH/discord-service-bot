@@ -401,6 +401,74 @@ function buildSlashOptions(command) {
     ];
   }
 
+  if (command.type === 'rememberbirthday') {
+    return [
+      {
+        name: 'date',
+        description: 'Ngày sinh: dd/mm hoặc dd/mm/yyyy (VD: 15/08 hoặc 15/08/2003)',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+      },
+      {
+        name: 'show_year',
+        description: 'Cho phép hiển thị tuổi/năm sinh (mặc định: TẮT)',
+        type: ApplicationCommandOptionType.Boolean,
+        required: false,
+      },
+    ];
+  }
+
+  if (command.type === 'forgetbirthday') {
+    return [];
+  }
+
+  if (command.type === 'nextbirthdays') {
+    return [
+      {
+        name: 'limit',
+        description: 'Số lượng hiển thị (1–15, mặc định 10)',
+        type: ApplicationCommandOptionType.Integer,
+        minValue: 1,
+        maxValue: 15,
+        required: false,
+      },
+    ];
+  }
+
+  if (command.type === 'setuserbirthday') {
+    return [
+      {
+        name: 'user',
+        description: 'Thành viên cần đặt sinh nhật',
+        type: ApplicationCommandOptionType.User,
+        required: true,
+      },
+      {
+        name: 'date',
+        description: 'Ngày sinh: dd/mm hoặc dd/mm/yyyy (VD: 15/08 hoặc 15/08/2003)',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+      },
+      {
+        name: 'show_year',
+        description: 'Cho phép hiển thị tuổi/năm sinh (mặc định: TẮT)',
+        type: ApplicationCommandOptionType.Boolean,
+        required: false,
+      },
+    ];
+  }
+
+  if (command.type === 'unsetuserbirthday') {
+    return [
+      {
+        name: 'user',
+        description: 'Thành viên cần xóa sinh nhật',
+        type: ApplicationCommandOptionType.User,
+        required: true,
+      },
+    ];
+  }
+
   if (command.type === 'musicplay') {
     return [
       {

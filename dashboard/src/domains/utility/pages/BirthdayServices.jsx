@@ -55,7 +55,8 @@ export default function BirthdayServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
   const selectedChannel = textChannels.find(c => c.id === birthday.channelId);
   const selectedRole = assignableRoles.find(r => r.id === birthday.roleId);
-  const birthdayCmds = (config.core?.commands ?? []).filter(c => c.type === 'birthday');
+  const BIRTHDAY_CMD_TYPES = ['birthday', 'rememberbirthday', 'forgetbirthday', 'nextbirthdays', 'setuserbirthday', 'unsetuserbirthday'];
+  const birthdayCmds = (config.core?.commands ?? []).filter(c => BIRTHDAY_CMD_TYPES.includes(c.type));
 
   const patchBirthday = (partial) => {
     updateConfig({

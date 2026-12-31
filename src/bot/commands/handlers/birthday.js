@@ -81,8 +81,194 @@ async function replySafe(ctx, payload, { ephemeral = false } = {}) {
   return ctx.reply(base);
 }
 
+const BIRTHDAY_CMD_TYPES = new Set([
+  'birthday',
+  'rememberbirthday',
+  'forgetbirthday',
+  'nextbirthdays',
+  'setuserbirthday',
+  'unsetuserbirthday',
+]);
+
+/**
+ * Parse a flexible birthday date string:
+ * - dd/mm, dd-mm, dd.mm, dd mm
+ * - dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy, dd mm yyyy
+ * - yyyy-mm-dd, yyyy/mm/dd
+ */
+export function parseBirthdayDateString(raw, { allowYear = true } = {}) {
+  const clean = String(raw ?? '').trim();
+  if (!clean) {
+    return { ok: false, error: '❌ Vui lòng nhập ngày sinh (VD: `15/08` hoặc `15/08/2003`).' };
+  }
+
+  const isoMatch = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(clean);
+  const dmyYearMatch = /^(\d{1,2})[./\s-]+(\d{1,2})[./\s-]+(\d{4})$/.exec(clean);
+  const dmyMatch = /^(\d{1,2})[./\s-]+(\d{1,2})$/.exec(clean);
+
+  let day;
+  let month;
+  let year = null;
+
+  if (isoMatch) {
+    year = Number.parseInt(isoMatch[1], 10);
+    month = Number.parseInt(isoMatch[2], 10);
+    day = Number.parseInt(isoMatch[3], 10);
+  } else if (dmyYearMatch) {
+    day = Number.parseInt(dmyYearMatch[1], 10);
+    month = Number.parseInt(dmyYearMatch[2], 10);
+    year = Number.parseInt(dmyYearMatch[3], 10);
+  } else if (dmyMatch) {
+    day = Number.parseInt(dmyMatch[1], 10);
+    month = Number.parseInt(dmyMatch[2], 10);
+  } else {
+    if (!allowYear && /\b(19|20)\d{2}\b/.test(clean)) {
+      return {
+        ok: false,
+        yearRejected: true,
+        error: '🔒 Để bảo mật năm sinh (tránh lộ trong kênh chat công khai), lệnh prefix chỉ nhận **ngày/tháng** (VD: `15/08`). Hãy dùng lệnh slash (phản hồi ẩn chỉ mình bạn thấy) nếu muốn nhập năm sinh!',
+      };
+    }
+    return { ok: false, error: '❌ Định dạng ngày sinh không hợp lệ. Dùng `dd/mm` hoặc `dd/mm/yyyy` (VD: `15/08`, `15/08/2003`, `29/02`).' };
+  }
+
+  if (year !== null && !allowYear) {
+    return {
+      ok: false,
+      yearRejected: true,
+      error: '🔒 Để bảo mật năm sinh (tránh lộ trong kênh chat công khai), lệnh prefix chỉ nhận **ngày/tháng** (VD: `15/08`). Hãy dùng lệnh slash (phản hồi ẩn chỉ mình bạn thấy) nếu muốn nhập năm sinh!',
+    };
+  }
+
+  if (!isValidBirthdayDate(day, month, year)) {
+    return {
+      ok: false,
+      error: '❌ Ngày sinh không hợp lệ (kiểm tra lại ngày/tháng hoặc năm nhuận cho ngày 29/02; năm hợp lệ từ 1900 đến năm hiện tại).',
+    };
+  }
+
+  return { ok: true, day, month, year };
+}
+
+async function executeSetBirthday(ctx, { birthdayStore, configStore, bdayCfg, timeZone, targetUser, day, month, year, showYear, isSelf = true }) {
+  const { guild, client } = ctx;
+  const saved = await birthdayStore.setBirthday(guild.id, targetUser.id, { day, month, year, showYear });
+  const leapNote = saved.month === 2 && saved.day === 29
+    ? '\nℹ️ Sinh ngày **29/02**: vào năm không nhuận, bot sẽ chúc mừng vào ngày **28/02**.'
+    : '';
+  const yearNote = saved.year != null
+    ? `\n• Năm sinh: **${saved.year}** (${saved.showYear ? 'đang HIỆN tuổi/năm sinh công khai' : 'đang ẨN tuổi/năm sinh'})`
+    : '\n• Năm sinh: *(chưa lưu — tuổi sẽ được ẩn)*';
+
+  const local = getLocalDateParts(Date.now(), timeZone);
+  const eff = getEffectiveBirthdayInYear(saved.month, saved.day, local.year);
+  if (eff.month === local.month && eff.day === local.day && bdayCfg.enabled && configStore) {
+    runBirthdaySweepForGuild(client, guild.id, { configStore, birthdayStore }).catch(() => null);
+  }
+
+  const header = isSelf
+    ? `✅ Đã lưu sinh nhật của bạn là **${formatDayMonth(saved.day, saved.month)}**.`
+    : `✅ Đã đặt sinh nhật cho <@${targetUser.id}> là **${formatDayMonth(saved.day, saved.month)}**.`;
+
+  return replySafe(
+    ctx,
+    {
+      content: `${header}${yearNote}${leapNote}`,
+      allowedMentions: { parse: [] },
+    },
+    { ephemeral: true }
+  );
+}
+
+async function executeRemoveBirthday(ctx, { birthdayStore, targetUser, targetMember = null, isSelf = true }) {
+  const { guild } = ctx;
+  const res = await birthdayStore.removeBirthday(guild.id, targetUser.id);
+
+  const activeRoles = await birthdayStore.getActiveRoles(guild.id).catch(() => ({}));
+  const activeEntry = activeRoles[targetUser.id];
+  if (activeEntry?.roleId) {
+    try {
+      const me = guild.members?.me ?? null;
+      const role = guild.roles?.cache?.get?.(activeEntry.roleId) ?? null;
+      const member = targetMember ?? guild.members?.cache?.get?.(targetUser.id) ?? null;
+      if (
+        role &&
+        member?.roles?.cache?.has?.(activeEntry.roleId) &&
+        me?.permissions?.has?.(PermissionFlagsBits.ManageRoles) &&
+        validateAutomatableRole(role, { guildId: guild.id, botTopPosition: me?.roles?.highest?.position }).ok
+      ) {
+        await member.roles.remove(activeEntry.roleId, isSelf ? 'User removed birthday' : 'Admin removed birthday');
+      }
+    } catch { /* non-fatal */ }
+    await birthdayStore.removeActiveRole(guild.id, targetUser.id).catch(() => null);
+  }
+
+  if (!res.removed) {
+    return replySafe(
+      ctx,
+      {
+        content: isSelf
+          ? 'ℹ️ Bạn chưa lưu ngày sinh nhật nào trên máy chủ này.'
+          : `ℹ️ <@${targetUser.id}> chưa lưu ngày sinh nhật nào trên máy chủ này.`,
+        allowedMentions: { parse: [] },
+      },
+      { ephemeral: true }
+    );
+  }
+  return replySafe(
+    ctx,
+    {
+      content: isSelf
+        ? '🗑️ Đã xóa ngày sinh nhật của bạn trên máy chủ này.'
+        : `🗑️ Đã xóa ngày sinh nhật của <@${targetUser.id}> trên máy chủ này.`,
+      allowedMentions: { parse: [] },
+    },
+    { ephemeral: true }
+  );
+}
+
+async function executeListBirthdays(ctx, { birthdayStore, timeZone, rawLimit }) {
+  const { guild } = ctx;
+  const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(15, rawLimit)) : 10;
+  const all = await birthdayStore.listBirthdays(guild.id);
+  if (!all.length) {
+    return replySafe(ctx, 'ℹ️ Chưa có thành viên nào lưu ngày sinh nhật trên máy chủ này.');
+  }
+
+  const local = getLocalDateParts(Date.now(), timeZone);
+  const sorted = all
+    .map((r) => ({
+      ...r,
+      daysLeft: daysUntilNextBirthday(r.month, r.day, Date.now(), timeZone),
+    }))
+    .sort((a, b) => a.daysLeft - b.daysLeft || a.month - b.month || a.day - b.day)
+    .slice(0, limit);
+
+  const lines = sorted.map((item, idx) => {
+    const dateStr = formatDayMonth(item.day, item.month);
+    const leapHint = item.month === 2 && item.day === 29 && !isLeapYear(local.year) ? ' *(chúc 28/02)*' : '';
+    const ageHint = item.year != null && item.showYear === true
+      ? ` — ${local.year - Number(item.year)} tuổi`
+      : '';
+    const when = item.daysLeft === 0 ? '🎉 **Hôm nay!**' : `còn ${item.daysLeft} ngày`;
+    return `${idx + 1}. <@${item.userId}> — **${dateStr}**${leapHint}${ageHint} (${when})`;
+  });
+
+  const embed = new EmbedBuilder()
+    .setColor(0xFF7EB6)
+    .setTitle('🎂 Danh sách sinh nhật sắp tới')
+    .setDescription(lines.join('\n'))
+    .setFooter({ text: `Múi giờ: ${timeZone} • Hiển thị ${sorted.length}/${all.length}` });
+
+  return replySafe(ctx, {
+    embeds: [embed],
+    allowedMentions: { parse: [] },
+  });
+}
+
 export async function handleBirthday(ctx) {
-  if (ctx.command?.type !== 'birthday') return;
+  const cmdType = ctx.command?.type;
+  if (!BIRTHDAY_CMD_TYPES.has(cmdType)) return;
 
   const { source, isInteraction, guild, user, actorMember, client, config } = ctx;
   if (!guild || !user) {
@@ -93,6 +279,119 @@ export async function handleBirthday(ctx) {
   const configStore = ctx.configStore ?? client?.configStore ?? null;
   const bdayCfg = config?.birthday ?? {};
   const timeZone = isValidTimezone(bdayCfg.timezone) ? bdayCfg.timezone : DEFAULT_BIRTHDAY_TIMEZONE;
+
+  // ── Top-level MEE6-style commands ──────────────────────────────────────────
+  if (cmdType === 'rememberbirthday') {
+    const rawDate = isInteraction
+      ? source?.options?.getString?.('date')
+      : String(ctx.args ?? '').trim();
+    const showYear = Boolean(isInteraction ? (source?.options?.getBoolean?.('show_year') ?? false) : false);
+    const parsed = parseBirthdayDateString(rawDate, { allowYear: isInteraction });
+    if (!parsed.ok) {
+      return replySafe(ctx, parsed.error, { ephemeral: true });
+    }
+    return executeSetBirthday(ctx, {
+      birthdayStore,
+      configStore,
+      bdayCfg,
+      timeZone,
+      targetUser: user,
+      day: parsed.day,
+      month: parsed.month,
+      year: isInteraction ? parsed.year : null,
+      showYear: isInteraction ? showYear : false,
+      isSelf: true,
+    });
+  }
+
+  if (cmdType === 'forgetbirthday') {
+    return executeRemoveBirthday(ctx, {
+      birthdayStore,
+      targetUser: user,
+      targetMember: actorMember,
+      isSelf: true,
+    });
+  }
+
+  if (cmdType === 'nextbirthdays') {
+    const rawLimit = isInteraction && source?.options?.getInteger
+      ? source.options.getInteger('limit')
+      : Number.parseInt(String(ctx.args ?? '').trim().split(/\s+/)[0] ?? '', 10);
+    return executeListBirthdays(ctx, { birthdayStore, timeZone, rawLimit });
+  }
+
+  if (cmdType === 'setuserbirthday') {
+    if (!canConfigureBirthday(actorMember, guild)) {
+      return replySafe(ctx, '❌ Bạn cần quyền **Manage Server** hoặc **Administrator** để đặt sinh nhật cho thành viên khác.', { ephemeral: true });
+    }
+    let targetUser = null;
+    let rawDate = '';
+    let showYear = false;
+    if (isInteraction && source?.options) {
+      targetUser = source.options.getUser?.('user') ?? null;
+      rawDate = source.options.getString?.('date') ?? '';
+      showYear = Boolean(source.options.getBoolean?.('show_year') ?? false);
+    } else {
+      const tokens = String(ctx.args ?? '').trim().split(/\s+/).filter(Boolean);
+      const targetToken = tokens.shift() ?? '';
+      const mentionId = targetToken.replace(/[<@!>]/g, '');
+      if (/^\d{17,20}$/.test(mentionId)) {
+        targetUser = (await client?.users?.fetch?.(mentionId).catch(() => null)) || { id: mentionId, username: `User ${mentionId}`, bot: false };
+      }
+      rawDate = tokens.join(' ');
+    }
+    if (!targetUser?.id) {
+      return replySafe(ctx, '❌ Vui lòng chọn thành viên hợp lệ.', { ephemeral: true });
+    }
+    if (targetUser.bot) {
+      return replySafe(ctx, '❌ Không thể đặt ngày sinh nhật cho tài khoản Bot.', { ephemeral: true });
+    }
+    const parsed = parseBirthdayDateString(rawDate, { allowYear: isInteraction });
+    if (!parsed.ok) {
+      return replySafe(ctx, parsed.error, { ephemeral: true });
+    }
+    return executeSetBirthday(ctx, {
+      birthdayStore,
+      configStore,
+      bdayCfg,
+      timeZone,
+      targetUser,
+      day: parsed.day,
+      month: parsed.month,
+      year: isInteraction ? parsed.year : null,
+      showYear: isInteraction ? showYear : false,
+      isSelf: false,
+    });
+  }
+
+  if (cmdType === 'unsetuserbirthday') {
+    if (!canConfigureBirthday(actorMember, guild)) {
+      return replySafe(ctx, '❌ Bạn cần quyền **Manage Server** hoặc **Administrator** để xóa sinh nhật của thành viên khác.', { ephemeral: true });
+    }
+    let targetUser = null;
+    if (isInteraction && source?.options) {
+      targetUser = source.options.getUser?.('user') ?? null;
+    } else {
+      const targetToken = String(ctx.args ?? '').trim().split(/\s+/)[0] ?? '';
+      const mentionId = targetToken.replace(/[<@!>]/g, '');
+      if (/^\d{17,20}$/.test(mentionId)) {
+        targetUser = (await client?.users?.fetch?.(mentionId).catch(() => null)) || { id: mentionId, username: `User ${mentionId}` };
+      }
+    }
+    if (!targetUser?.id) {
+      return replySafe(ctx, '❌ Vui lòng chọn thành viên hợp lệ.', { ephemeral: true });
+    }
+    const targetMember = guild.members?.cache?.get?.(targetUser.id)
+      ?? (typeof guild.members?.fetch === 'function' ? await guild.members.fetch(targetUser.id).catch(() => null) : null);
+    return executeRemoveBirthday(ctx, {
+      birthdayStore,
+      targetUser,
+      targetMember,
+      isSelf: false,
+    });
+  }
+
+  // ── Legacy /birthday subcommands (set, remove, view, list, config) ─────────
 
   let action = 'list';
   let prefixTokens = [];
@@ -133,57 +432,28 @@ export async function handleBirthday(ctx) {
       showYear = false;
     }
 
-    const saved = await birthdayStore.setBirthday(guild.id, user.id, { day, month, year, showYear });
-    const leapNote = saved.month === 2 && saved.day === 29
-      ? '\nℹ️ Sinh ngày **29/02**: vào năm không nhuận, bot sẽ chúc mừng bạn vào ngày **28/02**.'
-      : '';
-    const yearNote = saved.year != null
-      ? `\n• Năm sinh: **${saved.year}** (${saved.showYear ? 'đang HIỆN tuổi/năm sinh công khai' : 'đang ẨN tuổi/năm sinh'})`
-      : '\n• Năm sinh: *(chưa lưu — tuổi sẽ được ẩn)*';
-
-    // If today is the user's birthday and module is enabled, run a guild check right away
-    const local = getLocalDateParts(Date.now(), timeZone);
-    const eff = getEffectiveBirthdayInYear(saved.month, saved.day, local.year);
-    const isToday = eff.month === local.month && eff.day === local.day;
-    if (isToday && bdayCfg.enabled && configStore) {
-      runBirthdaySweepForGuild(client, guild.id, { configStore, birthdayStore }).catch(() => null);
-    }
-
-    return replySafe(
-      ctx,
-      `✅ Đã lưu sinh nhật của bạn là **${formatDayMonth(saved.day, saved.month)}**.${yearNote}${leapNote}`,
-      { ephemeral: true }
-    );
+    return executeSetBirthday(ctx, {
+      birthdayStore,
+      configStore,
+      bdayCfg,
+      timeZone,
+      targetUser: user,
+      day,
+      month,
+      year,
+      showYear,
+      isSelf: true,
+    });
   }
 
   // ── REMOVE ─────────────────────────────────────────────────────────────────
   if (action === 'remove' || action === 'delete' || action === 'del') {
-    const res = await birthdayStore.removeBirthday(guild.id, user.id);
-
-    // If bot had assigned a birthday role to this user, remove it cleanly
-    const activeRoles = await birthdayStore.getActiveRoles(guild.id).catch(() => ({}));
-    const activeEntry = activeRoles[user.id];
-    if (activeEntry?.roleId) {
-      try {
-        const me = guild.members?.me ?? null;
-        const role = guild.roles?.cache?.get?.(activeEntry.roleId) ?? null;
-        const member = actorMember ?? guild.members?.cache?.get?.(user.id) ?? null;
-        if (
-          role &&
-          member?.roles?.cache?.has?.(activeEntry.roleId) &&
-          me?.permissions?.has?.(PermissionFlagsBits.ManageRoles) &&
-          validateAutomatableRole(role, { guildId: guild.id, botTopPosition: me?.roles?.highest?.position }).ok
-        ) {
-          await member.roles.remove(activeEntry.roleId, 'User removed birthday');
-        }
-      } catch { /* non-fatal */ }
-      await birthdayStore.removeActiveRole(guild.id, user.id).catch(() => null);
-    }
-
-    if (!res.removed) {
-      return replySafe(ctx, 'ℹ️ Bạn chưa lưu ngày sinh nhật nào trên máy chủ này.', { ephemeral: true });
-    }
-    return replySafe(ctx, '🗑️ Đã xóa ngày sinh nhật của bạn trên máy chủ này.', { ephemeral: true });
+    return executeRemoveBirthday(ctx, {
+      birthdayStore,
+      targetUser: user,
+      targetMember: actorMember,
+      isSelf: true,
+    });
   }
 
   // ── VIEW ───────────────────────────────────────────────────────────────────
@@ -239,42 +509,7 @@ export async function handleBirthday(ctx) {
     const rawLimit = isInteraction && source?.options?.getInteger
       ? source.options.getInteger('limit')
       : Number.parseInt(prefixTokens[0] ?? '', 10);
-    const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(15, rawLimit)) : 10;
-
-    const all = await birthdayStore.listBirthdays(guild.id);
-    if (!all.length) {
-      return replySafe(ctx, 'ℹ️ Chưa có thành viên nào lưu ngày sinh nhật trên máy chủ này.');
-    }
-
-    const local = getLocalDateParts(Date.now(), timeZone);
-    const sorted = all
-      .map((r) => ({
-        ...r,
-        daysLeft: daysUntilNextBirthday(r.month, r.day, Date.now(), timeZone),
-      }))
-      .sort((a, b) => a.daysLeft - b.daysLeft || a.month - b.month || a.day - b.day)
-      .slice(0, limit);
-
-    const lines = sorted.map((item, idx) => {
-      const dateStr = formatDayMonth(item.day, item.month);
-      const leapHint = item.month === 2 && item.day === 29 && !isLeapYear(local.year) ? ' *(chúc 28/02)*' : '';
-      const ageHint = item.year != null && item.showYear === true
-        ? ` — ${local.year - Number(item.year)} tuổi`
-        : '';
-      const when = item.daysLeft === 0 ? '🎉 **Hôm nay!**' : `còn ${item.daysLeft} ngày`;
-      return `${idx + 1}. <@${item.userId}> — **${dateStr}**${leapHint}${ageHint} (${when})`;
-    });
-
-    const embed = new EmbedBuilder()
-      .setColor(0xFF7EB6)
-      .setTitle('🎂 Danh sách sinh nhật sắp tới')
-      .setDescription(lines.join('\n'))
-      .setFooter({ text: `Múi giờ: ${timeZone} • Hiển thị ${sorted.length}/${all.length}` });
-
-    return replySafe(ctx, {
-      embeds: [embed],
-      allowedMentions: { parse: [] },
-    });
+    return executeListBirthdays(ctx, { birthdayStore, timeZone, rawLimit });
   }
 
   // ── CONFIG (ManageGuild / Admin only) ──────────────────────────────────────

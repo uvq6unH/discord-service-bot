@@ -21,7 +21,12 @@ export const defaultConfig = {
       { enabled: true, type: 'setup', name: 'setup', description: 'Khởi tạo hệ thống phòng thoại tự động VoiceMaster', response: '' },
       { enabled: true, type: 'counters', name: 'counters', description: 'Quản lý kênh đếm thống kê Server Counters', response: '' },
       { enabled: true, type: 'remind', name: 'remind', description: 'Tạo, xem hoặc xóa lời nhắc nhở ngay trong Discord', response: '' },
-      { enabled: true, type: 'birthday', name: 'birthday', description: 'Quản lý sinh nhật thành viên (set/remove/view/list/config)', response: '' }
+      { enabled: true, type: 'birthday', name: 'birthday', description: 'Quản lý sinh nhật thành viên (set/remove/view/list/config)', response: '' },
+      { enabled: true, type: 'rememberbirthday', name: 'remember-birthday', description: 'Lưu ngày sinh nhật của bạn (VD: 15/08 hoặc 15/08/2003)', response: '' },
+      { enabled: true, type: 'forgetbirthday', name: 'forget-birthday', description: 'Xóa ngày sinh nhật của bạn trên server này', response: '' },
+      { enabled: true, type: 'nextbirthdays', name: 'next-birthdays', description: 'Xem danh sách 10 sinh nhật sắp tới', response: '' },
+      { enabled: true, type: 'setuserbirthday', name: 'set-user-birthday', description: 'Admin: đặt ngày sinh nhật cho thành viên khác', response: '' },
+      { enabled: true, type: 'unsetuserbirthday', name: 'unset-user-birthday', description: 'Admin: xóa ngày sinh nhật của thành viên khác', response: '' }
     ]
   },
   moderationEnabled: true,
@@ -284,6 +289,11 @@ export const COMMAND_TYPES = new Set([
   'counters',
   'remind',
   'birthday',
+  'rememberbirthday',
+  'forgetbirthday',
+  'nextbirthdays',
+  'setuserbirthday',
+  'unsetuserbirthday',
   'esports',
   // ── League of Legends ──────────────────────────────────────────────────────
   'lsd',

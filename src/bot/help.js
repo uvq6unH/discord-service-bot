@@ -22,6 +22,12 @@ export const groupMap = {
   counters: 'utility',
   custom: 'utility',
   remind: 'utility',
+  birthday: 'utility',
+  rememberbirthday: 'utility',
+  forgetbirthday: 'utility',
+  nextbirthdays: 'utility',
+  setuserbirthday: 'utility',
+  unsetuserbirthday: 'utility',
 
   // Moderation Domain
   warn: 'moderation',
@@ -52,6 +58,7 @@ export const groupMap = {
   coinflip: 'economy',
   dice: 'economy',
   slots: 'economy',
+  taixiu: 'economy',
 
   // Riot Games & Esports Domain
   lsd: 'riot',

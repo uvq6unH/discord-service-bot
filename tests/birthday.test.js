@@ -18,7 +18,8 @@ import {
   runBirthdaySweepForGuild,
   computeNextBirthdayWakeMs,
 } from '../src/bot/birthdayWorker.js';
-import { parsePrefixBirthdayArgs, handleBirthday } from '../src/bot/commands/handlers/birthday.js';
+import { parsePrefixBirthdayArgs, parseBirthdayDateString, handleBirthday } from '../src/bot/commands/handlers/birthday.js';
+import { ApplicationCommandManager } from 'discord.js';
 import { createBotHealthRequestHandler, signWakeRequest } from '../src/utils/internalWake.js';
 import { buildSlashCommands } from '../src/bot/slash.js';
 import { defaultConfig } from '../src/configDefaults.js';
@@ -746,5 +747,150 @@ describe('Birthday feature (/birthday)', () => {
       })
     );
     expect(replies.length).toBe(1);
+  });
+
+  it('supports MEE6-style top-level birthday slash commands with single date input and admin privacy guards', async () => {
+    // Date parser flexibility & privacy guard
+    expect(parseBirthdayDateString('15/08')).toEqual({ ok: true, day: 15, month: 8, year: null });
+    expect(parseBirthdayDateString('15-08-2003')).toEqual({ ok: true, day: 15, month: 8, year: 2003 });
+    expect(parseBirthdayDateString('2000-02-29')).toEqual({ ok: true, day: 29, month: 2, year: 2000 });
+    expect(parseBirthdayDateString('29/02/2026').ok).toBe(false);
+    expect(parseBirthdayDateString('15/08/2003', { allowYear: false }).yearRejected).toBe(true);
+
+    // All 6 birthday commands validate cleanly through discord.js ApplicationCommandManager
+    const built = buildSlashCommands({ commands: defaultConfig.core.commands });
+    const names = ['birthday', 'remember-birthday', 'forget-birthday', 'next-birthdays', 'set-user-birthday', 'unset-user-birthday'];
+    for (const name of names) {
+      const cmd = built.find((c) => c.name === name);
+      expect(cmd, `Missing slash command ${name}`).toBeTruthy();
+      expect(() => ApplicationCommandManager.transformCommand(cmd)).not.toThrow();
+    }
+
+    const store = createBirthdayStore(null);
+    const guild = makeMockGuild({ members: [makeMember(USER_1), makeMember(USER_2)], channels: [], roles: [] });
+    const client = { guilds: { cache: new Map([[GUILD_ID, guild]]) } };
+    const cfg = baseBdayConfig({ roleId: '' });
+
+    // /remember-birthday saves own birthday ephemerally
+    const remReplies = [];
+    await handleBirthday({
+      command: { type: 'rememberbirthday', name: 'remember-birthday' },
+      isInteraction: true,
+      source: {
+        options: {
+          getString: (k) => (k === 'date' ? '15/08/2003' : null),
+          getBoolean: (k) => (k === 'show_year' ? false : null),
+        },
+      },
+      guild,
+      user: { id: USER_1, username: 'User1' },
+      actorMember: makeMember(USER_1),
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { remReplies.push(p); },
+    });
+    expect(remReplies[0].ephemeral).toBe(true);
+    expect(await store.getBirthday(GUILD_ID, USER_1)).toMatchObject({ day: 15, month: 8, year: 2003, showYear: false });
+
+    // /next-birthdays lists upcoming birthdays without revealing hidden year
+    const listReplies = [];
+    await handleBirthday({
+      command: { type: 'nextbirthdays', name: 'next-birthdays' },
+      isInteraction: true,
+      source: { options: { getInteger: () => 10 } },
+      guild,
+      user: { id: USER_1, username: 'User1' },
+      actorMember: makeMember(USER_1),
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { listReplies.push(p); },
+    });
+    const listDesc = listReplies[0].embeds[0].toJSON().description;
+    expect(listDesc).toContain('15/08');
+    expect(listDesc).not.toContain('2003');
+
+    // /set-user-birthday: non-admin rejected ephemerally
+    const deniedReplies = [];
+    await handleBirthday({
+      command: { type: 'setuserbirthday', name: 'set-user-birthday' },
+      isInteraction: true,
+      source: {
+        options: {
+          getUser: () => ({ id: USER_2, username: 'User2', bot: false }),
+          getString: () => '20/11/2000',
+          getBoolean: () => false,
+        },
+      },
+      guild,
+      user: { id: USER_1, username: 'User1' },
+      actorMember: { ...makeMember(USER_1), permissions: { has: () => false } },
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { deniedReplies.push(p); },
+    });
+    expect(deniedReplies[0].ephemeral).toBe(true);
+    expect(await store.getBirthday(GUILD_ID, USER_2)).toBeNull();
+
+    // /set-user-birthday: admin sets USER_2 birthday ephemerally & hides year by default
+    const adminMember = { ...makeMember(USER_1), permissions: { has: (bit) => bit === PermissionFlagsBits.ManageGuild } };
+    const setOtherReplies = [];
+    await handleBirthday({
+      command: { type: 'setuserbirthday', name: 'set-user-birthday' },
+      isInteraction: true,
+      source: {
+        options: {
+          getUser: () => ({ id: USER_2, username: 'User2', bot: false }),
+          getString: () => '20/11/2000',
+          getBoolean: () => null,
+        },
+      },
+      guild,
+      user: { id: USER_1, username: 'Admin' },
+      actorMember: adminMember,
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { setOtherReplies.push(p); },
+    });
+    expect(setOtherReplies[0].ephemeral).toBe(true);
+    expect(setOtherReplies[0].allowedMentions).toEqual({ parse: [] });
+    expect(await store.getBirthday(GUILD_ID, USER_2)).toMatchObject({ day: 20, month: 11, year: 2000, showYear: false });
+
+    // /unset-user-birthday: admin removes USER_2 birthday ephemerally
+    const unsetReplies = [];
+    await handleBirthday({
+      command: { type: 'unsetuserbirthday', name: 'unset-user-birthday' },
+      isInteraction: true,
+      source: { options: { getUser: () => ({ id: USER_2, username: 'User2', bot: false }) } },
+      guild,
+      user: { id: USER_1, username: 'Admin' },
+      actorMember: adminMember,
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { unsetReplies.push(p); },
+    });
+    expect(unsetReplies[0].ephemeral).toBe(true);
+    expect(await store.getBirthday(GUILD_ID, USER_2)).toBeNull();
+
+    // /forget-birthday: user removes own birthday ephemerally
+    const forgetReplies = [];
+    await handleBirthday({
+      command: { type: 'forgetbirthday', name: 'forget-birthday' },
+      isInteraction: true,
+      source: { options: {} },
+      guild,
+      user: { id: USER_1, username: 'User1' },
+      actorMember: makeMember(USER_1),
+      client,
+      config: cfg,
+      birthdayStore: store,
+      reply: async (p) => { forgetReplies.push(p); },
+    });
+    expect(forgetReplies[0].ephemeral).toBe(true);
+    expect(await store.getBirthday(GUILD_ID, USER_1)).toBeNull();
   });
 });
