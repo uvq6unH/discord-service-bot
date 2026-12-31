@@ -212,6 +212,7 @@ export const defaultConfig = {
     roleId: '',
     timezone: 'Asia/Ho_Chi_Minh',
     announceHour: 8,
+    announceMinute: 0,
     messageTemplate: '🎂 Chúc mừng sinh nhật {user}! Chúc bạn bước sang tuổi {age} thật nhiều niềm vui và hạnh phúc tại {server}!',
     messageTemplateNoAge: '🎂 Chúc mừng sinh nhật {user}! Chúc bạn một ngày sinh nhật thật nhiều niềm vui và hạnh phúc tại {server}!',
   },

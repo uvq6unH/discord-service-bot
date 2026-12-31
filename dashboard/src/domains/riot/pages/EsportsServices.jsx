@@ -22,12 +22,6 @@ const LEAGUES = [
   { key: 'ewc', name: 'Esports World Cup', icon: '🇸🇦' }
 ];
 
-const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => {
-  const h = String(Math.floor(i / 2)).padStart(2, '0');
-  const m = i % 2 === 0 ? '00' : '30';
-  return `${h}:${m}`;
-});
-
 export default function EsportsServicesPage() {
   const { config, loading, updateConfig } = useRiot();
   const { guildData, selectedGuild, userRole, userRoleLoading } = useGuild();
@@ -236,7 +230,7 @@ export default function EsportsServicesPage() {
                   background: 'var(--surface-1)',
                   border: '1px solid var(--border)'
                 }}>
-                  <label style={{
+                  <label htmlFor="esports-daily-time" style={{
                     display: 'block',
                     fontFamily: 'var(--font-mono)',
                     fontSize: '12px',
@@ -246,7 +240,9 @@ export default function EsportsServicesPage() {
                   }}>
                     {t("Daily Schedule Broadcast Time")}
                   </label>
-                  <select
+                  <input
+                    id="esports-daily-time"
+                    type="time"
                     className="form-input"
                     style={{
                       width: '100%',
@@ -258,12 +254,12 @@ export default function EsportsServicesPage() {
                       color: 'var(--text-1)'
                     }}
                     value={dailyTime}
-                    onChange={(e) => updateConfig({ esportsDailyTime: e.target.value })}
-                  >
-                    {TIME_OPTIONS.map(time => (
-                      <option key={time} value={time}>⏰ {time}</option>
-                    ))}
-                  </select>
+                    onChange={(e) => {
+                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(e.target.value)) {
+                        updateConfig({ esportsDailyTime: e.target.value });
+                      }
+                    }}
+                  />
                 </div>
               </div>
 

@@ -13,12 +13,19 @@ import { withRedisLock } from './distributedLock.js';
 import { parseRedisImageRef, formatRedisImageRef } from './reminderImageStore.js';
 import {
   DEFAULT_BIRTHDAY_ANNOUNCE_HOUR,
+  DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE,
   DEFAULT_BIRTHDAY_TEMPLATE,
   DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE,
   DEFAULT_BIRTHDAY_TIMEZONE,
   isValidTimezone,
 } from './birthdayStore.js';
 const snowflakePattern = /^\d{17,20}$/;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function normalizeDailyTime(val, fallback = '08:00') {
+  const clean = String(val ?? '').trim().slice(0, 5);
+  return HHMM_RE.test(clean) ? clean : fallback;
+}
 export const CONFIG_INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function clone(value) {
@@ -92,8 +99,17 @@ function normalizeBirthday(val, fallback = defaultConfig.birthday) {
   const rawChannelId = Object.prototype.hasOwnProperty.call(src, 'channelId') ? src.channelId : base.channelId;
   const rawRoleId = Object.prototype.hasOwnProperty.call(src, 'roleId') ? src.roleId : base.roleId;
   const rawTz = String(src.timezone ?? base.timezone ?? DEFAULT_BIRTHDAY_TIMEZONE).trim();
-  const rawHour = src.announceHour !== undefined ? Number(src.announceHour) : Number(base.announceHour ?? DEFAULT_BIRTHDAY_ANNOUNCE_HOUR);
+  const timeMatch = typeof src.announceTime === 'string' ? HHMM_RE.exec(src.announceTime.trim()) : null;
+  const parsedTimeHour = timeMatch ? Number(timeMatch[1]) : undefined;
+  const parsedTimeMin = timeMatch ? Number(timeMatch[2]) : undefined;
+  const rawHour = src.announceHour !== undefined
+    ? Number(src.announceHour)
+    : (parsedTimeHour ?? Number(base.announceHour ?? DEFAULT_BIRTHDAY_ANNOUNCE_HOUR));
   const cleanHour = Number.isInteger(rawHour) ? Math.max(0, Math.min(23, rawHour)) : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+  const rawMinute = src.announceMinute !== undefined
+    ? Number(src.announceMinute)
+    : (parsedTimeMin ?? Number(base.announceMinute ?? DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE));
+  const cleanMinute = Number.isInteger(rawMinute) ? Math.max(0, Math.min(59, rawMinute)) : DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE;
   const msgWithAge = src.messageTemplate !== undefined ? String(src.messageTemplate).slice(0, 1000) : String(base.messageTemplate ?? DEFAULT_BIRTHDAY_TEMPLATE);
   const msgNoAge = src.messageTemplateNoAge !== undefined ? String(src.messageTemplateNoAge).slice(0, 1000) : String(base.messageTemplateNoAge ?? DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE);
   return {
@@ -102,6 +118,7 @@ function normalizeBirthday(val, fallback = defaultConfig.birthday) {
     roleId: normalizeSnowflakeId(rawRoleId ?? ''),
     timezone: isValidTimezone(rawTz) ? rawTz : DEFAULT_BIRTHDAY_TIMEZONE,
     announceHour: cleanHour,
+    announceMinute: cleanMinute,
     messageTemplate: msgWithAge || DEFAULT_BIRTHDAY_TEMPLATE,
     messageTemplateNoAge: msgNoAge || DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE,
   };
@@ -1219,7 +1236,7 @@ export class ConfigStore {
       esportsNotifyEnabled: pickBoolean(stored, 'esportsNotifyEnabled', defaultConfig),
       esportsChannelId: normalizeSnowflakeId(stored.esportsChannelId ?? defaultConfig.esportsChannelId),
       esportsLeagues: normalizeEsportsLeagues(stored.esportsLeagues ?? defaultConfig.esportsLeagues),
-      esportsDailyTime: String(stored.esportsDailyTime ?? defaultConfig.esportsDailyTime ?? '08:00').trim().slice(0, 5),
+      esportsDailyTime: normalizeDailyTime(stored.esportsDailyTime, defaultConfig.esportsDailyTime ?? '08:00'),
       esportsPreMatchAlert: pickBoolean(stored, 'esportsPreMatchAlert', defaultConfig),
       esportsMatchResultAlert: pickBoolean(stored, 'esportsMatchResultAlert', defaultConfig),
       esportsLeagueRoles: normalizeEsportsLeagueRoles(stored.esportsLeagueRoles ?? defaultConfig.esportsLeagueRoles),
@@ -1565,7 +1582,7 @@ export class ConfigStore {
         esportsNotifyEnabled: pickBoolean(patch, 'esportsNotifyEnabled', current),
         esportsChannelId: normalizeSnowflakeId(patch.esportsChannelId ?? current.esportsChannelId),
         esportsLeagues: normalizeEsportsLeagues(patch.esportsLeagues ?? current.esportsLeagues),
-        esportsDailyTime: String(patch.esportsDailyTime ?? current.esportsDailyTime ?? '08:00').trim().slice(0, 5),
+        esportsDailyTime: normalizeDailyTime(patch.esportsDailyTime, normalizeDailyTime(current.esportsDailyTime, defaultConfig.esportsDailyTime ?? '08:00')),
         esportsPreMatchAlert: pickBoolean(patch, 'esportsPreMatchAlert', current),
         esportsMatchResultAlert: pickBoolean(patch, 'esportsMatchResultAlert', current),
         esportsLeagueRoles: normalizeEsportsLeagueRoles(patch.esportsLeagueRoles ?? current.esportsLeagueRoles),

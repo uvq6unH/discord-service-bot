@@ -348,6 +348,7 @@ function buildSlashOptions(command) {
           { name: 'role', description: 'Role sinh nhật (gán tối đa 1 lần/năm, gỡ khi hết ngày)', type: ApplicationCommandOptionType.Role, required: false },
           { name: 'clear_role', description: 'Gỡ bỏ cấu hình role sinh nhật', type: ApplicationCommandOptionType.Boolean, required: false },
           { name: 'hour', description: 'Giờ gửi lời chúc (0–23, mặc định 8)', type: ApplicationCommandOptionType.Integer, minValue: 0, maxValue: 23, required: false },
+          { name: 'minute', description: 'Phút gửi lời chúc (0–59, mặc định 0)', type: ApplicationCommandOptionType.Integer, minValue: 0, maxValue: 59, required: false },
           { name: 'timezone', description: 'Múi giờ IANA (mặc định Asia/Ho_Chi_Minh)', type: ApplicationCommandOptionType.String, required: false },
           { name: 'message', description: 'Mẫu lời chúc khi HIỆN tuổi ({user}, {username}, {age}, {server})', type: ApplicationCommandOptionType.String, required: false },
           { name: 'message_no_age', description: 'Mẫu lời chúc khi ẨN tuổi ({user}, {username}, {server})', type: ApplicationCommandOptionType.String, required: false },

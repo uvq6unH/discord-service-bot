@@ -296,6 +296,7 @@ export async function handleBirthday(ctx) {
       const role = source.options.getRole('role');
       const clearRole = source.options.getBoolean('clear_role');
       const hour = source.options.getInteger('hour');
+      const minute = source.options.getInteger('minute');
       const tz = source.options.getString('timezone');
       const msg = source.options.getString('message');
       const msgNoAge = source.options.getString('message_no_age');
@@ -313,6 +314,7 @@ export async function handleBirthday(ctx) {
         changed = true;
       }
       if (hour !== null && hour !== undefined) { nextBday.announceHour = Math.max(0, Math.min(23, hour)); changed = true; }
+      if (minute !== null && minute !== undefined) { nextBday.announceMinute = Math.max(0, Math.min(59, minute)); changed = true; }
       if (tz !== null && tz !== undefined) {
         if (!isValidTimezone(tz)) {
           return replySafe(ctx, '❌ Múi giờ không hợp lệ (VD: `Asia/Ho_Chi_Minh`, `UTC`, `Asia/Tokyo`).', { ephemeral: true });
@@ -331,11 +333,38 @@ export async function handleBirthday(ctx) {
         if (!/^\d{17,20}$/.test(chId)) return replySafe(ctx, '❌ Kênh không hợp lệ.');
         nextBday.channelId = chId;
         changed = true;
-      } else if (sub === 'hour' && prefixTokens[1] !== undefined) {
-        const h = Number.parseInt(prefixTokens[1], 10);
-        if (!Number.isInteger(h) || h < 0 || h > 23) return replySafe(ctx, '❌ Giờ gửi phải từ `0` đến `23`.');
+      } else if (sub === 'time' && prefixTokens[1] !== undefined) {
+        const m = /^(\d{1,2}):(\d{2})$/.exec(prefixTokens[1].trim());
+        const h = m ? Number.parseInt(m[1], 10) : NaN;
+        const min = m ? Number.parseInt(m[2], 10) : NaN;
+        if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isInteger(min) || min < 0 || min > 59) {
+          return replySafe(ctx, '❌ Giờ/phút không hợp lệ. Dùng định dạng `HH:MM` (VD: `02:35`).');
+        }
         nextBday.announceHour = h;
+        nextBday.announceMinute = min;
         changed = true;
+      } else if (sub === 'minute' && prefixTokens[1] !== undefined) {
+        const min = Number.parseInt(prefixTokens[1], 10);
+        if (!Number.isInteger(min) || min < 0 || min > 59) return replySafe(ctx, '❌ Phút gửi phải từ `0` đến `59`.');
+        nextBday.announceMinute = min;
+        changed = true;
+      } else if (sub === 'hour' && prefixTokens[1] !== undefined) {
+        const hm = /^(\d{1,2}):(\d{2})$/.exec(prefixTokens[1].trim());
+        if (hm) {
+          const h = Number.parseInt(hm[1], 10);
+          const min = Number.parseInt(hm[2], 10);
+          if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isInteger(min) || min < 0 || min > 59) {
+            return replySafe(ctx, '❌ Giờ/phút không hợp lệ. Dùng định dạng `HH:MM` (VD: `02:35`).');
+          }
+          nextBday.announceHour = h;
+          nextBday.announceMinute = min;
+          changed = true;
+        } else {
+          const h = Number.parseInt(prefixTokens[1], 10);
+          if (!Number.isInteger(h) || h < 0 || h > 23) return replySafe(ctx, '❌ Giờ gửi phải từ `0` đến `23`.');
+          nextBday.announceHour = h;
+          changed = true;
+        }
       }
     }
 
@@ -355,7 +384,7 @@ export async function handleBirthday(ctx) {
         `• Trạng thái: ${nextBday.enabled ? '🟢 **BẬT**' : '⚪ **TẮT**'}`,
         `• Kênh chúc: ${nextBday.channelId ? `<#${nextBday.channelId}>` : '*(chưa chọn)*'}`,
         `• Role sinh nhật: ${nextBday.roleId ? `<@&${nextBday.roleId}>` : '*(không dùng)*'}`,
-        `• Giờ chúc: **${String(nextBday.announceHour ?? 8).padStart(2, '0')}:00** (${nextBday.timezone ?? DEFAULT_BIRTHDAY_TIMEZONE})`,
+        `• Giờ chúc: **${String(nextBday.announceHour ?? 8).padStart(2, '0')}:${String(nextBday.announceMinute ?? 0).padStart(2, '0')}** (${nextBday.timezone ?? DEFAULT_BIRTHDAY_TIMEZONE})`,
       ].join('\n'));
 
     return replySafe(ctx, { embeds: [embed], allowedMentions: { parse: [] } }, { ephemeral: true });

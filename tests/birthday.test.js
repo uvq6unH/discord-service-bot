@@ -640,12 +640,32 @@ describe('Birthday feature (/birthday)', () => {
           headers: { 'Content-Type': 'application/json', Cookie: cookie, 'x-csrf-token': token },
           body: JSON.stringify({
             expectedConfigVersion: cur.configVersion,
-            birthday: { enabled: true, channelId: CH_BDAY, roleId: '', announceHour: 9, timezone: 'Asia/Ho_Chi_Minh' },
+            birthday: { enabled: true, channelId: CH_BDAY, roleId: '', announceHour: 9, announceMinute: 35, timezone: 'Asia/Ho_Chi_Minh' },
+            esportsDailyTime: '02:37',
           }),
         });
         expect(okRes.status).toBe(200);
+        const { config: okCfg } = await okRes.json();
+        expect(okCfg.birthday.announceHour).toBe(9);
+        expect(okCfg.birthday.announceMinute).toBe(35);
+        expect(okCfg.esportsDailyTime).toBe('02:37');
         const queued = redis.getList('event_queue').map((x) => JSON.parse(x));
         expect(queued.some((job) => job.type === 'sync_birthday' && job.guildId === GUILD_ID)).toBe(true);
+
+        // 4. Invalid minute / invalid esportsDailyTime -> 400
+        const badMinute = await fetch(`${base}/api/config?guildId=${GUILD_ID}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie, 'x-csrf-token': token },
+          body: JSON.stringify({ expectedConfigVersion: okCfg.configVersion, birthday: { announceMinute: 60 } }),
+        });
+        expect(badMinute.status).toBe(400);
+
+        const badEsportsTime = await fetch(`${base}/api/config?guildId=${GUILD_ID}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie, 'x-csrf-token': token },
+          body: JSON.stringify({ expectedConfigVersion: okCfg.configVersion, esportsDailyTime: '25:99' }),
+        });
+        expect(badEsportsTime.status).toBe(400);
       } finally {
         await new Promise((resolve) => {
           server.close(resolve);
@@ -658,5 +678,73 @@ describe('Birthday feature (/birthday)', () => {
       }
       Object.assign(process.env, prevEnv);
     }
+  });
+
+  it('supports arbitrary HH:MM scheduling for birthday sweep, wake timer, slash option, and prefix config', async () => {
+    const store = createBirthdayStore(null);
+    const channel = makeChannel(CH_BDAY);
+    const member = makeMember(USER_1, { displayName: 'Minh' });
+    const guild = makeMockGuild({ members: [member], channels: [channel], roles: [] });
+    const client = { guilds: { cache: new Map([[GUILD_ID, guild]]) } };
+    const configStore = makeConfigStore(baseBdayConfig({ roleId: '', announceHour: 8, announceMinute: 35 }));
+
+    await store.setBirthday(GUILD_ID, USER_1, { day: 15, month: 8 });
+
+    // 08:34 Asia/Ho_Chi_Minh = 01:34 UTC -> skip
+    const at0834 = Date.parse('2026-08-15T01:34:00.000Z');
+    const before = await runBirthdaySweepForGuild(client, GUILD_ID, { configStore, birthdayStore: store, nowMs: at0834 });
+    expect(before.reason).toBe('BEFORE_ANNOUNCE_HOUR');
+    expect(channel.send).not.toHaveBeenCalled();
+
+    // 08:35 Asia/Ho_Chi_Minh = 01:35 UTC -> send
+    const at0835 = Date.parse('2026-08-15T01:35:00.000Z');
+    const after = await runBirthdaySweepForGuild(client, GUILD_ID, { configStore, birthdayStore: store, nowMs: at0835 });
+    expect(after.sent).toBe(1);
+    expect(channel.send).toHaveBeenCalledTimes(1);
+
+    // Exact minute wake scheduling: 08:31:40 -> target 08:33:00 = 80_000 ms
+    const wakeMs = computeNextBirthdayWakeMs(
+      [{ enabled: true, timezone: 'Asia/Ho_Chi_Minh', announceHour: 8, announceMinute: 33, roleId: '' }],
+      Date.parse('2026-08-15T01:31:40.000Z')
+    );
+    expect(wakeMs).toBe(80_000);
+
+    // Slash /birthday config has minute option 0..59
+    const built = buildSlashCommands({ commands: defaultConfig.core.commands });
+    const bdayCmd = built.find((c) => c.name === 'birthday');
+    const cfgSub = bdayCmd?.options?.find((o) => o.name === 'config');
+    const minOpt = cfgSub?.options?.find((o) => o.name === 'minute');
+    expect(minOpt).toBeTruthy();
+    expect(minOpt.minValue).toBe(0);
+    expect(minOpt.maxValue).toBe(59);
+
+    // Prefix !birthday config time 02:35 saves announceHour: 2, announceMinute: 35
+    const replies = [];
+    const mutableCfgStore = makeConfigStore(baseBdayConfig({ roleId: '' }));
+    const adminMember = {
+      ...makeMember(USER_2, { displayName: 'Admin' }),
+      permissions: { has: (bit) => bit === PermissionFlagsBits.ManageGuild },
+    };
+    await handleBirthday({
+      command: { type: 'birthday', name: 'birthday' },
+      isInteraction: false,
+      source: { author: { id: USER_2, username: 'Admin' } },
+      guild,
+      user: { id: USER_2, username: 'Admin' },
+      actorMember: adminMember,
+      client,
+      config: baseBdayConfig({ roleId: '' }),
+      configStore: mutableCfgStore,
+      birthdayStore: store,
+      args: 'config time 02:35',
+      reply: async (p) => { replies.push(p); },
+    });
+    expect(mutableCfgStore.updateGuildConfig).toHaveBeenCalledWith(
+      GUILD_ID,
+      expect.objectContaining({
+        birthday: expect.objectContaining({ announceHour: 2, announceMinute: 35 }),
+      })
+    );
+    expect(replies.length).toBe(1);
   });
 });

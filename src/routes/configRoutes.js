@@ -344,12 +344,29 @@ export function registerConfigRoutes(app, deps) {
             errors.push('birthday.announceHour phải là số nguyên 0–23.');
           }
         }
+        if (bday.announceMinute !== undefined) {
+          const m = Number(bday.announceMinute);
+          if (!Number.isInteger(m) || m < 0 || m > 59) {
+            errors.push('birthday.announceMinute phải là số nguyên 0–59.');
+          }
+        }
+        if (bday.announceTime !== undefined) {
+          if (typeof bday.announceTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(bday.announceTime.trim())) {
+            errors.push('birthday.announceTime phải có định dạng HH:MM (00:00–23:59).');
+          }
+        }
         if (bday.messageTemplate !== undefined && (typeof bday.messageTemplate !== 'string' || bday.messageTemplate.length > 1000)) {
           errors.push('birthday.messageTemplate phải là chuỗi tối đa 1000 ký tự.');
         }
         if (bday.messageTemplateNoAge !== undefined && (typeof bday.messageTemplateNoAge !== 'string' || bday.messageTemplateNoAge.length > 1000)) {
           errors.push('birthday.messageTemplateNoAge phải là chuỗi tối đa 1000 ký tự.');
         }
+      }
+    }
+
+    if (body.esportsDailyTime !== undefined) {
+      if (typeof body.esportsDailyTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.esportsDailyTime.trim())) {
+        errors.push('esportsDailyTime phải có định dạng HH:MM (00:00–23:59).');
       }
     }
 

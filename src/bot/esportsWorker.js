@@ -77,7 +77,7 @@ async function _runEsportsWorkerCycle(client, configStore, redis, now = new Date
     timeZone: 'Asia/Ho_Chi_Minh',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false
+    hourCycle: 'h23'
   });
   const currentHHMM = timeFormatter.format(now);
 

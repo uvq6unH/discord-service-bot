@@ -2,6 +2,7 @@ import { createMutexPool } from './asyncMutex.js';
 
 export const DEFAULT_BIRTHDAY_TIMEZONE = 'Asia/Ho_Chi_Minh';
 export const DEFAULT_BIRTHDAY_ANNOUNCE_HOUR = 8;
+export const DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE = 0;
 export const DEFAULT_BIRTHDAY_TEMPLATE = '🎂 Chúc mừng sinh nhật {user}! Chúc bạn bước sang tuổi {age} thật nhiều niềm vui và hạnh phúc tại {server}!';
 export const DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE = '🎂 Chúc mừng sinh nhật {user}! Chúc bạn một ngày sinh nhật thật nhiều niềm vui và hạnh phúc tại {server}!';
 

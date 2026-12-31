@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import {
   DEFAULT_BIRTHDAY_ANNOUNCE_HOUR,
+  DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE,
   DEFAULT_BIRTHDAY_TEMPLATE,
   DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE,
   DEFAULT_BIRTHDAY_TIMEZONE,
@@ -165,7 +166,8 @@ export async function runBirthdaySweepForGuild(
   }
 
   const timeZone = isValidTimezone(bdayCfg?.timezone) ? bdayCfg.timezone : DEFAULT_BIRTHDAY_TIMEZONE;
-  const announceHour = Number.isInteger(bdayCfg?.announceHour) ? bdayCfg.announceHour : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+  const announceHour = Number.isInteger(bdayCfg?.announceHour) ? Math.max(0, Math.min(23, bdayCfg.announceHour)) : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+  const announceMinute = Number.isInteger(bdayCfg?.announceMinute) ? Math.max(0, Math.min(59, bdayCfg.announceMinute)) : DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE;
   const local = getLocalDateParts(nowMs, timeZone);
 
   let roleCleanup = { removed: 0, skipped: 0 };
@@ -177,8 +179,18 @@ export async function runBirthdaySweepForGuild(
     return { skipped: true, reason: 'DISABLED', roleCleanup };
   }
 
-  if (local.hour < announceHour) {
-    return { skipped: true, reason: 'BEFORE_ANNOUNCE_HOUR', localHour: local.hour, announceHour, roleCleanup };
+  const currentMinutes = (local.hour * 60) + local.minute;
+  const targetMinutes = (announceHour * 60) + announceMinute;
+  if (currentMinutes < targetMinutes) {
+    return {
+      skipped: true,
+      reason: 'BEFORE_ANNOUNCE_HOUR',
+      localHour: local.hour,
+      localMinute: local.minute,
+      announceHour,
+      announceMinute,
+      roleCleanup,
+    };
   }
 
   const celebrants = await birthdayStore.getCelebrantsForLocalDate(guildId, local);
@@ -326,23 +338,28 @@ export async function runBirthdaySweepForGuild(
   return { sent: sentCount, skipped: skippedCount, rolesAssigned, roleCleanup };
 }
 
-function msUntilNextLocalHour(nowMs, timeZone, targetHour) {
+function msUntilNextLocalTime(nowMs, timeZone, targetHour, targetMinute = 0) {
   const safeTz = isValidTimezone(timeZone) ? timeZone : DEFAULT_BIRTHDAY_TIMEZONE;
+  const safeHour = Number.isInteger(targetHour) ? Math.max(0, Math.min(23, targetHour)) : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+  const safeMinute = Number.isInteger(targetMinute) ? Math.max(0, Math.min(59, targetMinute)) : 0;
   const local = getLocalDateParts(nowMs, safeTz);
-  // Step forward in whole hours until local hour hits targetHour on a future instant
-  let candidate = nowMs - (local.minute * 60_000) - (new Date(nowMs).getUTCSeconds() * 1_000) - new Date(nowMs).getUTCMilliseconds();
-  for (let h = 1; h <= 26; h += 1) {
-    candidate += 3_600_000;
-    const p = getLocalDateParts(candidate, safeTz);
-    if (p.hour === targetHour && candidate > nowMs) {
-      return candidate - nowMs;
+  const secMs = (new Date(nowMs).getUTCSeconds() * 1_000) + new Date(nowMs).getUTCMilliseconds();
+  const baseHourStart = nowMs - secMs - (local.minute * 60_000);
+  for (let h = 0; h <= 26; h += 1) {
+    const hourStart = baseHourStart + (h * 3_600_000);
+    const p = getLocalDateParts(hourStart, safeTz);
+    if (p.hour === safeHour) {
+      const candidate = hourStart + (safeMinute * 60_000);
+      if (candidate > nowMs) {
+        return candidate - nowMs;
+      }
     }
   }
   return MAX_SLEEP_MS;
 }
 
 /**
- * Compute milliseconds until the next birthday worker wake-up (00:00 role cleanup or announceHour),
+ * Compute milliseconds until the next birthday worker wake-up (00:00 role cleanup or announceHour:announceMinute),
  * capped at 6h to avoid timer drift. Performs 0 Redis calls.
  */
 export function computeNextBirthdayWakeMs(birthdayConfigs = [], nowMs = Date.now()) {
@@ -350,10 +367,11 @@ export function computeNextBirthdayWakeMs(birthdayConfigs = [], nowMs = Date.now
   for (const cfg of birthdayConfigs) {
     if (!cfg?.enabled) continue;
     const tz = isValidTimezone(cfg.timezone) ? cfg.timezone : DEFAULT_BIRTHDAY_TIMEZONE;
-    const announceHour = Number.isInteger(cfg.announceHour) ? cfg.announceHour : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
-    minMs = Math.min(minMs, msUntilNextLocalHour(nowMs, tz, announceHour));
+    const announceHour = Number.isInteger(cfg.announceHour) ? Math.max(0, Math.min(23, cfg.announceHour)) : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+    const announceMinute = Number.isInteger(cfg.announceMinute) ? Math.max(0, Math.min(59, cfg.announceMinute)) : DEFAULT_BIRTHDAY_ANNOUNCE_MINUTE;
+    minMs = Math.min(minMs, msUntilNextLocalTime(nowMs, tz, announceHour, announceMinute));
     if (cfg.roleId) {
-      minMs = Math.min(minMs, msUntilNextLocalHour(nowMs, tz, 0));
+      minMs = Math.min(minMs, msUntilNextLocalTime(nowMs, tz, 0, 0));
     }
   }
   return Math.max(MIN_SLEEP_MS, Math.min(MAX_SLEEP_MS, minMs));

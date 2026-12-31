@@ -24,6 +24,7 @@ const DEFAULT_BIRTHDAY_CONFIG = {
   roleId: '',
   timezone: 'Asia/Ho_Chi_Minh',
   announceHour: 8,
+  announceMinute: 0,
   messageTemplate: 'Happy birthday {user}! Wishing you a joyful year turning {age} in {server}!',
   messageTemplateNoAge: 'Happy birthday {user}! Wishing you a joyful birthday in {server}!',
 };
@@ -47,7 +48,9 @@ export default function BirthdayServicesPage() {
 
   const birthday = { ...DEFAULT_BIRTHDAY_CONFIG, ...(config.birthday ?? {}) };
   const isEnabled = Boolean(birthday.enabled);
-  const announceHour = Number.isInteger(Number(birthday.announceHour)) ? Number(birthday.announceHour) : 8;
+  const announceHour = Number.isInteger(Number(birthday.announceHour)) ? Math.max(0, Math.min(23, Number(birthday.announceHour))) : 8;
+  const announceMinute = Number.isInteger(Number(birthday.announceMinute)) ? Math.max(0, Math.min(59, Number(birthday.announceMinute))) : 0;
+  const announceTimeValue = `${String(announceHour).padStart(2, '0')}:${String(announceMinute).padStart(2, '0')}`;
   const timezone = birthday.timezone || 'Asia/Ho_Chi_Minh';
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
   const selectedChannel = textChannels.find(c => c.id === birthday.channelId);
@@ -111,7 +114,7 @@ export default function BirthdayServicesPage() {
           />
           <KpiTile
             label={t("Daily Wish Time")}
-            value={`${String(announceHour).padStart(2, '0')}:00`}
+            value={announceTimeValue}
             sub={timezone}
           />
         </StatusZone>
@@ -194,19 +197,18 @@ export default function BirthdayServicesPage() {
               </div>
 
               <div className="form-group" style={{ marginTop: 'var(--space-3)' }}>
-                <label className="form-label">{t("Daily Announcement Hour")}</label>
-                <select
+                <label className="form-label" htmlFor="birthday-announce-time">{t("Daily Announcement Time")}</label>
+                <input
+                  id="birthday-announce-time"
+                  type="time"
                   className="form-input"
                   style={{ fontFamily: 'var(--font-mono)' }}
-                  value={announceHour}
-                  onChange={e => patchBirthday({ announceHour: Number(e.target.value) })}
-                >
-                  {Array.from({ length: 24 }, (_, hour) => (
-                    <option key={hour} value={hour}>
-                      {String(hour).padStart(2, '0')}:00
-                    </option>
-                  ))}
-                </select>
+                  value={announceTimeValue}
+                  onChange={e => {
+                    const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(e.target.value);
+                    if (m) patchBirthday({ announceHour: Number(m[1]), announceMinute: Number(m[2]) });
+                  }}
+                />
               </div>
 
               <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginTop: 'var(--space-3)', lineHeight: 1.5 }}>
