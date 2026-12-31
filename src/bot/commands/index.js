@@ -14,6 +14,7 @@ import { handleCountersCommand } from './handlers/counters.js';
 import { handleEsports } from './handlers/esports.js';
 import { handleMusicSlash } from './handlers/music.js';
 import { handleRemind } from './handlers/reminders.js';
+import { handleBirthday } from './handlers/birthday.js';
 
 const HANDLERS = [
   handleHelp,
@@ -29,7 +30,8 @@ const HANDLERS = [
   handleVoiceControl,
   handleCountersCommand,
   handleMusicSlash,
-  handleRemind
+  handleRemind,
+  handleBirthday
 ];
 
 export async function runBuiltInCommand(params) {

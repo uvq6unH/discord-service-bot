@@ -58,6 +58,7 @@ const VoiceServicesPage = safeLazy(() => import('../../domains/music/pages/Voice
 // Utility & Reminders Domain
 const UtilityServicesPage = safeLazy(() => import('../../domains/utility/pages/UtilityServices.jsx'));
 const ReminderServicesPage = safeLazy(() => import('../../domains/utility/pages/ReminderServices.jsx'));
+const BirthdayServicesPage = safeLazy(() => import('../../domains/utility/pages/BirthdayServices.jsx'));
 
 
 export default function AppRoutes() {
@@ -82,6 +83,7 @@ export default function AppRoutes() {
         <Route path="/music"           element={<MusicServicesPage />} />
         <Route path="/voice"           element={<VoiceServicesPage />} />
         <Route path="/reminders"       element={<ReminderServicesPage />} />
+        <Route path="/birthdays"       element={<BirthdayServicesPage />} />
       </Route>
 
       {/* Fallback redirect */}

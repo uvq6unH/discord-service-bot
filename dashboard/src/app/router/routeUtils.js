@@ -15,6 +15,7 @@ export const VALID_APP_PATHS = new Set([
   '/music',
   '/voice',
   '/reminders',
+  '/birthdays',
 ]);
 
 export function normalizePathname(pathname) {

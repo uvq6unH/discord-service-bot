@@ -37,7 +37,8 @@ export const NAVIGATION_SCHEMA: DomainConfig[] = [
     accentColor: "var(--accent-reminder)", // Blue/Cyan
     items: [
       { to: "/utilities", label: "UTILITY SERVICES", icon: "Wrench" },
-      { to: "/reminders", label: "REMINDERS & ALERTS", icon: "Bell" }
+      { to: "/reminders", label: "REMINDERS & ALERTS", icon: "Bell" },
+      { to: "/birthdays", label: "BIRTHDAYS", icon: "Cake" }
     ]
   },
   {

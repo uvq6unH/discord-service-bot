@@ -26,7 +26,7 @@ describe('Dashboard Smart Routing (Option A)', () => {
   });
 
   describe('routeUtils', () => {
-    it('recognizes all 14 valid guild-scoped routes and normalizes trailing slashes', () => {
+    it('recognizes all 15 valid guild-scoped routes and normalizes trailing slashes', () => {
       const expectedRoutes = [
         '/overview',
         '/members',
@@ -42,8 +42,9 @@ describe('Dashboard Smart Routing (Option A)', () => {
         '/music',
         '/voice',
         '/reminders',
+        '/birthdays',
       ];
-      expect(VALID_APP_PATHS.size).toBe(14);
+      expect(VALID_APP_PATHS.size).toBe(15);
       for (const route of expectedRoutes) {
         expect(isValidAppPath(route)).toBe(true);
         expect(isValidAppPath(`${route}/`)).toBe(true);

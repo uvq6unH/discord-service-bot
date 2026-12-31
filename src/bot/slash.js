@@ -304,6 +304,58 @@ function buildSlashOptions(command) {
     ];
   }
 
+  if (command.type === 'birthday') {
+    return [
+      {
+        name: 'set',
+        description: 'Lưu ngày sinh nhật của bạn (phản hồi ẩn để bảo mật năm sinh)',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'day', description: 'Ngày sinh (1–31)', type: ApplicationCommandOptionType.Integer, minValue: 1, maxValue: 31, required: true },
+          { name: 'month', description: 'Tháng sinh (1–12)', type: ApplicationCommandOptionType.Integer, minValue: 1, maxValue: 12, required: true },
+          { name: 'year', description: 'Năm sinh (tùy chọn, không bị lộ nếu không bật show_year)', type: ApplicationCommandOptionType.Integer, minValue: 1900, maxValue: 2100, required: false },
+          { name: 'show_year', description: 'Cho phép hiển thị tuổi/năm sinh (mặc định: TẮT)', type: ApplicationCommandOptionType.Boolean, required: false },
+        ],
+      },
+      {
+        name: 'remove',
+        description: 'Xóa ngày sinh nhật của bạn trên server này',
+        type: ApplicationCommandOptionType.Subcommand,
+      },
+      {
+        name: 'view',
+        description: 'Xem ngày sinh nhật của bạn hoặc một thành viên',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'user', description: 'Thành viên cần xem (bỏ trống = chính bạn)', type: ApplicationCommandOptionType.User, required: false },
+        ],
+      },
+      {
+        name: 'list',
+        description: 'Xem danh sách sinh nhật sắp tới',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'limit', description: 'Số lượng hiển thị (1–15, mặc định 10)', type: ApplicationCommandOptionType.Integer, minValue: 1, maxValue: 15, required: false },
+        ],
+      },
+      {
+        name: 'config',
+        description: 'Admin: cấu hình tính năng Sinh Nhật (ManageGuild)',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'enabled', description: 'Bật hoặc tắt chúc mừng sinh nhật', type: ApplicationCommandOptionType.Boolean, required: false },
+          { name: 'channel', description: 'Kênh gửi lời chúc', type: ApplicationCommandOptionType.Channel, channelTypes: [ChannelType.GuildText, ChannelType.GuildAnnouncement], required: false },
+          { name: 'role', description: 'Role sinh nhật (gán tối đa 1 lần/năm, gỡ khi hết ngày)', type: ApplicationCommandOptionType.Role, required: false },
+          { name: 'clear_role', description: 'Gỡ bỏ cấu hình role sinh nhật', type: ApplicationCommandOptionType.Boolean, required: false },
+          { name: 'hour', description: 'Giờ gửi lời chúc (0–23, mặc định 8)', type: ApplicationCommandOptionType.Integer, minValue: 0, maxValue: 23, required: false },
+          { name: 'timezone', description: 'Múi giờ IANA (mặc định Asia/Ho_Chi_Minh)', type: ApplicationCommandOptionType.String, required: false },
+          { name: 'message', description: 'Mẫu lời chúc khi HIỆN tuổi ({user}, {username}, {age}, {server})', type: ApplicationCommandOptionType.String, required: false },
+          { name: 'message_no_age', description: 'Mẫu lời chúc khi ẨN tuổi ({user}, {username}, {server})', type: ApplicationCommandOptionType.String, required: false },
+        ],
+      },
+    ];
+  }
+
   if (command.type === 'musicplay') {
     return [
       {

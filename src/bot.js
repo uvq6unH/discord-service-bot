@@ -43,6 +43,8 @@ import {
   clearAllCachedVoiceSessions,
 } from './bot/music/voice247.js';
 import { startReminderWorker, stopReminderWorker } from './bot/reminderWorker.js';
+import { createBirthdayStore }                  from './birthdayStore.js';
+import { startBirthdayWorker, stopBirthdayWorker, wakeBirthdayWorker } from './bot/birthdayWorker.js';
 import { startEsportsWorker }                  from './bot/esportsWorker.js';
 import { startCounterRefreshLoop }              from './bot/services/countersEngine.js';
 import { handleVoiceStateUpdate }             from './bot/tempVoice.js';
@@ -202,6 +204,8 @@ export function createBot(configStore, stateStore, redis = null) {
   client.stateStore = stateStore;
   client.configStore = configStore;
   client.redis = redis;
+  const birthdayStore = createBirthdayStore(redis);
+  client.birthdayStore = birthdayStore;
 
   const cleanupCallbacks = new Set();
   cleanupCallbacks.add(() => commandCooldowns.destroy?.());
@@ -410,6 +414,9 @@ export function createBot(configStore, stateStore, redis = null) {
       // Workers
       if (!isBotShuttingDown) {
         startReminderWorker(readyClient, configStore);
+        startBirthdayWorker(readyClient, configStore, birthdayStore);
+        readyClient.wakeBirthdayWorker = wakeBirthdayWorker;
+        cleanupCallbacks.add(() => stopBirthdayWorker());
         const esportsHandle = startEsportsWorker(readyClient, configStore, redis);
         if (esportsHandle) cleanupCallbacks.add(() => clearInterval(esportsHandle));
         const counterHandle = startCounterRefreshLoop(
@@ -459,6 +466,7 @@ export function createBot(configStore, stateStore, redis = null) {
   client.on(Events.ShardReady,        (id) => {
     markShardHealthy(id);
     clearAllCachedVoiceSessions();
+    wakeBirthdayWorker();
     restoreAllVoice247(client, {
       configStore,
       redis,
@@ -468,6 +476,7 @@ export function createBot(configStore, stateStore, redis = null) {
   client.on(Events.ShardResume,       (id, n) => {
     markShardHealthy(id);
     console.log(`[bot] Shard ${id} resumed (${n} events replayed). Reconciling guild cache...`);
+    wakeBirthdayWorker();
     restoreAllVoice247(client, {
       configStore,
       redis,
@@ -595,6 +604,9 @@ export function createBot(configStore, stateStore, redis = null) {
     }
 
     console.log(`[bot] Left or deleted guild: ${guild.name} (${guild.id})`);
+    birthdayStore.purgeGuildBirthdays(guild.id).catch((err) =>
+      console.error(`[birthday] Failed purging guild ${guild.id}:`, err?.message ?? err)
+    );
     if (redis) {
       await setGuildLifecycle(redis, guild.id, false, Date.now(), 'kicked');
       const keysToDelete = [
@@ -618,6 +630,12 @@ export function createBot(configStore, stateStore, redis = null) {
     }
     _updatePresence(client);
   });
+  client.on(Events.GuildMemberRemove, (member) => {
+    if (!member?.guild?.id || !member?.id) return;
+    birthdayStore.removeBirthday(member.guild.id, member.id).catch(() => null);
+    birthdayStore.removeActiveRole(member.guild.id, member.id).catch(() => null);
+  });
+
   client.on(Events.GuildUpdate, async (_old, newGuild) => {
     if (redis) await writeGuildCache(newGuild, redis).catch(err => console.error(`[bot] Error updating guild cache:`, err.message));
   });
@@ -892,7 +910,8 @@ export function createBot(configStore, stateStore, redis = null) {
       if (content.startsWith(prefix)) {
         const body = content.slice(prefix.length).trim();
         const [commandName, ...argParts] = body.split(/\s+/);
-        const cmdLower = commandName?.toLowerCase();
+        const rawCmdLower = commandName?.toLowerCase();
+        const cmdLower = (rawCmdLower === 'bday' || rawCmdLower === 'bd') ? 'birthday' : rawCmdLower;
         const command = config.commands.find(
           (item) => item.enabled && item.name === cmdLower && !isCommandDisabled(config, item.name, item.type)
         );

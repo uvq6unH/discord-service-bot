@@ -15,6 +15,7 @@ import {
   Music, 
   Mic,
   Bell, 
+  Cake,
   ChevronDown,
   Brain
 } from 'lucide-react';
@@ -34,6 +35,7 @@ const Icons = {
   Music,
   Mic,
   Bell,
+  Cake,
   ChevronDown,
   Brain
 };

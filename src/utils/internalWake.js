@@ -104,6 +104,7 @@ export function createBotHealthRequestHandler({ botClient, sharedRedis, isShutti
         return;
       }
       botClient?.wakeEventQueue?.();
+      botClient?.wakeBirthdayWorker?.();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
       return;

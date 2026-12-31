@@ -11,6 +11,13 @@ import { defaultConfig, COMMAND_TYPES, builtInTypesByName } from './configDefaul
 import { createMutexPool } from './asyncMutex.js';
 import { withRedisLock } from './distributedLock.js';
 import { parseRedisImageRef, formatRedisImageRef } from './reminderImageStore.js';
+import {
+  DEFAULT_BIRTHDAY_ANNOUNCE_HOUR,
+  DEFAULT_BIRTHDAY_TEMPLATE,
+  DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE,
+  DEFAULT_BIRTHDAY_TIMEZONE,
+  isValidTimezone,
+} from './birthdayStore.js';
 const snowflakePattern = /^\d{17,20}$/;
 export const CONFIG_INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -75,6 +82,28 @@ function normalizeQuizScoring(val) {
     guess7: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess7, d.guess7))),
     guess8: Math.max(0, Math.min(10000, parseIntOrDefault(val.guess8, d.guess8))),
     fail: Math.max(0, Math.min(10000, parseIntOrDefault(val.fail, d.fail)))
+  };
+}
+
+function normalizeBirthday(val, fallback = defaultConfig.birthday) {
+  const d = defaultConfig.birthday;
+  const base = fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : d;
+  const src = val && typeof val === 'object' && !Array.isArray(val) ? val : base;
+  const rawChannelId = Object.prototype.hasOwnProperty.call(src, 'channelId') ? src.channelId : base.channelId;
+  const rawRoleId = Object.prototype.hasOwnProperty.call(src, 'roleId') ? src.roleId : base.roleId;
+  const rawTz = String(src.timezone ?? base.timezone ?? DEFAULT_BIRTHDAY_TIMEZONE).trim();
+  const rawHour = src.announceHour !== undefined ? Number(src.announceHour) : Number(base.announceHour ?? DEFAULT_BIRTHDAY_ANNOUNCE_HOUR);
+  const cleanHour = Number.isInteger(rawHour) ? Math.max(0, Math.min(23, rawHour)) : DEFAULT_BIRTHDAY_ANNOUNCE_HOUR;
+  const msgWithAge = src.messageTemplate !== undefined ? String(src.messageTemplate).slice(0, 1000) : String(base.messageTemplate ?? DEFAULT_BIRTHDAY_TEMPLATE);
+  const msgNoAge = src.messageTemplateNoAge !== undefined ? String(src.messageTemplateNoAge).slice(0, 1000) : String(base.messageTemplateNoAge ?? DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE);
+  return {
+    enabled: pickBoolean(src, 'enabled', base),
+    channelId: normalizeSnowflakeId(rawChannelId ?? ''),
+    roleId: normalizeSnowflakeId(rawRoleId ?? ''),
+    timezone: isValidTimezone(rawTz) ? rawTz : DEFAULT_BIRTHDAY_TIMEZONE,
+    announceHour: cleanHour,
+    messageTemplate: msgWithAge || DEFAULT_BIRTHDAY_TEMPLATE,
+    messageTemplateNoAge: msgNoAge || DEFAULT_BIRTHDAY_TEMPLATE_NO_AGE,
   };
 }
 
@@ -516,6 +545,7 @@ const COMMAND_TO_MODULE = {
   setup: 'core',
   counters: 'core',
   remind: 'core',
+  birthday: 'core',
   esports: 'riot',
   
   // moderation
@@ -1181,6 +1211,7 @@ export class ConfigStore {
       autoReplies: normalizeAutoReplies(stored.autoReplies ?? defaultConfig.autoReplies),
       socialEmbedFix: normalizeSocialEmbedFix(stored.socialEmbedFix ?? defaultConfig.socialEmbedFix),
       reminders: normalizeReminders(stored.reminders ?? defaultConfig.reminders),
+      birthday: normalizeBirthday(stored.birthday ?? defaultConfig.birthday, defaultConfig.birthday),
       countersEnabled: pickBoolean(stored, 'countersEnabled', defaultConfig),
       counterCategoryId: normalizeSnowflakeId(stored.counterCategoryId ?? defaultConfig.counterCategoryId),
       counters: normalizeCounters(stored.counters),
@@ -1556,6 +1587,10 @@ export class ConfigStore {
           ...normalizeMusic(patch.music ?? current.music, current.music ?? defaultConfig.music),
           commands: musicCmds
         },
+        birthday: normalizeBirthday(
+          patch.birthday !== undefined ? { ...(current.birthday ?? {}), ...(patch.birthday ?? {}) } : current.birthday,
+          current.birthday ?? defaultConfig.birthday
+        ),
         moderation: (() => {
           const nextMod = normalizeModeration(patch.moderation ?? current.moderation);
           nextMod.enabled = resolveSyncedModerationFlag(

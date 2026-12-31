@@ -20,7 +20,8 @@ export const defaultConfig = {
       { enabled: true, type: 'voice', name: 'voice', description: 'Điều khiển phòng thoại tạm thời VoiceMaster', response: '' },
       { enabled: true, type: 'setup', name: 'setup', description: 'Khởi tạo hệ thống phòng thoại tự động VoiceMaster', response: '' },
       { enabled: true, type: 'counters', name: 'counters', description: 'Quản lý kênh đếm thống kê Server Counters', response: '' },
-      { enabled: true, type: 'remind', name: 'remind', description: 'Tạo, xem hoặc xóa lời nhắc nhở ngay trong Discord', response: '' }
+      { enabled: true, type: 'remind', name: 'remind', description: 'Tạo, xem hoặc xóa lời nhắc nhở ngay trong Discord', response: '' },
+      { enabled: true, type: 'birthday', name: 'birthday', description: 'Quản lý sinh nhật thành viên (set/remove/view/list/config)', response: '' }
     ]
   },
   moderationEnabled: true,
@@ -205,6 +206,15 @@ export const defaultConfig = {
   esportsLeagueRoles: {},
   remindersEnabled: false,
   reminders: [],
+  birthday: {
+    enabled: false,
+    channelId: '',
+    roleId: '',
+    timezone: 'Asia/Ho_Chi_Minh',
+    announceHour: 8,
+    messageTemplate: '🎂 Chúc mừng sinh nhật {user}! Chúc bạn bước sang tuổi {age} thật nhiều niềm vui và hạnh phúc tại {server}!',
+    messageTemplateNoAge: '🎂 Chúc mừng sinh nhật {user}! Chúc bạn một ngày sinh nhật thật nhiều niềm vui và hạnh phúc tại {server}!',
+  },
   countersEnabled: true,
   counterCategoryId: '',
   counters: [],
@@ -267,6 +277,7 @@ export const COMMAND_TYPES = new Set([
   'setup',
   'counters',
   'remind',
+  'birthday',
   'esports',
   // ── League of Legends ──────────────────────────────────────────────────────
   'lsd',

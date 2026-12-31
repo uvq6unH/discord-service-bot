@@ -309,6 +309,50 @@ export function registerConfigRoutes(app, deps) {
       }
     }
 
+    if (body.birthday !== undefined) {
+      const bday = body.birthday;
+      if (!bday || typeof bday !== 'object' || Array.isArray(bday)) {
+        errors.push('birthday phải là object hợp lệ.');
+      } else {
+        if (bday.enabled !== undefined && typeof bday.enabled !== 'boolean') {
+          errors.push('birthday.enabled phải là boolean.');
+        }
+        if (bday.channelId !== undefined) {
+          const chId = String(bday.channelId ?? '').trim();
+          if (chId && !snowflakePattern.test(chId)) {
+            errors.push('birthday.channelId phải là Discord snowflake hợp lệ hoặc chuỗi rỗng.');
+          }
+        }
+        if (bday.roleId !== undefined) {
+          const rId = String(bday.roleId ?? '').trim();
+          if (rId && !snowflakePattern.test(rId)) {
+            errors.push('birthday.roleId phải là Discord snowflake hợp lệ hoặc chuỗi rỗng.');
+          }
+        }
+        if (bday.timezone !== undefined) {
+          const tz = String(bday.timezone ?? '').trim();
+          try {
+            if (!tz) throw new Error('empty');
+            new Intl.DateTimeFormat('en-US', { timeZone: tz });
+          } catch {
+            errors.push('birthday.timezone không phải múi giờ IANA hợp lệ.');
+          }
+        }
+        if (bday.announceHour !== undefined) {
+          const h = Number(bday.announceHour);
+          if (!Number.isInteger(h) || h < 0 || h > 23) {
+            errors.push('birthday.announceHour phải là số nguyên 0–23.');
+          }
+        }
+        if (bday.messageTemplate !== undefined && (typeof bday.messageTemplate !== 'string' || bday.messageTemplate.length > 1000)) {
+          errors.push('birthday.messageTemplate phải là chuỗi tối đa 1000 ký tự.');
+        }
+        if (bday.messageTemplateNoAge !== undefined && (typeof bday.messageTemplateNoAge !== 'string' || bday.messageTemplateNoAge.length > 1000)) {
+          errors.push('birthday.messageTemplateNoAge phải là chuỗi tối đa 1000 ký tự.');
+        }
+      }
+    }
+
     if (body.music !== undefined) {
       if (!body.music || typeof body.music !== 'object' || Array.isArray(body.music)) {
         errors.push('music phải là object hợp lệ.');
@@ -378,7 +422,24 @@ export function registerConfigRoutes(app, deps) {
     }
 
     // Privilege escalation guard: reject @everyone, managed, or dangerous-permission roles
+    if (body.birthday && typeof body.birthday === 'object' && !Array.isArray(body.birthday)) {
+      const reqBdayEnabled = body.birthday.enabled !== undefined
+        ? body.birthday.enabled
+        : Boolean(oldConfig?.birthday?.enabled);
+      const reqBdayChannelId = String(
+        Object.prototype.hasOwnProperty.call(body.birthday, 'channelId')
+          ? body.birthday.channelId ?? ''
+          : oldConfig?.birthday?.channelId ?? ''
+      ).trim();
+      if (reqBdayEnabled && !reqBdayChannelId) {
+        return res.status(400).json({ error: 'Cần chọn kênh thông báo hợp lệ khi bật Sinh Nhật.' });
+      }
+    }
+
     const referencedRoleIds = new Set();
+    if (typeof body.birthday?.roleId === 'string' && body.birthday.roleId.trim()) {
+      referencedRoleIds.add(body.birthday.roleId.trim());
+    }
     if (typeof body.autoRoleId === 'string' && body.autoRoleId.trim()) {
       referencedRoleIds.add(body.autoRoleId.trim());
     }
@@ -547,6 +608,14 @@ export function registerConfigRoutes(app, deps) {
       } catch (counterSyncErr) {
         console.warn('[server] Error syncing counter channels during config update:', counterSyncErr.message);
       }
+    }
+
+    if (redis && JSON.stringify(oldConfig?.birthday ?? null) !== JSON.stringify(config?.birthday ?? null)) {
+      await pushEventQueue(redis, {
+        type: 'sync_birthday',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
 
     const oldStay247Enabled = Boolean(oldConfig?.music?.stay247Enabled);

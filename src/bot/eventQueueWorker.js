@@ -227,6 +227,13 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
       });
       console.log(`[event-queue] Synced voice 24/7 for ${guildId}:`, res?.action || res?.reason || 'ok');
+    } else if (type === 'sync_birthday') {
+      if (guildId) {
+        configStore?.invalidate?.(guildId);
+      }
+      const { wakeBirthdayWorker } = await import('./birthdayWorker.js');
+      wakeBirthdayWorker();
+      console.log(`[event-queue] Triggered birthday sync${guildId ? ` for ${guildId}` : ''}`);
     } else if (type === 'purge_sessions') {
       await client.stateStore?.purgeStaleGameSessions?.().catch(() => null);
       console.log('[event-queue] Purged stale game sessions');
