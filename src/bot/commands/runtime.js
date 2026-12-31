@@ -9,7 +9,9 @@ export async function createCommandContext({ client, config, configStore, comman
   const user = isInteraction ? source.user : source.author;
   const permissions = isInteraction ? source.memberPermissions : source.member?.permissions;
 
+  let hasReplied = false;
   const reply = async (payload) => {
+    hasReplied = true;
     if (isInteraction) {
       if (source.deferred && !source.replied) {
         if (typeof payload === 'string') return source.editReply(payload);
@@ -57,6 +59,7 @@ export async function createCommandContext({ client, config, configStore, comman
   return {
     denied: false,
     client, config, configStore, command, source, args, isInteraction, guild, channel, user, permissions,
-    reply, context, actorMember
+    reply, context, actorMember,
+    get replied() { return hasReplied; }
   };
 }

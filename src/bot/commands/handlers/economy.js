@@ -11,6 +11,7 @@ import {
   CURRENCIES, GAME_CURRENCY, blackjackSessions, pokerSessions, createDeck, createShoe, createBlackjackPlayer,
   validateGameBet, parseBet, parseBetCommand, formatCurrency, currencyMeta, normalizeCurrency,
   isCurrencyToken, playCoinflip, playDice, playSlots, buildBlackjackPayload, buildPokerPayload,
+  buildCoinflipPayload, buildDicePayload, buildSlotsPayload,
   persistGameSession, scheduleSessionExpiry, expireSession, serializeSession
 } from '../../games.js';
 
@@ -152,7 +153,7 @@ export async function handleEconomy(ctx) {
       isInteraction,
       source
     });
-    if (!started) return;
+    if (!started) return true;
     const { balance, opId } = started;
     const deck = createShoe(6);
     const session = {
@@ -179,7 +180,7 @@ export async function handleEconomy(ctx) {
         } else {
           await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
         }
-        return;
+        return sent || true;
       }
       if (opId && typeof client.stateStore?.markGameTransactionMessageCreated === 'function') {
         await client.stateStore.markGameTransactionMessageCreated(guild.id, opId, message.id).catch(() => null);
@@ -201,7 +202,7 @@ export async function handleEconomy(ctx) {
       }
       throw err;
     }
-    return;
+    return message || true;
   }
 
   if (command.type === 'poker') {
@@ -219,7 +220,7 @@ export async function handleEconomy(ctx) {
       isInteraction,
       source
     });
-    if (!started) return;
+    if (!started) return true;
     const { opId } = started;
 
     const deck = createDeck();
@@ -246,7 +247,7 @@ export async function handleEconomy(ctx) {
         } else {
           await client.stateStore?.adjustBalance?.(guild.id, user.id, currency, bet).catch(() => null);
         }
-        return;
+        return sent || true;
       }
       if (opId && typeof client.stateStore?.markGameTransactionMessageCreated === 'function') {
         await client.stateStore.markGameTransactionMessageCreated(guild.id, opId, message.id).catch(() => null);
@@ -268,7 +269,7 @@ export async function handleEconomy(ctx) {
       }
       throw err;
     }
-    return;
+    return message || true;
   }
 
   if (command.type === 'coinflip') {
@@ -288,7 +289,7 @@ export async function handleEconomy(ctx) {
       reply,
       isInteraction
     });
-    if (!balance) return;
+    if (!balance) return true;
 
     const game = playCoinflip(sideArg);
     // tryDebitBalance already deducted bet; on win return 2x stake, on loss do nothing
@@ -296,19 +297,12 @@ export async function handleEconomy(ctx) {
     const nextBalance = delta > 0
       ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
       : balance;
-    return reply({
-      embeds: [
-        new EmbedBuilder()
-          .setTitle(game.outcome === 'win' ? 'Coinflip - won' : 'Coinflip - lost')
-          .setDescription([
-            `Bet: ${formatCurrency(config, currency, bet)}`,
-            `Pick: ${game.choice}`,
-            `Result: ${game.result}`,
-            `Balance: ${formatCurrency(config, currency, nextBalance[currency] ?? balance[currency])}`
-          ].join('\n'))
-          .setColor(game.outcome === 'win' ? 0x3ba55d : 0xed4245)
-      ]
-    });
+    return reply(buildCoinflipPayload(config, {
+      currency,
+      bet,
+      game,
+      balanceAfter: nextBalance[currency] ?? balance[currency]
+    }));
   }
 
   if (command.type === 'dice') {
@@ -325,7 +319,7 @@ export async function handleEconomy(ctx) {
       reply,
       isInteraction
     });
-    if (!balance) return;
+    if (!balance) return true;
 
     const target = isInteraction ? source.options.getString('prediction') : parts[1];
     const game = playDice(target);
@@ -334,20 +328,12 @@ export async function handleEconomy(ctx) {
     const nextBalance = delta > 0
       ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
       : balance;
-    return reply({
-      embeds: [
-        new EmbedBuilder()
-          .setTitle(game.outcome === 'win' ? 'Dice - won' : 'Dice - lost')
-          .setDescription([
-            `Bet: ${formatCurrency(config, currency, bet)}`,
-            `Pick: ${game.target}`,
-            `Roll: ${game.roll}`,
-            `Payout: ${game.outcome === 'win' ? `${game.multiplier}x` : '0x'}`,
-            `Balance: ${formatCurrency(config, currency, nextBalance[currency] ?? balance[currency])}`
-          ].join('\n'))
-          .setColor(game.outcome === 'win' ? 0x3ba55d : 0xed4245)
-      ]
-    });
+    return reply(buildDicePayload(config, {
+      currency,
+      bet,
+      game,
+      balanceAfter: nextBalance[currency] ?? balance[currency]
+    }));
   }
 
   if (command.type === 'slots') {
@@ -364,7 +350,7 @@ export async function handleEconomy(ctx) {
       reply,
       isInteraction
     });
-    if (!balance) return;
+    if (!balance) return true;
 
     const game = playSlots();
     // tryDebitBalance already deducted bet; on win return multiplier * stake, on loss do nothing
@@ -372,19 +358,12 @@ export async function handleEconomy(ctx) {
     const nextBalance = delta > 0
       ? await client.stateStore.adjustBalance(guild.id, user.id, currency, delta)
       : balance;
-    return reply({
-      embeds: [
-        new EmbedBuilder()
-          .setTitle(game.outcome === 'win' ? 'Slots - won' : 'Slots - lost')
-          .setDescription([
-            `Bet: ${formatCurrency(config, currency, bet)}`,
-            `Reels: ${game.reels.join(' | ')}`,
-            `Payout: ${game.multiplier}x`,
-            `Balance: ${formatCurrency(config, currency, nextBalance[currency] ?? balance[currency])}`
-          ].join('\n'))
-          .setColor(game.outcome === 'win' ? 0x3ba55d : 0xed4245)
-      ]
-    });
+    return reply(buildSlotsPayload(config, {
+      currency,
+      bet,
+      game,
+      balanceAfter: nextBalance[currency] ?? balance[currency]
+    }));
   }
 
   if (command.type === 'pay') {

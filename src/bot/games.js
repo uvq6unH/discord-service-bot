@@ -312,10 +312,6 @@ export function refreshSessionExpiry(client, type, map, id) {
   session.timeout = scheduleSessionExpiry(client, type, map, id, session);
 }
 
-function visibleDealerHand(session, reveal = false) {
-  return reveal ? formatHand(session.dealer) : `${session.dealer[0].rank}${session.dealer[0].suit} ??`;
-}
-
 export function isPair(hand) {
   return hand.length === 2 && hand[0].rank === hand[1].rank;
 }
@@ -413,27 +409,74 @@ function shouldDealerHit(session) {
   return dealerValue < 17;
 }
 
+const SUIT_EMOJI = { '♠': '♠️', '♥': '♥️', '♦': '♦️', '♣': '♣️' };
+const SLOT_EMOJI = { '7': '7️⃣', BAR: '🎰', Cherry: '🍒', Bell: '🔔', Gem: '💎' };
+const DICE_FACE = { 1: '⚀', 2: '⚁', 3: '⚂', 4: '⚃', 5: '⚄', 6: '⚅' };
+const SLOT_NUMBERS = ['①', '②', '③', '④', '⑤'];
+
+const BLACKJACK_OUTCOME_LABELS = {
+  blackjack: '🌟 Blackjack (2.5x)',
+  win: '✅ Thắng (2x)',
+  push: '🤝 Hòa (hoàn cược)',
+  bust: '💥 Quắc (>21)',
+  lose: '❌ Thua',
+  surrender: '🏳️ Đầu hàng (50%)',
+  canceled: '🚫 Đã hủy'
+};
+
+const POKER_HAND_LABELS = {
+  'Royal flush': '👑 Thùng Phá Sảnh Hoàng Gia (Royal Flush)',
+  'Straight flush': '💎 Thùng Phá Sảnh (Straight Flush)',
+  'Four of a kind': '🔥 Tứ Quý (Four of a Kind)',
+  'Full house': '🏠 Cù Lũ (Full House)',
+  Flush: '♠️ Thùng (Flush)',
+  Straight: '📈 Sảnh (Straight)',
+  'Three of a kind': '🎯 Sám Cô (Three of a Kind)',
+  'Two pair': '✌️ Hai Đôi (Two Pair)',
+  'Jacks or better': '🃏 Đôi J Trở Lên (Jacks+)',
+  'No win': '❌ Không trúng bài'
+};
+
+const COIN_SIDE_LABELS = {
+  heads: '👑 Mặt Sấp (Heads)',
+  tails: '🦅 Mặt Ngửa (Tails)'
+};
+
+function formatCardBadge(card) {
+  return `${SUIT_EMOJI[card.suit] ?? card.suit}\`${card.rank}\``;
+}
+
+function formatHandVisual(hand) {
+  return hand.map(formatCardBadge).join('  ');
+}
+
+function visibleDealerHandVisual(session, reveal = false) {
+  return reveal ? formatHandVisual(session.dealer) : `${formatCardBadge(session.dealer[0])}  🎴\`?\``;
+}
+
 export function buildBlackjackPayload(config, session) {
   const finished = session.status !== 'active';
   const activePlayer = activeBlackjackPlayer(session);
-  const fields = [
-    `Currency: ${currencyMeta(config, session.currency).name}`,
-    `Table bet: ${formatCurrency(config, session.currency, session.bet)}`,
-    finished ? '' : `Turn: ${activePlayer ? `<@${activePlayer.userId}>` : 'dealer'}`,
-    `Dealer: ${visibleDealerHand(session, finished)} (${finished ? handValue(session.dealer) : '?'})`,
-    ...session.players.flatMap((player, playerIndex) =>
-      player.hands.map((handState, handIndex) => {
-        const marker = !finished && playerIndex === session.activePlayerIndex && handIndex === player.activeHandIndex ? '>' : '-';
-        const suffix = handState.outcome ? ` | ${handState.outcome}` : '';
-        return `${marker} <@${player.userId}> hand ${handIndex + 1}: ${formatHand(handState.cards)} (${handValue(handState.cards)}) | Bet ${handState.bet}${suffix}`;
-      })
-    )
-  ].filter(Boolean);
+  const meta = currencyMeta(config, session.currency);
 
-  if (finished) {
-    fields.push(`Payout: ${formatCurrency(config, session.currency, session.totalPayout ?? 0)}`);
-    fields.push(...session.players.map((player) => `<@${player.userId}> balance: ${formatCurrency(config, session.currency, player.finalBalance ?? 0)}`));
-  }
+  const playerLines = session.players.flatMap((player, playerIndex) =>
+    player.hands.map((handState, handIndex) => {
+      const isTurn = !finished && playerIndex === session.activePlayerIndex && handIndex === player.activeHandIndex;
+      const marker = isTurn ? '▶️' : '▫️';
+      const handLabel = player.hands.length > 1 ? ` • Tay #${handIndex + 1}` : '';
+      const outcomeLabel = handState.outcome ? ` — ${BLACKJACK_OUTCOME_LABELS[handState.outcome] ?? handState.outcome}` : '';
+      return `${marker} <@${player.userId}>${handLabel}: ${formatHandVisual(handState.cards)}  •  \`${handValue(handState.cards)} điểm\`  •  Cược \`${handState.bet.toLocaleString('vi-VN')}\`${outcomeLabel}`;
+    })
+  );
+
+  const totalBet = session.players.reduce(
+    (sum, p) => sum + p.hands.reduce((hs, h) => hs + (h.bet ?? 0), 0),
+    0
+  );
+  const totalPayout = session.totalPayout ?? 0;
+  const color = finished
+    ? (totalPayout > totalBet ? 0x22C55E : (totalPayout > 0 ? 0x3B82F6 : 0xEF4444))
+    : 0x10B981;
 
   const active = activeBlackjackHand(session);
   const canAct = !finished && active;
@@ -441,23 +484,59 @@ export function buildBlackjackPayload(config, session) {
   const canSplit = canAct && activePlayer.hands.length < 2 && isPair(active.cards) && activePlayer.balanceAfterReserved >= active.bet;
   const canSurrender = canAct && activePlayer.hands.length === 1 && active.cards.length === 2 && !active.didDouble;
   const tableFull = session.players.length >= MAX_BLACKJACK_PLAYERS;
+
   const embed = new EmbedBuilder()
-    .setTitle(finished ? 'Blackjack - finished' : 'Blackjack')
-    .setDescription(fields.join('\n'))
-    .setColor(finished ? 0x5865f2 : 0x3ba55d)
-    .setFooter({ text: `Max ${MAX_BLACKJACK_PLAYERS} players per table. Surrender returns 50% on initial 2 cards only.` });
+    .setTitle(finished ? '♠️ BLACKJACK • KẾT QUẢ VÁN ĐẤU' : `♠️ BLACKJACK • BÀN CƯỢC (${session.players.length}/${MAX_BLACKJACK_PLAYERS})`)
+    .setDescription(
+      finished
+        ? `> 🏁 **Ván đấu kết thúc!** Tổng trả thưởng: **${formatCurrency(config, session.currency, totalPayout)}**`
+        : `> 🎯 **Lượt hiện tại:** ${activePlayer ? `<@${activePlayer.userId}>` : 'Nhà cái'}`
+    )
+    .addFields(
+      {
+        name: '🎩 Nhà cái (Dealer)',
+        value: `${visibleDealerHandVisual(session, finished)}  •  Điểm: **\`${finished ? handValue(session.dealer) : '?'}\`**`,
+        inline: false
+      },
+      {
+        name: '👥 Người chơi',
+        value: playerLines.join('\n') || 'Chưa có người chơi.',
+        inline: false
+      },
+      {
+        name: '💰 Cược bàn',
+        value: formatCurrency(config, session.currency, session.bet),
+        inline: true
+      },
+      {
+        name: '🪙 Loại tiền',
+        value: `${meta.icon} ${meta.name}`.trim(),
+        inline: true
+      }
+    )
+    .setColor(color)
+    .setFooter({ text: `Tối đa ${MAX_BLACKJACK_PLAYERS} người/bàn • Nhà cái dừng ở 17+ • Đầu hàng (50%) chỉ áp dụng với 2 lá đầu.` })
+    .setTimestamp();
+
+  if (finished) {
+    embed.addFields({
+      name: '💳 Số dư sau ván',
+      value: session.players.map((p) => `<@${p.userId}>: **${formatCurrency(config, session.currency, p.finalBalance ?? 0)}**`).join('\n'),
+      inline: false
+    });
+  }
 
   const components = canAct
     ? [
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('bj:join').setLabel('Join').setStyle(ButtonStyle.Success).setDisabled(tableFull),
-        new ButtonBuilder().setCustomId('bj:hit').setLabel('Hit').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('bj:stand').setLabel('Theo / Stand').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('bj:double').setLabel('x2').setStyle(ButtonStyle.Success).setDisabled(!canDouble),
-        new ButtonBuilder().setCustomId('bj:split').setLabel('Split').setStyle(ButtonStyle.Success).setDisabled(!canSplit)
+        new ButtonBuilder().setCustomId('bj:join').setLabel('➕ Vào bàn').setStyle(ButtonStyle.Success).setDisabled(tableFull),
+        new ButtonBuilder().setCustomId('bj:hit').setLabel('🃏 Rút bài').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('bj:stand').setLabel('✋ Dừng').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('bj:double').setLabel('⚡ Gấp đôi (x2)').setStyle(ButtonStyle.Success).setDisabled(!canDouble),
+        new ButtonBuilder().setCustomId('bj:split').setLabel('✂️ Tách bài').setStyle(ButtonStyle.Success).setDisabled(!canSplit)
       ),
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('bj:surrender').setLabel('Surrender (50%)').setStyle(ButtonStyle.Danger).setDisabled(!canSurrender)
+        new ButtonBuilder().setCustomId('bj:surrender').setLabel('🏳️ Đầu hàng (50%)').setStyle(ButtonStyle.Danger).setDisabled(!canSurrender)
       )
     ]
     : [];
@@ -571,19 +650,55 @@ function evaluateVideoPoker(hand) {
 
 export function buildPokerPayload(config, session) {
   const finished = session.status !== 'active';
-  const heldText = session.held.size ? [...session.held].map((index) => index + 1).join(', ') : 'none';
+  const heldText = session.held.size
+    ? [...session.held].sort((a, b) => a - b).map((index) => `#${index + 1}`).join(', ')
+    : 'Chưa giữ lá nào';
   const result = finished ? evaluateVideoPoker(session.hand) : null;
+  const payout = finished ? (session.payout ?? (session.bet * result.multiplier)) : 0;
+  const isWin = finished && result.multiplier > 0;
+  const isJackpot = finished && result.multiplier >= 25;
+
+  const title = !finished
+    ? '🃏 VIDEO POKER • ĐANG CHƠI'
+    : (isJackpot ? '👑 VIDEO POKER • JACKPOT!' : (isWin ? '🏆 VIDEO POKER • THẮNG CƯỢC!' : '🃏 VIDEO POKER • KẾT THÚC'));
+  const color = !finished
+    ? 0xF59E0B
+    : (isJackpot ? 0xFACC15 : (isWin ? 0x22C55E : 0xEF4444));
+
+  const cardStrip = session.hand
+    .map((card, i) => `${SLOT_NUMBERS[i] ?? `#${i + 1}`} ${formatCardBadge(card)}${session.held.has(i) ? '🔒' : ''}`)
+    .join('   ');
+  const statusLine = finished
+    ? `> **${POKER_HAND_LABELS[result.name] ?? result.name}**  •  Hệ số **\`${result.multiplier}x\`**`
+    : '> Chọn các lá muốn **Giữ (🔒)** bên dưới rồi bấm **Rút bài (Draw)**.';
+
   const embed = new EmbedBuilder()
-    .setTitle(finished ? 'Video Poker - finished' : 'Video Poker - Jacks or Better')
-    .setDescription([
-      `Bet: ${formatCurrency(config, session.currency, session.bet)}`,
-      `Hand: ${session.hand.map((card, index) => `${index + 1}:${card.rank}${card.suit}${session.held.has(index) ? '*' : ''}`).join(' ')}`,
-      `Held: ${heldText}`,
-      finished ? `Result: ${result.name} (${result.multiplier}x)` : 'Select cards to hold, then Draw.',
-      finished ? `Balance: ${formatCurrency(config, session.currency, session.finalBalance ?? 0)}` : ''
-    ].filter(Boolean).join('\n'))
-    .setColor(finished ? 0x5865f2 : 0xd8b428)
-    .setFooter({ text: 'Pay table: Jacks+ 1x, two pair 2x, trips 3x, straight 4x, flush 6x, full house 9x, quads 25x.' });
+    .setTitle(title)
+    .setDescription(`${cardStrip}\n\n${statusLine}`)
+    .addFields(
+      { name: '💰 Tiền cược', value: formatCurrency(config, session.currency, session.bet), inline: true },
+      { name: '🔒 Đã giữ', value: heldText, inline: true }
+    )
+    .setColor(color)
+    .setFooter({ text: 'Bảng thưởng: J+ 1x • 2 Đôi 2x • Sám 3x • Sảnh 4x • Thùng 6x • Cù Lũ 9x • Tứ Quý 25x • TPS 50x • Royal 250x' })
+    .setTimestamp();
+
+  if (finished) {
+    embed.addFields(
+      {
+        name: isWin ? '🎁 Tiền thưởng' : '📉 Kết quả',
+        value: isWin
+          ? `**+${formatCurrency(config, session.currency, payout)}**`
+          : `-${formatCurrency(config, session.currency, session.bet)}`,
+        inline: true
+      },
+      {
+        name: '💳 Số dư mới',
+        value: formatCurrency(config, session.currency, session.finalBalance ?? 0),
+        inline: true
+      }
+    );
+  }
 
   const components = finished
     ? []
@@ -592,16 +707,101 @@ export function buildPokerPayload(config, session) {
         ...session.hand.map((card, index) =>
           new ButtonBuilder()
             .setCustomId(`vp:hold:${session.userId}:${index}`)
-            .setLabel(`${index + 1}${session.held.has(index) ? ' held' : ''}`)
+            .setLabel(session.held.has(index) ? `🔒 ${card.rank}${card.suit}` : `${index + 1} • ${card.rank}${card.suit}`)
             .setStyle(session.held.has(index) ? ButtonStyle.Success : ButtonStyle.Secondary)
         )
       ),
       new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`vp:draw:${session.userId}`).setLabel('Draw').setStyle(ButtonStyle.Primary)
+        new ButtonBuilder().setCustomId(`vp:draw:${session.userId}`).setLabel('🎴 Rút bài (Draw)').setStyle(ButtonStyle.Primary)
       )
     ];
 
   return { embeds: [embed], components };
+}
+
+export function buildCoinflipPayload(config, { currency, bet, game, balanceAfter }) {
+  const isWin = game.outcome === 'win';
+  const payout = isWin ? bet * 2 : 0;
+  const pickLabel = COIN_SIDE_LABELS[game.choice] ?? game.choice;
+  const resultLabel = COIN_SIDE_LABELS[game.result] ?? game.result;
+
+  const embed = new EmbedBuilder()
+    .setTitle(isWin ? '🪙 TUNG ĐỒNG XU • THẮNG CƯỢC!' : '🪙 TUNG ĐỒNG XU • THUA CƯỢC')
+    .setDescription(
+      `## ${resultLabel}\n` +
+      (isWin
+        ? `> 🎉 Bạn đã đoán đúng và nhận **+${formatCurrency(config, currency, payout)}**!`
+        : `> 💸 Rất tiếc, bạn đã mất **${formatCurrency(config, currency, bet)}**.`)
+    )
+    .addFields(
+      { name: '🎯 Bạn chọn', value: pickLabel, inline: true },
+      { name: '💰 Tiền cược', value: formatCurrency(config, currency, bet), inline: true },
+      { name: '💳 Số dư mới', value: formatCurrency(config, currency, balanceAfter), inline: true }
+    )
+    .setColor(isWin ? 0x22C55E : 0xEF4444)
+    .setTimestamp();
+
+  return { embeds: [embed] };
+}
+
+export function buildDicePayload(config, { currency, bet, game, balanceAfter }) {
+  const isWin = game.outcome === 'win';
+  const isExact = isWin && game.multiplier >= 6;
+  const payout = isWin ? bet * game.multiplier : 0;
+  const face = DICE_FACE[game.roll] ?? '🎲';
+  const tags = `${game.roll >= 4 ? 'Tài' : 'Xỉu'} / ${game.roll % 2 === 0 ? 'Chẵn' : 'Lẻ'}`;
+
+  const embed = new EmbedBuilder()
+    .setTitle(isExact ? '👑 XÚC XẮC • TRÚNG ĐÚNG SỐ (6x)!' : (isWin ? '🎲 XÚC XẮC • THẮNG CƯỢC!' : '🎲 XÚC XẮC • THUA CƯỢC'))
+    .setDescription(
+      `## ${face} Ra số **${game.roll}** • ${tags}\n` +
+      (isWin
+        ? `> 🎉 Chúc mừng! Bạn nhận thưởng **+${formatCurrency(config, currency, payout)}** (\`${game.multiplier}x\`).`
+        : `> 💸 Không trúng rồi! Bạn mất **${formatCurrency(config, currency, bet)}**.`)
+    )
+    .addFields(
+      { name: '🎯 Dự đoán', value: String(game.target), inline: true },
+      { name: '💰 Tiền cược', value: formatCurrency(config, currency, bet), inline: true },
+      { name: '🏆 Hệ số', value: isWin ? `\`${game.multiplier}x\`` : '`0x`', inline: true },
+      { name: '💳 Số dư mới', value: formatCurrency(config, currency, balanceAfter), inline: true }
+    )
+    .setColor(isWin ? (isExact ? 0xFACC15 : 0x22C55E) : 0xEF4444)
+    .setFooter({ text: 'Tài/Xỉu/Chẵn/Lẻ: 2x • Đoán đúng số (1–6): 6x' })
+    .setTimestamp();
+
+  return { embeds: [embed] };
+}
+
+export function buildSlotsPayload(config, { currency, bet, game, balanceAfter }) {
+  const [e1, e2, e3] = game.reels.map((sym) => SLOT_EMOJI[sym] ?? sym);
+  const isWin = game.multiplier > 0;
+  const isJackpot = game.multiplier >= 20;
+  const payout = isWin ? Math.floor(bet * game.multiplier) : 0;
+
+  const title = isJackpot
+    ? '👑 SLOTS • JACKPOT 7-7-7 (20x)!!'
+    : (game.multiplier >= 8
+      ? '🏆 SLOTS • NỔ HŨ BA GIỐNG (8x)!'
+      : (isWin ? '✨ SLOTS • TRÚNG ĐÔI (1.5x)!' : '🎰 SLOTS • CHƯA TRÚNG THƯỞNG'));
+
+  const embed = new EmbedBuilder()
+    .setTitle(title)
+    .setDescription(
+      `## ▸ ${e1}  ┃  ${e2}  ┃  ${e3} ◂\n` +
+      (isWin
+        ? `> 🎉 Trúng thưởng **+${formatCurrency(config, currency, payout)}** (\`${game.multiplier}x\`)!`
+        : `> 💸 Chúc bạn may mắn lần sau! (-${formatCurrency(config, currency, bet)})`)
+    )
+    .addFields(
+      { name: '💰 Tiền cược', value: formatCurrency(config, currency, bet), inline: true },
+      { name: '🏆 Trả thưởng', value: `\`${game.multiplier}x\``, inline: true },
+      { name: '💳 Số dư mới', value: formatCurrency(config, currency, balanceAfter), inline: true }
+    )
+    .setColor(isJackpot ? 0xFACC15 : (isWin ? 0x22C55E : 0xEF4444))
+    .setFooter({ text: 'Bảng thưởng: 2 giống 1.5x • 3 giống 8x • 3 số 7️⃣ (Jackpot) 20x' })
+    .setTimestamp();
+
+  return { embeds: [embed] };
 }
 
 export async function finishPokerSession(client, session, config, canceled = false) {

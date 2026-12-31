@@ -61,7 +61,7 @@ export async function runBuiltInCommand(params) {
 
   for (const handler of HANDLERS) {
     const result = await handler(ctx);
-    if (result !== undefined) return result;
+    if (result !== undefined || ctx.replied) return result;
   }
 
   const responseText = renderCommandResponse(ctx.command.response, {

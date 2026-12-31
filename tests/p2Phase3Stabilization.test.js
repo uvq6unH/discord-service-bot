@@ -491,8 +491,11 @@ describe('Phase 3 Stabilization (P1-9 .. P1-13 & P2-2 .. P2-4)', () => {
         source: {},
         reply: (p) => replies.push(p)
       });
-      const desc = replies[0].embeds[0].data.description;
-      expect(desc).toContain('Payout:');
+      const embedData = replies[0].embeds[0].data;
+      const desc = embedData.description;
+      const payoutField = embedData.fields?.find((f) => f.name.includes('Hệ số'));
+      expect(payoutField).toBeTruthy();
+      expect(payoutField.value).toMatch(/`(?:0|2|6)x`/);
       expect(desc).not.toContain('5x (trúng 1 số');
 
       const starter = getDefaultDuolingoQuestions('ru', 'basic');
