@@ -115,6 +115,8 @@ export const defaultConfig = {
   },
   music: {
     defaultVolume: 70,
+    stay247Enabled: false,
+    stay247ChannelId: '',
     commands: [
       { enabled: true, type: 'musicplay', name: 'play', description: 'Phát nhạc từ link hoặc tên bài hát' },
       { enabled: true, type: 'musicskip', name: 'skip', description: 'Bỏ qua bài nhạc đang phát hiện tại' },
@@ -126,7 +128,8 @@ export const defaultConfig = {
       { enabled: true, type: 'musicnp', name: 'np', description: 'Xem thông tin chi tiết bài hát đang phát' },
       { enabled: true, type: 'musicvolume', name: 'volume', description: 'Thay đổi âm lượng phát nhạc (0-200)' },
       { enabled: true, type: 'musicremove', name: 'remove', description: 'Xóa bài hát khỏi hàng chờ bằng số thứ tự (ví dụ: remove 3)' },
-      { enabled: true, type: 'musicautoplay', name: 'autoplay', description: 'Bật/tắt tự động phát nhạc liên quan (Radio Mode)' }
+      { enabled: true, type: 'musicautoplay', name: 'autoplay', description: 'Bật/tắt tự động phát nhạc liên quan (Radio Mode)' },
+      { enabled: true, type: 'music247', name: '247', description: 'Bật/tắt treo bot 24/7 trong Voice Channel (start/stop/status)' }
     ]
   },
   economy: {
@@ -293,7 +296,8 @@ export const COMMAND_TYPES = new Set([
   'musicnp',
   'musicvolume',
   'musicremove',
-  'musicautoplay'
+  'musicautoplay',
+  'music247'
 ]);
 const allDefaultCommands = [
   ...(defaultConfig.core?.commands || []),

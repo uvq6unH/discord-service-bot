@@ -11,6 +11,7 @@ export const MUSIC_SLASH_TYPES = new Set([
   'musicpause',
   'musicresume',
   'musicvolume',
+  'music247',
 ]);
 
 export function buildSlashCommands(config) {
@@ -324,6 +325,35 @@ function buildSlashOptions(command) {
         maxValue: 200,
         required: true
       }
+    ];
+  }
+
+  if (command.type === 'music247') {
+    return [
+      {
+        name: 'start',
+        description: 'Bật treo bot 24/7 trong Voice Channel',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          {
+            name: 'channel',
+            description: 'Kênh Voice muốn treo (bỏ trống = kênh bạn đang ngồi)',
+            type: ApplicationCommandOptionType.Channel,
+            channelTypes: [ChannelType.GuildVoice],
+            required: false,
+          },
+        ],
+      },
+      {
+        name: 'stop',
+        description: 'Tắt chế độ treo 24/7 và rời Voice Channel',
+        type: ApplicationCommandOptionType.Subcommand,
+      },
+      {
+        name: 'status',
+        description: 'Xem trạng thái treo Voice 24/7 hiện tại',
+        type: ApplicationCommandOptionType.Subcommand,
+      },
     ];
   }
 

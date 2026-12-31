@@ -78,11 +78,27 @@ function normalizeQuizScoring(val) {
   };
 }
 
-function normalizeMusic(val) {
+function normalizeMusic(val, fallback = defaultConfig.music) {
   const d = defaultConfig.music;
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return d;
+  const base = fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : d;
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    const rawStayId = String(base.stay247ChannelId ?? '').trim();
+    return {
+      defaultVolume: Math.max(0, Math.min(100, parseIntOrDefault(base.defaultVolume, d.defaultVolume))),
+      stay247Enabled: Boolean(base.stay247Enabled),
+      stay247ChannelId: snowflakePattern.test(rawStayId) ? rawStayId : '',
+    };
+  }
+  const hasStayChannel = Object.prototype.hasOwnProperty.call(val, 'stay247ChannelId');
+  const rawChannelId = String(hasStayChannel ? val.stay247ChannelId ?? '' : base.stay247ChannelId ?? '').trim();
+  const normalizedChannelId = rawChannelId === '' ? '' : (snowflakePattern.test(rawChannelId) ? rawChannelId : '');
+  const stay247Enabled = Object.prototype.hasOwnProperty.call(val, 'stay247Enabled')
+    ? Boolean(val.stay247Enabled)
+    : Boolean(base.stay247Enabled);
   return {
-    defaultVolume: Math.max(0, Math.min(100, parseIntOrDefault(val.defaultVolume, d.defaultVolume)))
+    defaultVolume: Math.max(0, Math.min(100, parseIntOrDefault(val.defaultVolume, base.defaultVolume ?? d.defaultVolume))),
+    stay247Enabled: stay247Enabled && Boolean(normalizedChannelId),
+    stay247ChannelId: normalizedChannelId,
   };
 }
 
@@ -560,7 +576,8 @@ const COMMAND_TO_MODULE = {
   musicnp: 'music',
   musicvolume: 'music',
   musicremove: 'music',
-  musicautoplay: 'music'
+  musicautoplay: 'music',
+  music247: 'music'
 };
 
 function getModuleCommands(stored, moduleName, defaultModuleCommands) {
@@ -1144,7 +1161,7 @@ export class ConfigStore {
         commands: riotCmds
       },
       music: {
-        ...normalizeMusic(stored.music ?? defaultConfig.music),
+        ...normalizeMusic(stored.music ?? defaultConfig.music, defaultConfig.music),
         commands: musicCmds
       },
       commands: [
@@ -1536,7 +1553,7 @@ export class ConfigStore {
         lolEnabled: pickBoolean(patch, 'lolEnabled', current),
         tftEnabled: pickBoolean(patch, 'tftEnabled', current),
         music: {
-          ...normalizeMusic(patch.music ?? current.music),
+          ...normalizeMusic(patch.music ?? current.music, current.music ?? defaultConfig.music),
           commands: musicCmds
         },
         moderation: (() => {

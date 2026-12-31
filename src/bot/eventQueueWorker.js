@@ -217,6 +217,16 @@ export function startEventQueueWorker(client, configStore, redis, deps = {}) {
         await writeGuildCache?.(guild, redis).catch(() => null);
         console.log(`[event-queue] Refreshed guild cache for ${guildId}`);
       }
+    } else if (type === 'sync_voice_247') {
+      if (!guildId) return;
+      const { syncGuildVoice247 } = await import('./music/voice247.js');
+      const { getLavalinkManager } = await import('./music/lavalink.js');
+      const res = await syncGuildVoice247(client, guildId, {
+        configStore,
+        redis,
+        getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+      });
+      console.log(`[event-queue] Synced voice 24/7 for ${guildId}:`, res?.action || res?.reason || 'ok');
     } else if (type === 'purge_sessions') {
       await client.stateStore?.purgeStaleGameSessions?.().catch(() => null);
       console.log('[event-queue] Purged stale game sessions');

@@ -16,6 +16,18 @@ const _userCreateCooldown = new Map(); // `${guildId}:${userId}` -> timestamp
 const _deletingChannels = new Set(); // channelId
 const TEMP_VC_CREATE_COOLDOWN_MS = 3_000;
 
+export async function isTempVoiceChannel(guildId, channelId, redis = null) {
+  if (!channelId) return false;
+  if (_tempChannels.has(channelId)) return true;
+  if (redis && guildId && typeof redis.hexists === 'function') {
+    try {
+      const inRedis = await redis.hexists(`guild:${guildId}:temp_vcs`, channelId);
+      if (inRedis === 1) return true;
+    } catch {}
+  }
+  return false;
+}
+
 export async function cleanupDeletedTempChannel(guildId, channelId, redis = null) {
   if (!channelId) return;
   _tempChannels.delete(channelId);
@@ -246,20 +258,37 @@ export async function handleVoiceStateUpdate(oldState, newState, configStore, re
   // ── 2. User left a channel — delete if temp channel is now empty ─────────
   const prevChannel = oldState.channel;
   if (prevChannel && prevChannel.id !== masterChannelId) {
-    let isTempVc = _tempChannels.has(prevChannel.id);
-    if (!isTempVc && redis) {
-      try {
-        const inRedis = await redis.hexists(`guild:${guild.id}:temp_vcs`, prevChannel.id);
-        if (inRedis === 1) isTempVc = true;
-      } catch {}
-    }
+    const isTempVc = await isTempVoiceChannel(guild.id, prevChannel.id, redis);
+    const selfId = prevChannel.client?.user?.id ?? newState?.client?.user?.id ?? oldState?.client?.user?.id ?? null;
+    const remainingMembers = selfId && typeof prevChannel.members?.filter === 'function'
+      ? prevChannel.members.filter((m) => m.id !== selfId).size
+      : prevChannel.members.size;
 
-    if (isTempVc && prevChannel.members.size === 0 && !_deletingChannels.has(prevChannel.id)) {
+    if (isTempVc && remainingMembers === 0 && !_deletingChannels.has(prevChannel.id)) {
       _deletingChannels.add(prevChannel.id);
+      const botInsideDeletedTemp = Boolean(selfId && prevChannel.members?.has?.(selfId));
       try {
+        if (botInsideDeletedTemp) {
+          const { expectVoiceTransition } = await import('./music/voice247.js');
+          expectVoiceTransition(guild.id, {
+            expectedFrom: prevChannel.id,
+            expectedTo: null,
+            reason: 'tempvc_deleted',
+          });
+        }
         await cleanupDeletedTempChannel(guild.id, prevChannel.id, redis);
         await prevChannel.delete('Temp voice channel is empty');
         console.log(`[tempVoice] Deleted empty temp channel (${prevChannel.id})`);
+        if (botInsideDeletedTemp) {
+          const { returnToVoice247AfterPlayerEnd } = await import('./music/voice247.js');
+          const { getLavalinkManager } = await import('./music/lavalink.js');
+          await returnToVoice247AfterPlayerEnd(prevChannel.client, guild.id, {
+            configStore,
+            redis,
+            reason: 'tempvc_deleted_return',
+            getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+          }).catch(() => null);
+        }
       } catch (err) {
         console.error('[tempVoice] Error deleting temp channel:', err.message);
       } finally {

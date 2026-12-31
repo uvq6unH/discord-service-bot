@@ -22,6 +22,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { LavalinkManager } from 'lavalink-client';
+import { destroyPlayerPreserving247 } from './voice247.js';
 
 export const PUBLIC_LAVALINK_DIRECTORY_URLS = [
   'https://lavalink-list.ajieblogs.eu.org/All',
@@ -41,6 +42,7 @@ const TWO_LEVEL_PUBLIC_SUFFIXES = new Set(['co', 'com', 'net', 'org', 'my', 'eu'
 
 /** @type {LavalinkManager | null} */
 let _manager = null;
+let _lavalinkClient = null;
 let _maintenanceTimer = null;
 let _recoveryTimer = null;
 let _discoveryInFlight = null;
@@ -582,7 +584,7 @@ export async function migratePlayersFromNode(deadNodeId) {
     }
     const ch = player.get?.('textChannel');
     ch?.send?.('⚠️ Máy chủ nhạc hiện tại mất kết nối và không có node dự phòng — vui lòng dùng `/play` để phát lại.').catch?.(() => null);
-    await player.destroy?.().catch?.(() => null);
+    await destroyPlayerPreserving247(_lavalinkClient, player, { reason: 'node_lost' }).catch?.(() => player.destroy?.().catch?.(() => null));
     destroyed += 1;
   }
   return { migrated, destroyed };
@@ -841,6 +843,7 @@ export async function ensureLavalinkNodes({
  */
 export async function initLavalink(client) {
   if (_manager) return _manager;
+  _lavalinkClient = client;
 
   const initialNodes = buildInitialNodeConfigs();
   const mode = resolveLavalinkMode();
@@ -957,8 +960,9 @@ export async function initLavalink(client) {
       }
       if (typeof player.stopPlaying === 'function') {
         player.stopPlaying(true, false).catch?.(() => null);
+        destroyPlayerPreserving247(_lavalinkClient, player, { reason: 'track_errors' }).catch?.(() => null);
       } else {
-        player.destroy?.().catch?.(() => null);
+        destroyPlayerPreserving247(_lavalinkClient, player, { reason: 'track_errors' }).catch?.(() => player.destroy?.().catch?.(() => null));
       }
       return;
     }
@@ -1015,6 +1019,12 @@ export async function initLavalink(client) {
     }
     const ch = player.get('textChannel');
     ch?.send('📭 Hàng nhạc đã hết.').catch(() => null);
+    if (_lavalinkClient?.configStore) {
+      const cfg = await _lavalinkClient.configStore.getGuildConfig(player.guildId, { fresh: true }).catch(() => null);
+      if (cfg?.music?.stay247Enabled && cfg?.music?.stay247ChannelId) {
+        await destroyPlayerPreserving247(_lavalinkClient, player, { reason: 'queue_end' }).catch(() => null);
+      }
+    }
   });
 
   _manager.on('playerCreate', (player) => {
@@ -1098,6 +1108,7 @@ export function stopLavalinkAutoDiscovery() {
 export function _resetLavalinkForTest() {
   stopLavalinkAutoDiscovery();
   _manager = null;
+  _lavalinkClient = null;
   _discoveryInFlight = null;
   _lastDiscoveryAt = 0;
   _consecutiveDiscoveryFailures = 0;

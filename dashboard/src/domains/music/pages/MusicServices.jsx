@@ -28,9 +28,34 @@ export default function MusicServicesPage() {
   }
 
   const roles = guildData?.roles ?? [];
+  const channels = guildData?.channels ?? [];
+  const voiceChannels = channels.filter(c => Number(c.type) === 2 && c.id !== config.tempVcMasterChannelId);
   const isMusicEnabled = config.musicEnabled ?? false;
   const music = config.music ?? {};
   const volume = music.defaultVolume ?? 70;
+  const stay247Enabled = Boolean(music.stay247Enabled);
+  const stay247ChannelId = String(music.stay247ChannelId ?? '').trim();
+
+  const handleStay247Toggle = (checked) => {
+    if (checked && !stay247ChannelId) {
+      const firstVoice = voiceChannels[0]?.id ?? '';
+      if (!firstVoice) return;
+      updateConfig({ music: { ...music, stay247Enabled: true, stay247ChannelId: firstVoice } });
+      return;
+    }
+    updateConfig({ music: { ...music, stay247Enabled: checked } });
+  };
+
+  const handleStay247ChannelChange = (channelId) => {
+    const trimmed = String(channelId ?? '').trim();
+    updateConfig({
+      music: {
+        ...music,
+        stay247ChannelId: trimmed,
+        stay247Enabled: trimmed ? stay247Enabled : false,
+      },
+    });
+  };
 
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
 
@@ -144,6 +169,55 @@ export default function MusicServicesPage() {
                   </span>
                 ))}
               </div>
+            </div>
+          </Panel>
+        </div>
+
+        {/* 24/7 Voice Presence Panel */}
+        <div className="col-span-12" style={{ marginTop: 'var(--space-5)' }}>
+          <Panel title={t("24/7 VOICE PRESENCE")} accent>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
+              <div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-1)', fontWeight: 600 }}>
+                  {t("KEEP BOT IN VOICE CHANNEL 24/7")}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-3)', marginTop: 'var(--space-1)' }}>
+                  {t("Uses lightweight Gateway OP 4 when idle and connects Lavalink only during playback. TempVC channels are excluded.")}
+                </div>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  className="toggle-switch__input"
+                  checked={stay247Enabled}
+                  disabled={!voiceChannels.length && !stay247Enabled}
+                  onChange={e => handleStay247Toggle(e.target.checked)}
+                />
+                <div className="toggle-switch__track">
+                  <div className="toggle-switch__thumb" />
+                </div>
+              </label>
+            </div>
+
+            <div className="form-group" style={{ marginTop: 'var(--space-4)' }}>
+              <label className="form-label">{t("Target Voice Channel")}</label>
+              <select
+                className="form-input"
+                style={{ maxWidth: '360px', fontFamily: 'var(--font-mono)' }}
+                value={stay247ChannelId}
+                onChange={e => handleStay247ChannelChange(e.target.value)}
+              >
+                <option value="">{t("— Select a Voice Channel —")}</option>
+                {voiceChannels.map(ch => (
+                  <option key={ch.id} value={ch.id}>
+                    🔊 {ch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginTop: 'var(--space-2)' }}>
+              &gt;&gt;&gt; {t("Commands: /247 start [channel], /247 stop, /247 status (Manage Server / Admin / Owner only).")}
             </div>
           </Panel>
         </div>

@@ -15,6 +15,14 @@ import {
   fmt,
   buildMusicControlRow,
 } from '../../music/lavalink.js';
+import {
+  withVoice247Lock,
+  canManageVoice247,
+  validateVoice247Channel,
+  prepareVoiceHandoffForLavalink,
+  destroyPlayerPreserving247,
+  syncGuildVoice247,
+} from '../../music/voice247.js';
 
 // ── Limits ────────────────────────────────────────────────────────────────────
 
@@ -92,10 +100,12 @@ function checkSameVoiceChannel(message, player) {
 
 // ── Main export ───────────────────────────────────────────────────────────────
 
-export async function handleMusicCommand({ message, subcommand, args, config }) {
+export async function handleMusicCommand({ message, subcommand, args, config, configStore = null, redis = null }) {
   const guildId     = message.guild.id;
   const musicPrefix = config.musicPrefix || 'hb';
   const manager     = getLavalinkManager();
+  const effectiveConfigStore = configStore ?? message.client?.configStore ?? null;
+  const effectiveRedis = redis ?? message.client?.redis ?? null;
   const disabledSet = new Set(
     (config?.disabledCommands ?? []).map((c) => String(c).trim().toLowerCase()).filter(Boolean)
   );
@@ -148,6 +158,7 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
     if (c.type === 'musicvolume' && (subLower === 'volume' || subLower === 'vol')) return true;
     if (c.type === 'musicremove' && (subLower === 'remove' || subLower === 'rm' || subLower === 'delete')) return true;
     if (c.type === 'musicautoplay' && (subLower === 'autoplay' || subLower === 'radio' || subLower === 'ap')) return true;
+    if (c.type === 'music247' && (subLower === '247' || subLower === '24/7' || subLower === 'stay')) return true;
     return false;
   });
 
@@ -167,6 +178,86 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
   }
 
   // Lavalink not yet connected — give friendly error instead of crash
+  // ── 247 (start / stop / status) — works even when Lavalink has 0 connected nodes ──
+  if (cmd?.type === 'music247') {
+    const tokens = String(args ?? '').trim().split(/\s+/).filter(Boolean);
+    const action = (tokens[0] || 'status').toLowerCase();
+    const channelArg = tokens[1] ? tokens[1].replace(/[<#>]/g, '').trim() : '';
+
+    if (!canManageVoice247(message.member, message.guild)) {
+      return message.reply('❌ Bạn cần quyền **Manage Server**, **Administrator** hoặc là **Chủ server** để dùng lệnh 24/7.');
+    }
+
+    if (!effectiveConfigStore) {
+      return message.reply('❌ Không thể lưu cấu hình 24/7 (ConfigStore chưa sẵn sàng).');
+    }
+
+    if (action === 'status' || action === 'info') {
+      const freshCfg = await effectiveConfigStore.getGuildConfig(guildId, { fresh: true }).catch(() => config);
+      const stayEnabled = Boolean(freshCfg?.music?.stay247Enabled);
+      const stayChannelId = String(freshCfg?.music?.stay247ChannelId ?? '').trim();
+      const botVoiceChId = message.guild?.members?.me?.voice?.channelId ?? null;
+      if (!stayEnabled || !stayChannelId) {
+        return message.reply(`ℹ️ Chế độ treo Voice 24/7 đang **TẮT**.\nDùng \`/247 start\` hoặc \`${musicPrefix} 247 start\` khi đang ở trong Voice Channel để bật.`);
+      }
+      const inTarget = botVoiceChId === stayChannelId;
+      return message.reply(
+        `✅ Chế độ treo Voice 24/7 đang **BẬT** tại <#${stayChannelId}>.\n` +
+        `• Trạng thái hiện tại: ${inTarget ? '🟢 Đang treo trong kênh' : (botVoiceChId ? `🟡 Đang tạm ở <#${botVoiceChId}>` : '⚪ Chưa vào kênh')}`
+      );
+    }
+
+    if (action === 'stop' || action === 'off' || action === 'disable') {
+      const freshCfg = await effectiveConfigStore.getGuildConfig(guildId, { fresh: true }).catch(() => config);
+      await effectiveConfigStore.updateGuildConfig(guildId, {
+        music: {
+          ...(freshCfg?.music ?? {}),
+          stay247Enabled: false,
+        },
+      });
+      await syncGuildVoice247(message.client, guildId, {
+        configStore: effectiveConfigStore,
+        redis: effectiveRedis,
+        getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+      });
+      return message.reply('⏹️ Đã **TẮT** treo Voice 24/7 và rời kênh thoại (nếu không đang phát nhạc).');
+    }
+
+    if (action === 'start' || action === 'on' || action === 'enable') {
+      const targetChannelId = channelArg || message.member?.voice?.channelId || '';
+      if (!targetChannelId) {
+        return message.reply(`❌ Hãy vào một **Voice Channel** trước hoặc truyền kênh: \`/247 start channel:#kênh\` / \`${musicPrefix} 247 start <channelId>\`.`);
+      }
+      const freshCfg = await effectiveConfigStore.getGuildConfig(guildId, { fresh: true }).catch(() => config);
+      const validation = await validateVoice247Channel(message.guild, targetChannelId, {
+        redis: effectiveRedis,
+        requireSpeak: false,
+        config: freshCfg,
+      });
+      if (!validation.ok) {
+        return message.reply(`❌ ${validation.message}`);
+      }
+      await effectiveConfigStore.updateGuildConfig(guildId, {
+        music: {
+          ...(freshCfg?.music ?? {}),
+          stay247Enabled: true,
+          stay247ChannelId: validation.channel.id,
+        },
+      });
+      const syncRes = await syncGuildVoice247(message.client, guildId, {
+        configStore: effectiveConfigStore,
+        redis: effectiveRedis,
+        getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+      });
+      if (syncRes.disabled) {
+        return message.reply(`❌ Không thể treo tại <#${validation.channel.id}>: ${syncRes.message || syncRes.reason}`);
+      }
+      return message.reply(`✅ Đã **BẬT** treo Voice 24/7 tại <#${validation.channel.id}> (chế độ tiết kiệm: chỉ dùng Lavalink khi phát nhạc).`);
+    }
+
+    return message.reply(`❌ Hành động không hợp lệ. Dùng: \`/247 start [channel]\`, \`/247 stop\`, hoặc \`/247 status\`.`);
+  }
+
   if (!manager) {
     return message.reply('⚠️ Hệ thống nhạc chưa sẵn sàng — Lavalink đang kết nối, thử lại sau vài giây.');
   }
@@ -182,6 +273,12 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
 
     const voiceChannel = message.member?.voice?.channel;
     if (!voiceChannel) return message.reply('❌ Bạn cần vào một **Voice Channel** trước!');
+
+    const stayEnabled = Boolean(config?.music?.stay247Enabled);
+    const stayChannelId = String(config?.music?.stay247ChannelId ?? '').trim();
+    if (stayEnabled && stayChannelId && voiceChannel.id !== stayChannelId && !canManageVoice247(message.member, message.guild)) {
+      return message.reply(`❌ Bot đang khóa treo 24/7 ở kênh <#${stayChannelId}>. Vui lòng vào đúng kênh đó để dùng \`/play\`!`);
+    }
 
     const existingPlayer = manager.getPlayer(guildId);
     const activeBotVcId = existingPlayer?.voiceChannelId ?? message.guild?.members?.me?.voice?.channelId ?? null;
@@ -210,37 +307,72 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
     }
 
     const botMember = message.guild.members.me;
-    if (!voiceChannel.permissionsFor(botMember)?.has(['Connect', 'Speak'])) {
-      return message.reply('❌ Bot không có quyền **Connect** hoặc **Speak** trong kênh của bạn!');
+    const vcPerms = voiceChannel.permissionsFor(botMember);
+    if (!vcPerms?.has(['ViewChannel', 'Connect', 'Speak'])) {
+      return message.reply('❌ Bot không có quyền **View Channel**, **Connect** hoặc **Speak** trong kênh của bạn!');
+    }
+    if (voiceChannel.full && botMember?.voice?.channelId !== voiceChannel.id && !vcPerms?.has('MoveMembers')) {
+      return message.reply('❌ Kênh Voice đã đầy người nên bot không thể vào!');
     }
 
     const loadingMsg = await message.reply('🔍 Đang tìm kiếm bài nhạc...').catch(() => null);
 
     try {
-      // Get or create player for this guild
-      const defaultVolume = Number.isFinite(Number(config.music?.defaultVolume))
-        ? Math.max(0, Math.min(100, Number(config.music.defaultVolume)))
-        : 70;
-      let player = manager.getPlayer(guildId);
-      if (!player) {
-        const bestNode = selectBestLavalinkNode();
-        player = await manager.createPlayer({
-          guildId,
-          voiceChannelId: voiceChannel.id,
-          textChannelId:  message.channel.id,
-          selfDeaf:       true,
-          volume:         defaultVolume,
-          ...(bestNode ? { node: bestNode } : {}),
-        });
-      }
+      // Serialize OP 4 -> Lavalink handoff per guild so concurrent /play calls never collide
+      const player = await withVoice247Lock(guildId, async () => {
+        const defaultVolume = Number.isFinite(Number(config.music?.defaultVolume))
+          ? Math.max(0, Math.min(100, Number(config.music.defaultVolume)))
+          : 70;
+        let currentPlayer = manager.getPlayer(guildId);
+        let handoff = null;
+        const needsFreshConnect = !currentPlayer || !currentPlayer.connected || currentPlayer.voiceChannelId !== voiceChannel.id;
 
-      // Store textChannel ref for event callbacks
-      player.set('textChannel', message.channel);
+        if (needsFreshConnect) {
+          handoff = await prepareVoiceHandoffForLavalink(message.guild, voiceChannel.id, {
+            configStore: effectiveConfigStore,
+            redis: effectiveRedis,
+            existingPlayer: currentPlayer,
+          });
+        }
 
-      // Connect if not already connected
-      if (!player.connected) {
-        await player.connect();
-      }
+        try {
+          if (!currentPlayer) {
+            const bestNode = selectBestLavalinkNode();
+            currentPlayer = await manager.createPlayer({
+              guildId,
+              voiceChannelId: voiceChannel.id,
+              textChannelId:  message.channel.id,
+              selfDeaf:       true,
+              volume:         defaultVolume,
+              ...(bestNode ? { node: bestNode } : {}),
+            });
+          } else if (currentPlayer.voiceChannelId !== voiceChannel.id) {
+            currentPlayer.voiceChannelId = voiceChannel.id;
+          }
+
+          // Store textChannel ref for event callbacks
+          currentPlayer.set('textChannel', message.channel);
+
+          // Connect if not already connected
+          const needsConnectCall = !currentPlayer.connected;
+          if (needsConnectCall) {
+            await currentPlayer.connect();
+          }
+          if (handoff) {
+            if (handoff.leftFromOp4 || needsConnectCall) {
+              await handoff.awaitConnect();
+            } else {
+              handoff.clearConnectGuard();
+            }
+          }
+          return currentPlayer;
+        } catch (connectErr) {
+          if (handoff) {
+            await handoff.restoreOnConnectFailure(currentPlayer).catch(() => null);
+          }
+          throw connectErr;
+        }
+      });
 
       // Resolve query — URL first, then ytsearch, fallback scsearch
       const { query, isUrl, searchTerm } = buildLavalinkQuery(input);
@@ -384,7 +516,15 @@ export async function handleMusicCommand({ message, subcommand, args, config }) 
     if (!player) return message.reply('❌ Bot đang không phát nhạc!');
     const vcErr = checkSameVoiceChannel(message, player);
     if (vcErr) return message.reply(vcErr);
-    await player.destroy();
+    const stopRes = await destroyPlayerPreserving247(message.client, player, {
+      guildId,
+      configStore: effectiveConfigStore,
+      redis: effectiveRedis,
+      reason: 'stop_command',
+    });
+    if (stopRes.returnedTo247) {
+      return message.reply(`⏹️ Đã dừng phát nhạc. Bot vẫn tiếp tục treo 24/7 tại <#${stopRes.channelId}>.`);
+    }
     return message.reply('⏹️ Đã dừng phát nhạc và rời Voice Channel.');
   }
 
@@ -567,6 +707,7 @@ const SLASH_SUBCOMMAND_BY_TYPE = {
   musicpause: 'pause',
   musicresume: 'resume',
   musicvolume: 'volume',
+  music247: '247',
 };
 
 /**
@@ -590,6 +731,10 @@ export async function handleMusicSlash(ctx) {
     } else if (command.type === 'musicvolume') {
       const level = source.options.getInteger('level');
       args = level !== null && level !== undefined ? String(level) : '';
+    } else if (command.type === 'music247') {
+      const sub = source.options.getSubcommand(false) || 'status';
+      const targetCh = source.options.getChannel('channel');
+      args = targetCh ? `${sub} ${targetCh.id}` : sub;
     }
   } else {
     args = String(ctx.args ?? '');
@@ -619,5 +764,7 @@ export async function handleMusicSlash(ctx) {
     subcommand,
     args,
     config,
+    configStore: ctx.client?.configStore ?? null,
+    redis: ctx.client?.redis ?? null,
   });
 }

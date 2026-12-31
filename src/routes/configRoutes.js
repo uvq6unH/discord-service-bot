@@ -309,6 +309,22 @@ export function registerConfigRoutes(app, deps) {
       }
     }
 
+    if (body.music !== undefined) {
+      if (!body.music || typeof body.music !== 'object' || Array.isArray(body.music)) {
+        errors.push('music phải là object hợp lệ.');
+      } else {
+        if (body.music.stay247Enabled !== undefined && typeof body.music.stay247Enabled !== 'boolean') {
+          errors.push('music.stay247Enabled phải là boolean.');
+        }
+        if (body.music.stay247ChannelId !== undefined) {
+          const chId = String(body.music.stay247ChannelId ?? '').trim();
+          if (chId && !snowflakePattern.test(chId)) {
+            errors.push('music.stay247ChannelId phải là Discord snowflake hợp lệ hoặc chuỗi rỗng.');
+          }
+        }
+      }
+    }
+
     if (errors.length) {
       return res.status(400).json({ error: errors.join(' ') });
     }
@@ -321,6 +337,45 @@ export function registerConfigRoutes(app, deps) {
     }
 
     const oldConfig = await configStore.getGuildConfig(req.guildId, { fresh: true }).catch(() => ({}));
+
+    // Validate music.stay247ChannelId against guild channel cache & TempVC state
+    if (body.music && typeof body.music === 'object' && !Array.isArray(body.music)) {
+      const hasStayChannel = Object.prototype.hasOwnProperty.call(body.music, 'stay247ChannelId');
+      const requestedStayChId = String(
+        hasStayChannel ? body.music.stay247ChannelId ?? '' : oldConfig?.music?.stay247ChannelId ?? ''
+      ).trim();
+      const requestedStayEnabled = body.music.stay247Enabled !== undefined
+        ? body.music.stay247Enabled
+        : Boolean(oldConfig?.music?.stay247Enabled);
+
+      if (requestedStayEnabled && !requestedStayChId) {
+        return res.status(400).json({ error: 'Cần chọn Voice Channel hợp lệ khi bật treo 24/7.' });
+      }
+      if (requestedStayChId) {
+        const masterVcId = String(
+          body.tempVcMasterChannelId !== undefined ? body.tempVcMasterChannelId : oldConfig?.tempVcMasterChannelId ?? ''
+        ).trim();
+        if (masterVcId && requestedStayChId === masterVcId) {
+          return res.status(400).json({ error: 'Không thể chọn kênh Join-to-Create (TempVC Master) làm kênh treo 24/7.' });
+        }
+        if (redis) {
+          const isTempVc = await redis.hexists?.(`guild:${req.guildId}:temp_vcs`, requestedStayChId).catch(() => 0);
+          if (isTempVc === 1) {
+            return res.status(400).json({ error: 'Không thể chọn kênh thoại tạm thời (TempVC) làm kênh treo 24/7.' });
+          }
+          try {
+            const rawMeta = await redis.get(`guild_cache:${req.guildId}`);
+            const meta = safeJsonParse(rawMeta, null);
+            if (Array.isArray(meta?.channels)) {
+              const foundCh = meta.channels.find((c) => String(c.id) === requestedStayChId);
+              if (foundCh && Number(foundCh.type) !== 2) {
+                return res.status(400).json({ error: 'Kênh treo 24/7 bắt buộc phải là Voice Channel thường.' });
+              }
+            }
+          } catch { /* non-fatal */ }
+        }
+      }
+    }
 
     // Privilege escalation guard: reject @everyone, managed, or dangerous-permission roles
     const referencedRoleIds = new Set();
@@ -492,6 +547,18 @@ export function registerConfigRoutes(app, deps) {
       } catch (counterSyncErr) {
         console.warn('[server] Error syncing counter channels during config update:', counterSyncErr.message);
       }
+    }
+
+    const oldStay247Enabled = Boolean(oldConfig?.music?.stay247Enabled);
+    const oldStay247ChannelId = String(oldConfig?.music?.stay247ChannelId ?? '').trim();
+    const newStay247Enabled = Boolean(config?.music?.stay247Enabled);
+    const newStay247ChannelId = String(config?.music?.stay247ChannelId ?? '').trim();
+    if (redis && (oldStay247Enabled !== newStay247Enabled || oldStay247ChannelId !== newStay247ChannelId)) {
+      await pushEventQueue(redis, {
+        type: 'sync_voice_247',
+        guildId: req.guildId,
+        requestedAt: new Date().toISOString(),
+      }).catch(() => null);
     }
 
     let slashSync;

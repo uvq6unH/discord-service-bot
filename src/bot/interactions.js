@@ -357,8 +357,19 @@ export async function handleComponentInteraction(interaction, { client, config, 
         return;
       }
       if (action === 'stop') {
-        await player.destroy();
-        return interaction.reply({ content: '⏹️ Đã dừng trình phát nhạc.', ephemeral: true });
+        const { destroyPlayerPreserving247 } = await import('./music/voice247.js');
+        const stopRes = await destroyPlayerPreserving247(interaction.client, player, {
+          guildId: interaction.guild?.id ?? null,
+          configStore: interaction.client?.configStore ?? null,
+          redis: interaction.client?.redis ?? null,
+          reason: 'stop_button',
+        });
+        return interaction.reply({
+          content: stopRes.returnedTo247
+            ? `⏹️ Đã dừng trình phát nhạc. Bot vẫn tiếp tục treo 24/7 tại <#${stopRes.channelId}>.`
+            : '⏹️ Đã dừng trình phát nhạc.',
+          ephemeral: true,
+        });
       }
       if (action === 'shuffle') {
         await player.queue.shuffle();

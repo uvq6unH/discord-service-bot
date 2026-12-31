@@ -28,10 +28,18 @@ import { handleComponentInteraction }          from './bot/interactions.js';
 import { handleMusicCommand }                  from './bot/commands/handlers/music.js';
 import {
   initLavalink,
+  getLavalinkManager,
   forwardVoiceEvent,
   getLavalinkHealthStatus,
   stopLavalinkAutoDiscovery,
 } from './bot/music/lavalink.js';
+import {
+  handleVoice247StateUpdate,
+  restoreAllVoice247,
+  markShardUnhealthy,
+  markShardHealthy,
+  cleanupVoice247,
+} from './bot/music/voice247.js';
 import { startReminderWorker, stopReminderWorker } from './bot/reminderWorker.js';
 import { startEsportsWorker }                  from './bot/esportsWorker.js';
 import { startCounterRefreshLoop }              from './bot/services/countersEngine.js';
@@ -195,6 +203,7 @@ export function createBot(configStore, stateStore, redis = null) {
   const cleanupCallbacks = new Set();
   cleanupCallbacks.add(() => commandCooldowns.destroy?.());
   cleanupCallbacks.add(() => stopLavalinkAutoDiscovery());
+  cleanupCallbacks.add(() => cleanupVoice247());
   cleanupCallbacks.add(() => stateStore.stopTelemetryFlusher?.());
   let isBotShuttingDown = false;
 
@@ -329,6 +338,11 @@ export function createBot(configStore, stateStore, redis = null) {
       await initLavalink(readyClient).catch((err) =>
         console.error('[bot] Failed to init Lavalink:', err.message)
       );
+      restoreAllVoice247(readyClient, {
+        configStore,
+        redis,
+        getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+      }).catch((err) => console.error('[voice247] Initial restore error:', err.message));
 
       const runGameRecoveryPass = async (isInitialBoot = false) => {
         try {
@@ -417,13 +431,38 @@ export function createBot(configStore, stateStore, redis = null) {
     handleVoiceStateUpdate(oldState, newState, configStore, redis).catch((err) =>
       console.error('[tempVoice] Event error:', err.message)
     );
+    handleVoice247StateUpdate(oldState, newState, {
+      configStore,
+      redis,
+      getPlayer: (id) => getLavalinkManager()?.getPlayer(id),
+    }).catch((err) => console.error('[voice247] Event error:', err.message));
   });
 
   // ── Resilience ──────────────────────────────────────────────────────────────
-  client.on(Events.ShardDisconnect,   (ev, id) => console.warn(`[bot] Shard ${id} disconnected (code ${ev.code}). Will auto-reconnect.`));
-  client.on(Events.ShardReconnecting, (id)      => console.log(`[bot] Shard ${id} reconnecting…`));
-  client.on(Events.ShardResume,       (id, n)   => {
+  client.on(Events.ShardDisconnect,   (ev, id) => {
+    markShardUnhealthy(id);
+    console.warn(`[bot] Shard ${id} disconnected (code ${ev.code}). Will auto-reconnect.`);
+  });
+  client.on(Events.ShardReconnecting, (id) => {
+    markShardUnhealthy(id);
+    console.log(`[bot] Shard ${id} reconnecting…`);
+  });
+  client.on(Events.ShardReady,        (id) => {
+    markShardHealthy(id);
+    restoreAllVoice247(client, {
+      configStore,
+      redis,
+      getPlayer: (gid) => getLavalinkManager()?.getPlayer(gid),
+    }).catch((err) => console.error('[voice247] ShardReady restore error:', err.message));
+  });
+  client.on(Events.ShardResume,       (id, n) => {
+    markShardHealthy(id);
     console.log(`[bot] Shard ${id} resumed (${n} events replayed). Reconciling guild cache...`);
+    restoreAllVoice247(client, {
+      configStore,
+      redis,
+      getPlayer: (gid) => getLavalinkManager()?.getPlayer(gid),
+    }).catch((err) => console.error('[voice247] ShardResume restore error:', err.message));
     if (redis && client.guilds?.cache) {
       for (const guild of client.guilds.cache.values()) {
         setGuildLifecycle(redis, guild.id, true, Date.now(), 'resumed').catch(() => null);
@@ -831,6 +870,8 @@ export function createBot(configStore, stateStore, redis = null) {
             subcommand: subLower,
             args: musicArgParts.join(' '),
             config,
+            configStore,
+            redis,
           });
           return;
         }
