@@ -22,7 +22,6 @@ export const groupMap = {
   counters: 'utility',
   custom: 'utility',
   remind: 'utility',
-  birthday: 'utility',
   rememberbirthday: 'utility',
   forgetbirthday: 'utility',
   nextbirthdays: 'utility',

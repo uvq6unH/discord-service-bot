@@ -336,14 +336,13 @@ describe('Birthday feature (/birthday)', () => {
     const replies = [];
     const reply = vi.fn(async (p) => { replies.push(p); return p; });
 
-    // Slash /birthday set with year & default show_year=false MUST respond ephemeral: true
+    // Slash /remember-birthday with year & default show_year=false MUST respond ephemeral: true
     await handleBirthday({
-      command: { type: 'birthday', name: 'birthday' },
+      command: { type: 'rememberbirthday', name: 'remember-birthday' },
       isInteraction: true,
       source: {
         options: {
-          getSubcommand: () => 'set',
-          getInteger: (k) => ({ day: 29, month: 2, year: 2000 }[k] ?? null),
+          getString: (k) => (k === 'date' ? '29/02/2000' : null),
           getBoolean: () => null,
         },
       },
@@ -356,35 +355,12 @@ describe('Birthday feature (/birthday)', () => {
     });
     expect(replies.at(-1).ephemeral).toBe(true);
 
-    // /birthday view MUST NOT reveal 2000 or age
+    // /next-birthdays MUST NOT reveal year/age when showYear is false
     await handleBirthday({
-      command: { type: 'birthday', name: 'birthday' },
+      command: { type: 'nextbirthdays', name: 'next-birthdays' },
       isInteraction: true,
       source: {
         options: {
-          getSubcommand: () => 'view',
-          getUser: () => ({ id: USER_1, username: 'Minh' }),
-        },
-      },
-      guild,
-      user: { id: USER_2, username: 'Viewer' },
-      actorMember: makeMember(USER_2),
-      client: { birthdayStore, configStore },
-      config: configStore.getState(),
-      reply,
-    });
-    const viewDesc = replies.at(-1).embeds[0].data.description;
-    expect(viewDesc).toContain('29/02');
-    expect(viewDesc).not.toContain('2000');
-    expect(viewDesc).not.toContain('tuổi');
-
-    // /birthday list MUST NOT reveal year/age when showYear is false
-    await handleBirthday({
-      command: { type: 'birthday', name: 'birthday' },
-      isInteraction: true,
-      source: {
-        options: {
-          getSubcommand: () => 'list',
           getInteger: () => 10,
         },
       },
@@ -395,13 +371,16 @@ describe('Birthday feature (/birthday)', () => {
       config: configStore.getState(),
       reply,
     });
-    expect(replies.at(-1).embeds[0].data.description).not.toContain('tuổi');
+    const listDesc = replies.at(-1).embeds[0].data.description;
+    expect(listDesc).toContain('29/02');
+    expect(listDesc).not.toContain('2000');
+    expect(listDesc).not.toContain('tuổi');
     expect(replies.at(-1).allowedMentions).toEqual({ parse: [] });
 
-    // Slash definition exposes all 5 subcommands
+    // Legacy /birthday command MUST be removed from slash definitions
     const slash = buildSlashCommands({ commands: defaultConfig.core.commands });
-    const bdayCmd = slash.find((c) => c.name === 'birthday');
-    expect(bdayCmd.options.map((o) => o.name)).toEqual(['set', 'remove', 'view', 'list', 'config']);
+    expect(slash.find((c) => c.name === 'birthday')).toBeUndefined();
+    expect(slash.filter((c) => ['remember-birthday', 'forget-birthday', 'next-birthdays', 'set-user-birthday', 'unset-user-birthday'].includes(c.name)).length).toBe(5);
   });
 
   it('prevents duplicate wishes per year, recovers expired claiming leases, and catches up after restart', async () => {
@@ -710,43 +689,17 @@ describe('Birthday feature (/birthday)', () => {
     );
     expect(wakeMs).toBe(80_000);
 
-    // Slash /birthday config has minute option 0..59
-    const built = buildSlashCommands({ commands: defaultConfig.core.commands });
-    const bdayCmd = built.find((c) => c.name === 'birthday');
-    const cfgSub = bdayCmd?.options?.find((o) => o.name === 'config');
-    const minOpt = cfgSub?.options?.find((o) => o.name === 'minute');
-    expect(minOpt).toBeTruthy();
-    expect(minOpt.minValue).toBe(0);
-    expect(minOpt.maxValue).toBe(59);
-
-    // Prefix !birthday config time 02:35 saves announceHour: 2, announceMinute: 35
-    const replies = [];
-    const mutableCfgStore = makeConfigStore(baseBdayConfig({ roleId: '' }));
-    const adminMember = {
-      ...makeMember(USER_2, { displayName: 'Admin' }),
-      permissions: { has: (bit) => bit === PermissionFlagsBits.ManageGuild },
-    };
-    await handleBirthday({
-      command: { type: 'birthday', name: 'birthday' },
-      isInteraction: false,
-      source: { author: { id: USER_2, username: 'Admin' } },
-      guild,
-      user: { id: USER_2, username: 'Admin' },
-      actorMember: adminMember,
-      client,
-      config: baseBdayConfig({ roleId: '' }),
-      configStore: mutableCfgStore,
-      birthdayStore: store,
-      args: 'config time 02:35',
-      reply: async (p) => { replies.push(p); },
-    });
-    expect(mutableCfgStore.updateGuildConfig).toHaveBeenCalledWith(
-      GUILD_ID,
-      expect.objectContaining({
-        birthday: expect.objectContaining({ announceHour: 2, announceMinute: 35 }),
-      })
-    );
-    expect(replies.length).toBe(1);
+    // ConfigStore strips legacy empty /birthday command so it never resurrects as a custom guild command
+    const legacyRedis = makeFakeRedis();
+    await legacyRedis.set('config:_index', JSON.stringify([GUILD_ID]));
+    await legacyRedis.set(`config:guild:${GUILD_ID}`, JSON.stringify({
+      core: { commands: [{ enabled: true, type: 'birthday', name: 'birthday', description: 'Old', response: '' }] },
+    }));
+    const legacyStore = new ConfigStore(null, { redis: legacyRedis });
+    await legacyStore.ready;
+    const loadedCfg = await legacyStore.getGuildConfig(GUILD_ID);
+    expect(loadedCfg.commands.some((c) => c.name === 'birthday')).toBe(false);
+    expect(loadedCfg.commands.some((c) => c.name === 'remember-birthday')).toBe(true);
   });
 
   it('supports MEE6-style top-level birthday slash commands with single date input and admin privacy guards', async () => {
@@ -757,9 +710,10 @@ describe('Birthday feature (/birthday)', () => {
     expect(parseBirthdayDateString('29/02/2026').ok).toBe(false);
     expect(parseBirthdayDateString('15/08/2003', { allowYear: false }).yearRejected).toBe(true);
 
-    // All 6 birthday commands validate cleanly through discord.js ApplicationCommandManager
+    // Only the 5 MEE6-style birthday commands exist and validate cleanly
     const built = buildSlashCommands({ commands: defaultConfig.core.commands });
-    const names = ['birthday', 'remember-birthday', 'forget-birthday', 'next-birthdays', 'set-user-birthday', 'unset-user-birthday'];
+    expect(built.find((c) => c.name === 'birthday')).toBeUndefined();
+    const names = ['remember-birthday', 'forget-birthday', 'next-birthdays', 'set-user-birthday', 'unset-user-birthday'];
     for (const name of names) {
       const cmd = built.find((c) => c.name === name);
       expect(cmd, `Missing slash command ${name}`).toBeTruthy();

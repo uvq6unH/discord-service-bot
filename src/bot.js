@@ -910,8 +910,7 @@ export function createBot(configStore, stateStore, redis = null) {
       if (content.startsWith(prefix)) {
         const body = content.slice(prefix.length).trim();
         const [commandName, ...argParts] = body.split(/\s+/);
-        const rawCmdLower = commandName?.toLowerCase();
-        const cmdLower = (rawCmdLower === 'bday' || rawCmdLower === 'bd') ? 'birthday' : rawCmdLower;
+        const cmdLower = commandName?.toLowerCase();
         const command = config.commands.find(
           (item) => item.enabled && item.name === cmdLower && !isCommandDisabled(config, item.name, item.type)
         );

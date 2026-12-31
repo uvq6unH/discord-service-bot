@@ -99,7 +99,7 @@ export default function CommandsPage() {
                 <span>{t("Preview")}:</span>
                 <code style={{ color: 'var(--text-1)' }}>{`${effectivePrefix}help`}</code>
                 <code style={{ color: 'var(--text-1)' }}>{`${effectivePrefix}ping`}</code>
-                <code style={{ color: 'var(--text-1)' }}>{`${effectivePrefix}birthday list`}</code>
+                <code style={{ color: 'var(--text-1)' }}>{`${effectivePrefix}next-birthdays`}</code>
               </div>
             </div>
 

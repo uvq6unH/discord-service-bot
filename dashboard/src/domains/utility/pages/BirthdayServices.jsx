@@ -55,7 +55,7 @@ export default function BirthdayServicesPage() {
   const serverName = selectedGuild?.name ? selectedGuild.name.toUpperCase() : '';
   const selectedChannel = textChannels.find(c => c.id === birthday.channelId);
   const selectedRole = assignableRoles.find(r => r.id === birthday.roleId);
-  const BIRTHDAY_CMD_TYPES = ['birthday', 'rememberbirthday', 'forgetbirthday', 'nextbirthdays', 'setuserbirthday', 'unsetuserbirthday'];
+  const BIRTHDAY_CMD_TYPES = ['rememberbirthday', 'forgetbirthday', 'nextbirthdays', 'setuserbirthday', 'unsetuserbirthday'];
   const birthdayCmds = (config.core?.commands ?? []).filter(c => BIRTHDAY_CMD_TYPES.includes(c.type));
 
   const patchBirthday = (partial) => {
@@ -216,7 +216,7 @@ export default function BirthdayServicesPage() {
                 &gt;&gt;&gt; {t("Mentions are strictly restricted to the birthday member only (@everyone, @here, and roles are never pinged).")}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginTop: 'var(--space-2)', lineHeight: 1.5 }}>
-                &gt;&gt;&gt; {t("Privacy: birth years can only be entered via ephemeral /birthday set and stay hidden unless the member enables show_year.")}
+                &gt;&gt;&gt; {t("Privacy: birth years can only be entered via ephemeral /remember-birthday and stay hidden unless the member enables show_year.")}
               </div>
             </Panel>
           </div>

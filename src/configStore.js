@@ -516,6 +516,13 @@ function normalizeCommands(commands, defaultFallback = []) {
   const seenBuiltInTypes = new Set();
 
   return source
+    .filter((item) => {
+      const reqType = String(item?.type ?? '').trim().toLowerCase();
+      const reqName = normalizeCommandName(item?.name);
+      const reqResp = String(item?.response ?? '').trim();
+      if (reqType === 'birthday' && reqName === 'birthday' && !reqResp) return false;
+      return true;
+    })
     .map((item) => {
       const name = normalizeCommandName(item?.name);
       const requestedType = String(item?.type ?? '').trim().toLowerCase();
@@ -562,7 +569,11 @@ const COMMAND_TO_MODULE = {
   setup: 'core',
   counters: 'core',
   remind: 'core',
-  birthday: 'core',
+  rememberbirthday: 'core',
+  forgetbirthday: 'core',
+  nextbirthdays: 'core',
+  setuserbirthday: 'core',
+  unsetuserbirthday: 'core',
   esports: 'riot',
   
   // moderation
@@ -591,6 +602,7 @@ const COMMAND_TO_MODULE = {
   coinflip: 'economy',
   dice: 'economy',
   slots: 'economy',
+  taixiu: 'economy',
   ecoadd: 'economy',
   ecoset: 'economy',
   ecoremove: 'economy',
