@@ -3,11 +3,17 @@ import worker, {
   buildKeepAliveAlertPayload,
   isValidDiscordWebhookUrl,
   parseKeepAliveTargets,
+  parseRetryAfterMs,
 } from '../cloudflare-worker/discord-proxy.js';
 
 const BOT_URL = 'https://discord-bot.example.onrender.com/health';
 const DASH_URL = 'https://discord-dashboard.example.onrender.com/health';
 const WEBHOOK_URL = 'https://discord.com/api/webhooks/123456789012345678/test_webhook_token_abc';
+const FAST_ENV = {
+  KEEP_ALIVE_RETRY_DELAY_MS: '0',
+  KEEP_ALIVE_JITTER_MS: '0',
+  KEEP_ALIVE_STAGGER_MS: '0',
+};
 
 describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
   let origFetch;
@@ -58,12 +64,22 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     expect(isValidDiscordWebhookUrl('')).toBe(false);
   });
 
+  it('parseRetryAfterMs parses numeric seconds, clamps to 12000ms, and ignores invalid values', () => {
+    expect(parseRetryAfterMs('0')).toBe(0);
+    expect(parseRetryAfterMs('2.5')).toBe(2500);
+    expect(parseRetryAfterMs('30')).toBe(12000);
+    expect(parseRetryAfterMs('')).toBeNull();
+    expect(parseRetryAfterMs(null)).toBeNull();
+    expect(parseRetryAfterMs('invalid')).toBeNull();
+    expect(parseRetryAfterMs('-5')).toBeNull();
+  });
+
   it('scheduled() sends GET to bot and dashboard and does not alert on 200', async () => {
     globalThis.fetch = vi.fn(async () => new Response('{"status":"ok"}', { status: 200 }));
     const env = {
       KEEP_ALIVE_URLS: `bot=${BOT_URL},dashboard=${DASH_URL}`,
       ALERT_WEBHOOK_URL: WEBHOOK_URL,
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     };
 
     const summary = await worker.scheduled({}, env, {});
@@ -93,12 +109,68 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     const summary = await worker.scheduled({}, {
       KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
       ALERT_WEBHOOK_URL: WEBHOOK_URL,
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
 
     expect(summary).toMatchObject({ targets: 1, ok: 1, failed: 0, alerted: 0 });
     expect(attempts).toBe(2);
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('scheduled() retries transient HTTP 429 and stays silent when retry succeeds', async () => {
+    let attempts = 0;
+    globalThis.fetch = vi.fn(async (url) => {
+      if (url === BOT_URL) {
+        attempts += 1;
+        return attempts === 1
+          ? new Response('rate limited', {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'Retry-After': '0' },
+          })
+          : new Response('{"status":"ok"}', { status: 200 });
+      }
+      throw new Error(`Unexpected fetch to ${url}`);
+    });
+
+    const summary = await worker.scheduled({}, {
+      KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
+      ALERT_WEBHOOK_URL: WEBHOOK_URL,
+      ...FAST_ENV,
+    }, {});
+
+    expect(summary).toMatchObject({ targets: 1, ok: 1, failed: 0, alerted: 0 });
+    expect(summary.results[0].attempts).toBe(2);
+    expect(attempts).toBe(2);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('scheduled() retries persistent HTTP 429 up to 3 attempts before alerting once', async () => {
+    const webhookBodies = [];
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (url === WEBHOOK_URL) {
+        webhookBodies.push(JSON.parse(init.body));
+        return new Response(null, { status: 204 });
+      }
+      return new Response('rate limited', {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { 'Retry-After': '0' },
+      });
+    });
+
+    const summary = await worker.scheduled({}, {
+      KEEP_ALIVE_URLS: `dash=${DASH_URL}`,
+      ALERT_WEBHOOK_URL: WEBHOOK_URL,
+      ...FAST_ENV,
+    }, {});
+
+    expect(summary).toMatchObject({ targets: 1, ok: 0, failed: 1, alerted: 1 });
+    expect(summary.results[0].attempts).toBe(3);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(4); // 3 GET attempts + 1 webhook POST
+    expect(webhookBodies).toHaveLength(1);
+    expect(webhookBodies[0].embeds[0].description).toContain('**HTTP_429**');
+    expect(webhookBodies[0].embeds[0].description).toContain('failed after 3 attempt(s)');
   });
 
   it('scheduled() sends red embed alert matching Reminder Alert style on persistent 503', async () => {
@@ -115,11 +187,12 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
       KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
       ALERT_WEBHOOK_URL: WEBHOOK_URL,
       ALERT_WEBHOOK_USERNAME: 'Monitor Bot',
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
 
     expect(summary).toMatchObject({ targets: 1, ok: 0, failed: 1, alerted: 1 });
-    expect(globalThis.fetch).toHaveBeenCalledTimes(3); // 2 GET attempts + 1 webhook POST
+    expect(summary.results[0].attempts).toBe(3);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(4); // 3 GET attempts + 1 webhook POST
     expect(webhookCalls).toHaveLength(1);
     const { init, body } = webhookCalls[0];
     expect(init.method).toBe('POST');
@@ -131,6 +204,7 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     expect(body.embeds[0].description).toContain('**bot**');
     expect(body.embeds[0].description).toContain(BOT_URL);
     expect(body.embeds[0].description).toContain('**HTTP_503**');
+    expect(body.embeds[0].description).toContain('failed after 3 attempt(s)');
     expect(typeof body.embeds[0].timestamp).toBe('string');
     expect(Number.isNaN(Date.parse(body.embeds[0].timestamp))).toBe(false);
   });
@@ -148,7 +222,7 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     const summary = await worker.scheduled({}, {
       KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
       ALERT_WEBHOOK_URL: WEBHOOK_URL,
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
 
     expect(summary).toMatchObject({ targets: 1, ok: 0, failed: 1, alerted: 1 });
@@ -175,7 +249,7 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     const summary = await worker.scheduled({}, {
       KEEP_ALIVE_URLS: `bot=${BOT_URL},dashboard=${DASH_URL}`,
       ALERT_WEBHOOK_URL: WEBHOOK_URL,
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
 
     expect(summary).toMatchObject({ targets: 2, ok: 0, failed: 2, alerted: 2 });
@@ -190,14 +264,14 @@ describe('Cloudflare Worker Keep-Alive Cron & Discord Alerts', () => {
     const badRes = await worker.scheduled({}, {
       KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
       ALERT_WEBHOOK_URL: 'https://evil.example.com/api/webhooks/123/abc',
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
     expect(badRes).toMatchObject({ targets: 1, ok: 0, failed: 1, alerted: 0 });
     expect(globalThis.fetch.mock.calls.every(([u]) => u === BOT_URL)).toBe(true);
 
     const noUrlRes = await worker.scheduled({}, {
       KEEP_ALIVE_URLS: `bot=${BOT_URL}`,
-      KEEP_ALIVE_RETRY_DELAY_MS: '0',
+      ...FAST_ENV,
     }, {});
     expect(noUrlRes).toMatchObject({ targets: 1, ok: 0, failed: 1, alerted: 0 });
 

@@ -20,7 +20,10 @@
  *    - ALERT_WEBHOOK_USERNAME (Plain text, tùy chọn): tên hiển thị của webhook
  *    - KEEP_ALIVE_TIMEOUT_MS (tùy chọn, mặc định 20000, giới hạn 3000..45000)
  *    - KEEP_ALIVE_RETRY_DELAY_MS (tùy chọn, mặc định 5000, giới hạn 0..15000)
- * 2. Vào Worker -> Settings -> Triggers -> Cron Triggers -> Add: `0,10,20,30,40,50 * * * *` (hoặc mỗi 10 phút)
+ *    - KEEP_ALIVE_MAX_ATTEMPTS (tùy chọn, mặc định 3, giới hạn 1..4)
+ *    - KEEP_ALIVE_JITTER_MS (tùy chọn, mặc định 5000, giới hạn 0..15000)
+ *    - KEEP_ALIVE_STAGGER_MS (tùy chọn, mặc định 1500, giới hạn 0..5000)
+ * 2. Vào Worker -> Settings -> Triggers -> Cron Triggers -> Add: `3,13,23,33,43,53 * * * *` (mỗi 10 phút, lệch giờ cao điểm)
  */
 
 const ALLOWED_DISCORD_WEBHOOK_HOSTS = new Set([
@@ -33,7 +36,25 @@ const ALLOWED_DISCORD_WEBHOOK_HOSTS = new Set([
 const MAX_KEEP_ALIVE_TARGETS = 10;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 20_000;
 const DEFAULT_KEEP_ALIVE_RETRY_DELAY_MS = 5_000;
+const DEFAULT_KEEP_ALIVE_MAX_ATTEMPTS = 3;
+const DEFAULT_KEEP_ALIVE_JITTER_MS = 5_000;
+const DEFAULT_KEEP_ALIVE_STAGGER_MS = 1_500;
+const MAX_RETRY_WAIT_MS = 12_000;
 const ALERT_WEBHOOK_TIMEOUT_MS = 10_000;
+
+export function parseRetryAfterMs(headerValue) {
+  if (headerValue === undefined || headerValue === null) return null;
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) return null;
+  if (/^[-+]?\d+(\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return Math.min(MAX_RETRY_WAIT_MS, Math.round(seconds * 1_000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isNaN(dateMs)) return null;
+  return Math.min(MAX_RETRY_WAIT_MS, Math.max(0, dateMs - Date.now()));
+}
 
 function clampNumber(raw, fallback, min, max) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
@@ -148,11 +169,13 @@ async function pingOnce(target, timeoutMs) {
       return { ok: true, status: res.status };
     }
     const statusText = res.statusText ? ` ${res.statusText}` : '';
-    const retryable = !(res.status >= 400 && res.status < 500);
+    const retryable = res.status === 408 || res.status === 429 || !(res.status >= 400 && res.status < 500);
+    const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'));
     return {
       ok: false,
       status: res.status,
       retryable,
+      retryAfterMs,
       code: `HTTP_${res.status}`,
       detail: `Health endpoint returned HTTP ${res.status}${statusText} (GET request).`,
     };
@@ -210,51 +233,86 @@ export async function runKeepAlive(env = {}) {
     0,
     15_000
   );
+  const maxAttempts = clampNumber(
+    env?.KEEP_ALIVE_MAX_ATTEMPTS,
+    DEFAULT_KEEP_ALIVE_MAX_ATTEMPTS,
+    1,
+    4
+  );
+  const jitterMs = clampNumber(
+    env?.KEEP_ALIVE_JITTER_MS,
+    DEFAULT_KEEP_ALIVE_JITTER_MS,
+    0,
+    15_000
+  );
+  const staggerMs = clampNumber(
+    env?.KEEP_ALIVE_STAGGER_MS,
+    DEFAULT_KEEP_ALIVE_STAGGER_MS,
+    0,
+    5_000
+  );
 
   const webhookUrl = typeof env?.ALERT_WEBHOOK_URL === 'string' ? env.ALERT_WEBHOOK_URL.trim() : '';
   const canAlert = isValidDiscordWebhookUrl(webhookUrl);
 
-  const results = await Promise.all(targets.map(async (target) => {
+  if (jitterMs > 0) {
+    await sleep(Math.floor(Math.random() * jitterMs));
+  }
+
+  const results = [];
+  for (let i = 0; i < targets.length; i += 1) {
+    const target = targets[i];
+    if (i > 0 && staggerMs > 0) {
+      await sleep(staggerMs);
+    }
+
     let attempts = 1;
     let outcome = await pingOnce(target, timeoutMs);
 
-    if (!outcome.ok && outcome.retryable) {
-      await sleep(retryDelayMs);
-      attempts = 2;
+    while (!outcome.ok && outcome.retryable && attempts < maxAttempts) {
+      const jitterExtra = jitterMs > 0 ? Math.floor(Math.random() * Math.min(1_000, jitterMs)) : 0;
+      const waitMs = Math.min(
+        MAX_RETRY_WAIT_MS,
+        Math.max(retryDelayMs * attempts, outcome.retryAfterMs ?? 0) + jitterExtra
+      );
+      await sleep(waitMs);
+      attempts += 1;
       outcome = await pingOnce(target, timeoutMs);
     }
 
     if (outcome.ok) {
-      return {
+      results.push({
         label: target.label,
         url: target.url,
         ok: true,
         status: outcome.status,
         attempts,
         alerted: false,
-      };
+      });
+      continue;
     }
 
+    const detail = `${outcome.detail} (failed after ${attempts} attempt(s))`;
     let alerted = false;
     if (canAlert) {
       const payload = buildKeepAliveAlertPayload(target, {
         code: outcome.code,
-        detail: outcome.detail,
+        detail,
       }, env);
       alerted = await sendDiscordWebhookAlert(webhookUrl, payload);
     }
 
-    return {
+    results.push({
       label: target.label,
       url: target.url,
       ok: false,
       status: outcome.status,
       code: outcome.code,
-      detail: outcome.detail,
+      detail,
       attempts,
       alerted,
-    };
-  }));
+    });
+  }
 
   const ok = results.filter((r) => r.ok).length;
   const failed = results.length - ok;

@@ -3,7 +3,7 @@ main = "cloudflare-worker/discord-proxy.js"
 compatibility_date = "2024-09-23"
 
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["3,13,23,33,43,53 * * * *"]
 
 [vars]
 KEEP_ALIVE_URLS = "bot=https://discord-bot-sn8v.onrender.com/health,dashboard=https://discord-dashboard-g3xb.onrender.com/health"
