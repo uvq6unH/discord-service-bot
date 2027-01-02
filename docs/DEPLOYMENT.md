@@ -30,7 +30,7 @@
 
 **Chức năng:**
 - Kết nối Discord Gateway (slash commands, messages, interactions)
-- Lavalink v4 client (`main` / `local` node từ `LAVALINK_HOST`)
+- Lavalink v4 client (Public v4 Auto-Discovery)
 - Ghi `guild_cache` vào Redis
 - Tiêu thụ sự kiện liên tiến trình từ `event_queue` trên Redis (`rpush` / `lpop` + `event_queue:signal`)
 - Ghi `heartbeat:bot` mỗi `300 s` (TTL `600 s`)
@@ -45,11 +45,7 @@
 | `UPSTASH_REDIS_REST_TOKEN` | ✅ | Upstash → REST API → Read/Write token |
 | `RIOT_API_KEY` | tùy | Cần nếu dùng lệnh `/lol-*` |
 | `TFT_API_KEY` | tùy | Cần nếu dùng lệnh `/tft-*` |
-| `LAVALINK_HOST` | tùy | Host Lavalink chính (bỏ trống/`auto` = `auto_public`; đặt host riêng = `private`, **không** tự fallback public) |
-| `LAVALINK_PORT` | tùy | Port Lavalink (mặc định: `443` nếu secure, `2333` nếu http) |
-| `LAVALINK_PASSWORD` | tùy | Mật khẩu kết nối Lavalink |
-| `LAVALINK_SECURE` | tùy | `true` / `false` (mặc định `false`; bật `true` nếu dùng WSS/HTTPS 443) |
-| `LAVALINK_PUBLIC_FALLBACK` | tùy | Hiện đang đặt `true` trong `render.yaml`/`.env.example` (chưa có node riêng). Khi đã triển khai `LAVALINK_HOST` riêng ổn định, hãy đổi sang `false` |
+| `LAVALINK_PUBLIC_FALLBACK` | tùy | Đặt `true` để bật Public Lavalink v4 Auto-Discovery (dùng node công cộng, không cần node riêng) |
 | `CONFIG_ENCRYPTION_KEY` | ✅ (Split Mode) | Chuỗi bí mật dùng chung giữa Bot và Dashboard để mã hóa/giải mã Riot/TFT key theo guild |
 | `NODE_ENV` | ✅ | Luôn `production` |
 | `PORT` | ✅ | Port cho HTTP health server (`10000`) |
@@ -106,14 +102,10 @@
 
 ## Lavalink Configuration
 
-Hệ thống hỗ trợ cơ chế **Lavalink v4 Pool** (`src/bot/music/lavalink.js`):
-- **Trạng thái cấu hình hiện tại:** `render.yaml` và `.env.example` đang đặt `LAVALINK_PUBLIC_FALLBACK=true` vì chưa có node Lavalink riêng.
-- Khi đã cấu hình `LAVALINK_HOST` riêng (khác `localhost`/`auto`), code mặc định chạy ở chế độ **`private`** (chỉ kết nối node riêng `main`, không tự dò hay fallback sang node public) trừ khi `LAVALINK_PUBLIC_FALLBACK=true` (`hybrid` mode).
-- Nếu bỏ trống `LAVALINK_HOST` (hoặc đặt `auto`), bot chạy ở chế độ `auto_public` (hoặc `disabled` nếu đặt `LAVALINK_PUBLIC_FALLBACK=false`).
-- Nếu đặt `LAVALINK_HOST=localhost`/`127.0.0.1`, bot chạy ở chế độ `local` (chỉ kết nối node cục bộ).
-- Thử kết nối lại với `retryAmount: 5`, `retryDelay: 10000ms`.
-
-> **Lưu ý production:** Khi sau này bạn tự host node Lavalink riêng ổn định, hãy đặt `LAVALINK_HOST` và đổi `LAVALINK_PUBLIC_FALLBACK=false` để không gửi voice token tới node công cộng.
+Hệ thống nhạc sử dụng **Public Lavalink v4 Auto-Discovery** (`src/bot/music/lavalink.js`):
+- `render.yaml` và `.env.example` đặt `LAVALINK_PUBLIC_FALLBACK=true` để tự động dò, kiểm tra và duy trì tối đa 3 node Lavalink v4 công cộng ổn định (không cần tự host node riêng).
+- Nếu đặt `LAVALINK_PUBLIC_FALLBACK=false`, toàn bộ tính năng nhạc sẽ tắt và lệnh nhạc trả thông báo tương ứng.
+- Cơ chế thử kết nối lại mặc định: `retryAmount: 5`, `retryDelay: 10000ms`.
 
 ---
 

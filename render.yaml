@@ -1,9 +1,8 @@
 # render.yaml — Canonical deployment config (Split Mode)
 #
-# 3 services:
+# 2 services:
 #   discord-bot       Web service — Discord client + HTTP health endpoint
 #   discord-dashboard Web service — Express dashboard + React SPA
-#   lavalink          Docker      — Audio server (optional, for music commands)
 #
 # Cả hai service dùng cùng một Upstash Redis instance.
 # Không dùng disk persistent — mọi state đi qua Redis.
@@ -58,20 +57,9 @@ services:
         sync: false
       - key: DASHBOARD_URL
         sync: false
-      # Currently enabled because no private Lavalink node is configured yet.
-      # Set to "false" once you deploy a private LAVALINK_HOST.
+      # Public Lavalink v4 Auto-Discovery (không dùng node riêng).
       - key: LAVALINK_PUBLIC_FALLBACK
         value: "true"
-      # Optional private Lavalink/NodeLink override.
-      # When LAVALINK_HOST is set, public fallback is disabled by default unless LAVALINK_PUBLIC_FALLBACK="true".
-      # - key: LAVALINK_HOST
-      #   sync: false
-      # - key: LAVALINK_PORT
-      #   value: "2333"
-      # - key: LAVALINK_PASSWORD
-      #   sync: false
-      # - key: LAVALINK_SECURE
-      #   value: "false"
 
   # ── Dashboard (Web — React SPA + Express API + OAuth2) ────────────────────
   - type: web
@@ -106,16 +94,4 @@ services:
       - key: CONFIG_ENCRYPTION_KEY
         sync: false
       - key: ADMIN_USER_IDS
-        sync: false
-
-  # ── Lavalink (Docker — tùy chọn private node; bỏ trống để dùng Public v4 Auto-Discovery) ──
-  - type: web
-    name: lavalink
-    runtime: docker
-    plan: free
-    dockerfilePath: ./lavalink/Dockerfile
-    dockerContext: ./lavalink
-    healthCheckPath: /version
-    envVars:
-      - key: LAVALINK_PASSWORD
         sync: false
