@@ -117,6 +117,52 @@ Hệ thống hỗ trợ cơ chế **Lavalink v4 Pool** (`src/bot/music/lavalink.
 
 ---
 
+## Chạy local tách file (`.env.dashboard` & `.env.bot`)
+
+> **Lý do:** Cả `src/index.bot.js` và `src/index.server.js` đều nạp `dotenv/config` mặc định. Vì `dotenv` lấy **dòng sau ghi đè dòng đầu**, nếu chạy chung 1 file `.env` chia 2 phần thì `PORT=10000` của Bot sẽ đè `PORT=10001` của Dashboard (lệch Vite proxy `http://localhost:10001`) và biến `RIOT_API_KEY` / `TFT_API_KEY` của Bot sẽ rò sang `ConfigStore` của Dashboard.
+
+Tạo 2 file tách biệt (đều đã được `.gitignore:16:.env*` chặn commit):
+- `.env.dashboard` — phần Dashboard (`PORT=10001`)
+- `.env.bot` — phần Bot (`PORT=10000`)
+
+Truyền biến `DOTENV_CONFIG_PATH` khi chạy (không cần sửa code):
+
+**Windows PowerShell 5.1:**
+```powershell
+# Terminal 1 — Bot (port 10000)
+$env:DOTENV_CONFIG_PATH='.env.bot'; pnpm dev:bot
+
+# Terminal 2 — Dashboard (port 10001)
+$env:DOTENV_CONFIG_PATH='.env.dashboard'; pnpm dev:server
+
+# Terminal 3 — UI dev server (tùy chọn, port 5173 proxy tới localhost:10001)
+pnpm dev:ui
+```
+
+**Bash / macOS / Linux:**
+```bash
+DOTENV_CONFIG_PATH=.env.bot pnpm dev:bot
+DOTENV_CONFIG_PATH=.env.dashboard pnpm dev:server
+```
+
+**Scripts Backup / Restore Redis (`scripts/backup-redis.mjs`, `scripts/restore-redis.mjs`):**
+- Cả 2 script chỉ cần `UPSTASH_REDIS_REST_URL` và `UPSTASH_REDIS_REST_TOKEN` (có sẵn trong `.env.bot`, `.env.dashboard` và `.env`).
+- Khuyến nghị truyền rõ `.env.bot` khi chạy:
+```powershell
+# PowerShell
+$env:DOTENV_CONFIG_PATH='.env.bot'; pnpm backup:redis -- --dry-run
+$env:DOTENV_CONFIG_PATH='.env.bot'; pnpm restore:redis -- --in backups/<file>.json --dry-run
+```
+```bash
+# Bash
+DOTENV_CONFIG_PATH=.env.bot pnpm backup:redis -- --dry-run
+DOTENV_CONFIG_PATH=.env.bot pnpm restore:redis -- --in backups/<file>.json --dry-run
+```
+
+> **Lưu ý an toàn:** Khi test local qua HTTP (`http://localhost:10001`), nếu `NODE_ENV=production` trong file env thì Express bật cookie `Secure` và tắt `ALLOW_DEV_AUTH` (khác `docker-compose.yml` vốn override `NODE_ENV: development`). Nên dùng Redis staging riêng để không chạm dữ liệu production.
+
+---
+
 ## Checklist deploy mới
 
 ```

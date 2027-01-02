@@ -14,7 +14,7 @@ services:
   - type: web
     name: discord-bot
     runtime: node
-    plan: starter
+    plan: free
     region: oregon
     buildCommand: pnpm install --prod --frozen-lockfile
     startCommand: node src/index.bot.js
@@ -77,7 +77,7 @@ services:
   - type: web
     name: discord-dashboard
     runtime: node
-    plan: starter
+    plan: free
     region: oregon
     buildCommand: NODE_ENV=development pnpm install --frozen-lockfile && pnpm build:ui
     startCommand: node src/index.server.js
